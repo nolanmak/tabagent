@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { getTool, MASKING_VERSION, RECORDING_READ_FEATURE, RecordingGotSchema, RecordingListedSchema, type RecordingStart, type RecordingStep } from "@tabagent/protocol";
+import { getTool, MASKING_VERSION, RECORDING_READ_FEATURE, RecordingGotSchema, RecordingListedSchema, RecordingSummarySchema, type RecordingStart, type RecordingStep } from "@tabagent/protocol";
 import type { Daemon } from "../src/daemon";
 import { newRecordingId, RecordingStore } from "../src/recordings";
 import { onRecordingReadMessage, summaryOf } from "../src/recordingsRead";
@@ -124,6 +124,12 @@ describe("onRecordingReadMessage", () => {
     expect(sent.pop()).toEqual({ type: "recording.got", id: "E", ok: false, code: "ERROR" });
     onRecordingReadMessage({ type: "recording.list", id: "E2" }, { store, send: (m) => sent.push(m) });
     expect(sent.pop()).toEqual({ type: "recording.listed", id: "E2", recordings: [] });
+  });
+
+  it("#187: summaryOf carries the run label with the run id", () => {
+    const s = summaryOf({ recordingId: "r-1", sessionId: "s", sessionLabel: "local", runId: "web:qa-1", runLabel: "Replay QA", startedAt: "a", modes: ["steps"], stepCount: 1, frameCount: 0, maskFailed: false, bytes: 5, dir: "/x", formatVersion: 1, upload: null }, []);
+    expect(s).toMatchObject({ runId: "web:qa-1", runLabel: "Replay QA", sessionLabel: "local" });
+    expect(RecordingSummarySchema.parse(s).runLabel).toBe("Replay QA");
   });
 
   it("summaryOf keeps run ids and end times", () => {

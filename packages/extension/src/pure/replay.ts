@@ -2,7 +2,7 @@
 // shows, the scrubber's time mapping and the playback state, as plain data in and escaped HTML out.
 // ui/replay.ts wires it to the DOM and the worker. #173 motion adds a second frame source (realTimeAt);
 // the timeline and playback here stay the clock for both.
-import { capturesFrame, motionMoment, type RecordingStepLine, type RecordingSummary } from "@tabagent/protocol";
+import { capturesFrame, motionMoment, recordingTitle, shortRunId, type RecordingStepLine, type RecordingSummary } from "@tabagent/protocol";
 import { esc } from "./html";
 import { icon, type IconName } from "./icons";
 
@@ -385,4 +385,30 @@ export function recordingMeta(r: RecordingSummary, now: number): string {
   const when = Number.isFinite(start) ? new Date(start).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
   const parts = [when, Number.isFinite(start) ? clock(end - start) : "", `${r.stepCount} step${r.stepCount === 1 ? "" : "s"}`, fmtBytes(r.bytes)].filter(Boolean);
   return parts.join(" · ");
+}
+
+// #187: the run label and run id of a run-tagged recording. The title rule itself is protocol's recordingTitle,
+// shared with the standalone player.
+
+export interface ReplayHeader {
+  title: string;
+  subtitle: string;
+  docTitle: string;
+}
+
+export function replayHeader(r: RecordingSummary | null): ReplayHeader {
+  const { title, subtitle } = recordingTitle(r ?? {});
+  return { title, subtitle, docTitle: `${title} · Replay · TabAgent` };
+}
+
+/** "run web:qa-1" in monospace, cut in the middle when long, the full id in title=. "" without an id. */
+export function runIdHtml(runId: string | undefined, cls = "rp-run"): string {
+  if (!runId) return "";
+  return `<span class="${cls}" title="${esc(runId)}">run ${esc(shortRunId(runId))}</span>`;
+}
+
+/** The Replay page meta line as HTML: recordingMeta, `extra` (plain text), then the run id. */
+export function recordingMetaHtml(r: RecordingSummary, now: number, extra = ""): string {
+  const run = runIdHtml(r.runId);
+  return esc(recordingMeta(r, now) + extra) + (run ? ` · ${run}` : "");
 }

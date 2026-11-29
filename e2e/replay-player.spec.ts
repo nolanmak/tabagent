@@ -89,6 +89,10 @@ test("the player bundle plays a fixture recording on a bare HTML page from presi
   const host = page.locator("#replay");
   await expect(host.locator(".tar-step")).toHaveCount(3);
   await expect(host.locator(".tar-title")).toHaveText("Player fixture");
+  // #187: the session label under the run label, the run id in the meta line with the full id in title=.
+  await expect(host.locator(".tar-sub")).toHaveText("jarvis");
+  await expect(host.locator(".tar-run")).toHaveText("run web:turn-1");
+  await expect(host.locator(".tar-run")).toHaveAttribute("title", "web:turn-1");
   const img = host.locator("img.tar-frame");
   await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBeGreaterThan(0);
 

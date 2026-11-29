@@ -1,9 +1,9 @@
 // #172 Side panel "Recordings" (RD8): recordings grouped by session, newest first, with size, an Open link to
 // the Replay page and Delete. Plain data in, escaped HTML out; sidepanel.ts wires it.
-import type { RecordingSummary } from "@tabagent/protocol";
+import { recordingTitle, type RecordingSummary } from "@tabagent/protocol";
 import { esc } from "./html";
 import { icon } from "./icons";
-import { fmtBytes, recordingMeta, replayHref } from "./replay";
+import { fmtBytes, recordingMeta, replayHref, runIdHtml } from "./replay";
 
 export interface RecordingGroup {
   sessionId: string;
@@ -17,13 +17,18 @@ export function recordingEnd(r: RecordingSummary, now = Date.now()): number {
   return Date.parse(r.endedAt) || Date.parse(r.startedAt) || 0;
 }
 
+/** A session group's heading: its rename, else its label, else its id. */
+function groupLabel(r: RecordingSummary): string {
+  return r.sessionName?.trim() || r.sessionLabel?.trim() || r.sessionId;
+}
+
 /** #189: sessions ordered by their latest recording end; recordings newest first within a session. Renamed sessions show their name. */
 export function groupRecordings(list: readonly RecordingSummary[], now = Date.now()): RecordingGroup[] {
   const by = new Map<string, RecordingGroup>();
   const start = (r: RecordingSummary) => Date.parse(r.startedAt) || 0;
   for (const r of [...list].sort((a, b) => recordingEnd(b, now) - recordingEnd(a, now) || start(b) - start(a))) {
     let g = by.get(r.sessionId);
-    if (!g) by.set(r.sessionId, (g = { sessionId: r.sessionId, label: r.sessionName || r.sessionLabel || r.sessionId, recordings: [] }));
+    if (!g) by.set(r.sessionId, (g = { sessionId: r.sessionId, label: groupLabel(r), recordings: [] }));
     g.recordings.push(r);
   }
   return [...by.values()];
@@ -43,7 +48,12 @@ export function recordingRowHtml(r: RecordingSummary, now: number, confirming = 
     : confirming
       ? `<button type="button" class="danger-soft sm" data-rec-delete="${esc(r.recordingId)}" data-confirm="1" aria-label="Confirm delete recording">Delete?</button>`
       : `<button type="button" class="ghost sm" data-rec-delete="${esc(r.recordingId)}" title="Delete this recording" aria-label="Delete recording from ${esc(recordingMeta(r, now))}">${icon("trash")}</button>`;
-  return `<li class="recording" data-recording="${esc(r.recordingId)}"><a class="rec-open" href="${esc(replayHref({ recordingId: r.recordingId }))}" target="_blank" rel="noopener" title="Open the replay">${icon("film")}<span class="rec-meta">${esc(recordingMeta(r, now))}</span>${live}${warn}</a>${del}</li>`;
+  // #187: the group heading is the session (its rename, else its label); a row whose title differs (a run label)
+  // shows it, and a run-tagged row shows its run id.
+  const { title } = recordingTitle(r, r.sessionId);
+  const head = title !== groupLabel(r) ? `<span class="rec-title">${esc(title)}</span>` : "";
+  const text = `<span class="rec-text">${head}<span class="rec-meta">${esc(recordingMeta(r, now))}</span>${runIdHtml(r.runId, "rec-run")}</span>`;
+  return `<li class="recording" data-recording="${esc(r.recordingId)}"><a class="rec-open" href="${esc(replayHref({ recordingId: r.recordingId }))}" target="_blank" rel="noopener" title="Open the replay">${icon("film")}${text}${live}${warn}</a>${del}</li>`;
 }
 
 export function recordingsHtml(list: readonly RecordingSummary[], now: number, confirming: string | null = null): string {

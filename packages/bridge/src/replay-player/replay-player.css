@@ -35,7 +35,9 @@
 }
 .tar-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--tar-line); }
 .tar-title { font-weight: 600; overflow-wrap: anywhere; }
-.tar-meta { color: var(--tar-muted); }
+.tar-sub { color: var(--tar-muted); overflow-wrap: anywhere; }
+.tar-meta { color: var(--tar-muted); min-width: 0; max-width: 100%; }
+.tar-run { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .tar-note { padding: 6px 12px; color: var(--tar-muted); border-bottom: 1px solid var(--tar-line); }
 .tar-status { padding: 16px 12px; color: var(--tar-muted); }
 .tar-error { color: var(--tar-error); }

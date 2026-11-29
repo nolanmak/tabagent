@@ -17,7 +17,8 @@ import {
   newestOf,
   parseReplayQuery,
   playbackReducer,
-  recordingMeta,
+  recordingMetaHtml,
+  replayHeader,
   replayHref,
   stepRowHtml,
   stepRows,
@@ -185,10 +186,13 @@ async function getFrame(path: string): Promise<string | null> {
 // ---------------------------------------------------------------------------
 
 function renderHeader() {
-  const label = recording?.sessionName || recording?.sessionLabel || "Recording";
-  $("title").textContent = label;
-  document.title = `${label} · Replay · TabAgent`;
-  $("meta").textContent = recording ? recordingMeta(recording, Date.now()) + (recording.maskFailed ? " · some pictures could not be masked" : "") : "";
+  const hd = replayHeader(recording);
+  $("title").textContent = hd.title;
+  $("title").title = hd.title;
+  $("subtitle").textContent = hd.subtitle;
+  $("subtitle").hidden = !hd.subtitle;
+  document.title = hd.docTitle;
+  $("meta").innerHTML = recording ? recordingMetaHtml(recording, Date.now(), recording.maskFailed ? " · some pictures could not be masked" : "") : "";
   $("live").hidden = !recording?.active;
   $("uploadBtn").hidden = !uploadSupported || !recording || recording.active;
   $("stepCount").textContent = steps.length ? String(steps.length) : "";
