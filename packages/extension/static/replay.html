@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Replay · TabAgent</title>
+<link rel="stylesheet" href="ui.css" />
+</head>
+<body class="replay-page">
+<div class="rp-shell">
+<aside class="rp-rail" aria-label="Steps">
+  <div class="rail-head"><img src="icons/32.png" alt="" width="20" height="20" /> TabAgent</div>
+  <div class="rail-label">Steps <span id="stepCount" class="count"></span></div>
+  <ol id="steps" class="rp-steps" aria-label="Recorded steps"><li class="rail-empty">Loading…</li></ol>
+</aside>
+<div class="rp-main">
+<header class="chat-head">
+  <div class="chat-head-inner">
+    <img src="icons/32.png" alt="" width="20" height="20" class="chat-logo" />
+    <div class="head-main">
+      <div class="head-title"><h1 id="title">Replay</h1><span id="live" class="status-pill busy" hidden>Recording</span></div>
+      <div id="meta" class="head-sub rp-meta"></div>
+    </div>
+    <div class="head-side">
+      <button id="uploadBtn" type="button" class="secondary sm" hidden title="Upload this recording to your S3 bucket with the AWS CLI">Upload to S3</button>
+    </div>
+  </div>
+  <p id="uploadNote" class="rp-note small" role="status" hidden></p>
+</header>
+<main class="rp-stage">
+  <div id="notice" class="chat-notice" role="status" hidden></div>
+  <figure id="frameBox" class="rp-frame" hidden>
+    <img id="frame" alt="" hidden />
+    <div id="placeholder" class="rp-placeholder" hidden></div>
+    <figcaption id="caption" class="rp-caption"></figcaption>
+  </figure>
+</main>
+<footer id="controls" class="rp-controls" hidden>
+  <input id="scrubber" class="rp-scrubber" type="range" min="0" max="0" step="10" value="0" aria-label="Playback position" />
+  <div class="rp-bar">
+    <div class="rp-buttons">
+      <button id="prevAction" type="button" class="icon-btn" title="Previous action (Shift+←)" aria-label="Previous action"></button>
+      <button id="prevStep" type="button" class="ghost sm" title="Previous step (←)" aria-label="Previous step">←</button>
+      <button id="playBtn" type="button" class="primary rp-play" title="Play or pause (Space)" aria-label="Play"></button>
+      <button id="nextStep" type="button" class="ghost sm" title="Next step (→)" aria-label="Next step">→</button>
+      <button id="nextAction" type="button" class="icon-btn" title="Next action (Shift+→)" aria-label="Next action"></button>
+      <button id="speedBtn" type="button" class="ghost sm rp-speed" title="Playback speed" aria-label="Playback speed 1×">1×</button>
+    </div>
+    <span id="clock" class="rp-clock" aria-live="off"></span>
+  </div>
+</footer>
+</div>
+</div>
+<script src="replay.js"></script>
+</body>
+</html>

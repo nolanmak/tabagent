@@ -14,6 +14,17 @@ const PATHS = {
   reply: '<path d="M3.5 3v4.5A2.5 2.5 0 0 0 6 10h7M10 7l3 3-3 3"/>',
   chevron: '<path d="m6 4 4 4-4 4"/>',
   chevronDown: '<path d="m4 6 4 4 4-4"/>',
+  // #172 Replay page
+  cursor: '<path d="m3.5 2.5 9 4-4 1.5-1.5 4z"/><path d="m9 9 3.5 3.5"/>',
+  camera: '<path d="M2.5 5.5A1 1 0 0 1 3.5 4.5h1.8l1-1.5h3.4l1 1.5h1.8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/><circle cx="8" cy="8.5" r="2.2"/>',
+  key: '<circle cx="5.5" cy="10.5" r="2.5"/><path d="m7.3 8.7 5.2-5.2M10.5 5.5l1.5 1.5"/>',
+  play: '<path d="M5 3.5v9l7-4.5z"/>',
+  pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+  prev: '<path d="M4 3.5v9M12 3.5 6.5 8l5.5 4.5z"/>',
+  next: '<path d="M12 3.5v9M4 3.5 9.5 8 4 12.5z"/>',
+  trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5"/>',
+  upload: '<path d="M8 10.5V3M5 6l3-3 3 3M3 10.5v2h10v-2"/>',
+  film: '<rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/><path d="M5.5 3.5v9M10.5 3.5v9M2.5 8h3M10.5 8h3"/>',
 } as const;
 
 export type IconName = keyof typeof PATHS;

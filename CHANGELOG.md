@@ -24,6 +24,20 @@ the same version (see [docs/release.md](docs/release.md)).
   refused unless forced from the CLI. See [docs/replay-s3.md](docs/replay-s3.md)
   ([#174](https://github.com/nolanmak/tabagent/issues/174)).
 
+### Replay page (#172)
+
+- `replay.html?recording=<id>` plays a recording step by step: a list of steps (icon, summary, outcome,
+  time), the picture for each step (placeholders for pages that were never recorded), a scrubber,
+  play/pause at 1×, 2× or 4×, previous/next step and previous/next action, and the keyboard (←/→,
+  Shift+←/→, Space, Home/End). Recordings still being written update live.
+- Open it from the new Recordings section in the side panel (grouped by session, newest first, with
+  size and Delete), from a session's Replay link in Sessions, or from a TabAgent tool row in the agents
+  chat, which opens the replay at the step that call recorded.
+- Recordings are read only over the paired extension socket (`recording.list | get | frame | delete`,
+  advertised as `recording.read`); there is no REST route and no agent tool for them.
+- The Replay page has an **Upload to S3** button when the bridge supports it (#174): it shows the S3 URI,
+  or the refusal and its hint (a masking refusal can only be forced from the CLI).
+
 ### Run ids and the replay player for dashboards (#176)
 
 - Tag an agent's work with a run id: `TABAGENT_RUN_ID` (and `TABAGENT_RUN_LABEL`) in the environment of

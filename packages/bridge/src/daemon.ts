@@ -40,6 +40,7 @@ import {
   TasksListSchema,
   type TaskOutcome,
   RECORDING_FEATURE,
+  RECORDING_READ_FEATURE,
   RecordingStartSchema,
   RecordingStepSchema,
   RecordingStopSchema,
@@ -66,6 +67,7 @@ import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
 import { recordModeOf, RecordingStore, retentionOf } from "./recordings";
+import { onRecordingReadMessage } from "./recordingsRead";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
 import { authenticate, bearerOf, principalMeta, type Principal } from "./tokens";
 import { BRIDGE_VERSION } from "./version";
@@ -133,7 +135,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -637,6 +639,8 @@ export class Daemon {
     // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
     if (this.ext?.ws === ws && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
+    // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
+    if (this.ext?.ws === ws && onRecordingReadMessage(msg, { store: this.recordings, send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });
