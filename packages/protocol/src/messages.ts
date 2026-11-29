@@ -24,6 +24,7 @@ import {
   type AgentWatch,
 } from "./agents";
 import { ERROR_CODES } from "./errors";
+import { RecordingUploadedSchema, RecordingUploadSchema, type RecordingUpload, type RecordingUploaded } from "./recording-upload";
 
 /** Bumped on any incompatible wire change. Extension and npm package must carry the same value (#23). */
 export const PROTOCOL_VERSION = 1;
@@ -224,8 +225,8 @@ export const AgentReleaseSchema = z.object({
 });
 export type AgentRelease = z.infer<typeof AgentReleaseSchema>;
 
-export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema]);
-export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema]);
+export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingUploadSchema]);
+export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingUploadedSchema]);
 
 export type ToolErrorWire = z.infer<typeof ToolErrorSchema>;
 
@@ -245,7 +246,7 @@ export interface LegacyResult<R = unknown> {
   error?: ToolErrorWire;
 }
 
-export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel;
+export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingUpload;
 export type BridgeToExt =
   | AgentGrant
   | AgentRelease
@@ -262,7 +263,8 @@ export type BridgeToExt =
   | AgentEntries
   | TasksListed
   | TasksLabeled
-  | TasksChanged;
+  | TasksChanged
+  | RecordingUploaded;
 
 /** Result type kept for existing extension code: the envelope with an optional audit record. */
 export type Result<R = unknown> = Omit<ResultEnvelope<R>, "audit"> & { audit?: AuditRecord };

@@ -8,6 +8,7 @@ import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
 import { handoffTimeoutMs, validateWebhookUrl, writeHandoffConfig } from "./handoff/config";
+import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
@@ -210,6 +211,7 @@ export function handoffConfigCommand(key: string, value: string | undefined): Ou
 
 export function configCommand(rest: string[]): Out {
   if (rest[0]?.startsWith("handoff.")) return handoffConfigCommand(rest[0], rest[1]);
+  if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
   const cfg = loadConfig();
   const [sub, a, b] = rest;
   if (sub === "show" || !sub) {
@@ -232,7 +234,7 @@ export function configCommand(rest: string[]): Out {
     saveConfig(cfg);
     return ok([`Implicit tasks now end after ${b} idle minute${b === "1" ? "" : "s"}. The running bridge picks this up on its next request.`]);
   }
-  return fail("Usage: tabagent config [show] | add-upload-dir <dir> | set port <n> | set task-idle <minutes>");
+  return fail("Usage: tabagent config [show] | add-upload-dir <dir> | set port <n> | set task-idle <minutes> | replay.s3[.<key> <value>]");
 }
 
 /** D30 CLI output for a tool response: screenshots are written to a file and the path printed. */
@@ -329,6 +331,9 @@ Usage:
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
   tabagent config handoff.webhook <url>|off    POST a notice with the link when a handoff starts
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
+  tabagent config replay.s3.<key> <value>|off  S3 upload of recordings: bucket, prefix, profile, region, sse, kmsKeyId, auto
+  tabagent recordings upload <id> [--force]     Upload a recording to S3 with your AWS CLI (--force: past a masking refusal)
+  tabagent recordings share <id> [--expires 1h..7d]   Presigned links to an uploaded recording's replay.zip and manifest
   tabagent doctor                      Check sign-in prerequisites (Full Disk Access, op, bw)
   tabagent bitwarden enable|disable|login|unlock|lock|status
   tabagent <tool> --json '{...}' [--param value ...] [--session S] [--raw] [--out file.png]

@@ -27,6 +27,8 @@ import { findRecordingDir, recordingsS3Command } from "../src/recordings/s3-cli"
 import { normalisePrefix, readS3Config, S3_DEFAULTS, setS3Key, validateBucket, validateKmsKeyId, validateProfile, validateRegion, type S3Config } from "../src/recordings/s3-config";
 import { crc32, listFiles, writeZip } from "../src/recordings/zip";
 import { execRunner } from "../src/setup";
+import { getTool, toolsForProfiles } from "@tabagent/protocol";
+import { EXT_ID, FakeExt, pairedExt, startDaemon } from "./helpers";
 
 const STUB = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "aws-stub.cjs");
 
@@ -428,5 +430,56 @@ describe("tabagent recordings upload|share", () => {
   it("explains usage and unknown ids", async () => {
     expect((await run([])).err[0]).toMatch(/^Usage/);
     expect((await run(["upload", "nope"])).err[0]).toBe("NOT_FOUND: No recording nope");
+  });
+});
+
+describe("recording.upload on the extension socket (Replay page button)", () => {
+  it("uploads for the paired extension, advertises the feature, refuses RD10 recordings even with force, and is no tool", async () => {
+    const { d } = await startDaemon({}, home);
+    try {
+      configCommand(["replay.s3.bucket", "my-replays"]);
+      recording({ id: "rec-ok" });
+      recording({ id: "rec-bad", manifest: { maskingVersion: 0 } });
+      const e = await pairedExt(d);
+      e.send({ type: "recording.upload", id: "u1", recordingId: "rec-ok" });
+      const ok = await e.next("recording.uploaded", (m) => m.id === "u1", 10_000);
+      expect(ok).toMatchObject({ ok: true, result: { id: "rec-ok", s3Uri: "s3://my-replays/tabagent/sessions/s-1/rec-ok/" } });
+      e.send({ type: "recording.upload", id: "u2", recordingId: "rec-bad", force: true });
+      const bad = await e.next("recording.uploaded", (m) => m.id === "u2", 10_000);
+      expect(bad).toMatchObject({ ok: false, error: { code: "PERMISSION_DENIED" } });
+      expect(bad.error.hint).toContain("--force");
+      e.send({ type: "recording.upload", id: "u3", recordingId: "missing" });
+      expect(await e.next("recording.uploaded", (m) => m.id === "u3")).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+      e.send({ type: "recording.upload", id: "u4", recordingId: "../x" });
+      await expect(e.next("recording.uploaded", (m) => m.id === "u4", 300)).rejects.toThrow(/timeout/);
+      const log = readFileSync(join(home, "audit.jsonl"), "utf8");
+      expect(log).toContain('"event":"recording.upload"');
+      expect(log).toContain('"caller":"extension"');
+      e.close();
+    } finally {
+      await d.stop();
+    }
+    // RD11: agents can't upload, share or delete: no such tool in any profile.
+    for (const t of ["recording.upload", "recording.share", "recording.delete", "recordings.upload"]) expect(getTool(t)).toBeUndefined();
+    expect(toolsForProfiles("full").some((t) => /^recording/.test(t.name))).toBe(false);
+  });
+
+  it("advertises the feature in welcome, and an unpaired socket gets nothing", async () => {
+    const { d } = await startDaemon({}, home);
+    try {
+      recording({ id: "rec-x" });
+      const stranger = new FakeExt(d.port, EXT_ID);
+      await stranger.opened();
+      stranger.send({ type: "recording.upload", id: "u1", recordingId: "rec-x" });
+      await expect(stranger.next("recording.uploaded", () => true, 300)).rejects.toThrow(/timeout/);
+      expect(calls()).toEqual([]);
+      stranger.close();
+      const e = new FakeExt(d.port, EXT_ID);
+      const welcome = await e.hello({ pairCode: d.pairCode, features: [] });
+      expect(welcome.features).toContain("recording.upload");
+      e.close();
+    } finally {
+      await d.stop();
+    }
   });
 });

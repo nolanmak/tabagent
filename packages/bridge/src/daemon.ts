@@ -35,6 +35,7 @@ import {
   type SessionMeta,
   TASK_LIMITS,
   TASKS_FEATURE,
+  RECORDING_UPLOAD_FEATURE,
   TasksLabelSchema,
   TasksListSchema,
   type TaskOutcome,
@@ -46,6 +47,7 @@ import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
 import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
+import { onRecordingUploadMessage } from "./recordings/ext-op";
 import { auditPath, configPath, saveConfig, taskIdleMs, type Config } from "./config";
 import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
@@ -116,7 +118,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_UPLOAD_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -528,6 +530,8 @@ export class Daemon {
     // AD2/AD14: agents.* only on the current paired extension socket.
     if (this.ext?.ws === ws && this.agents.onExtMessage(msg, (m) => this.sendTo(ws, m))) return;
     if (this.ext?.ws === ws && this.onTasksMessage(ws, msg)) return;
+    // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
+    if (this.ext?.ws === ws && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });

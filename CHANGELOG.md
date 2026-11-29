@@ -5,6 +5,15 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Recordings
+
+- Upload a recording to your own S3 bucket with the AWS CLI (`tabagent recordings upload <id>`,
+  `tabagent config replay.s3.*`), and share it with presigned links for up to 7 days
+  (`tabagent recordings share <id>`). Every copy is server-side encrypted, nothing is ever made
+  public, TabAgent never touches AWS credentials, and recordings with stale or failed masking are
+  refused unless forced from the CLI. See [docs/replay-s3.md](docs/replay-s3.md)
+  ([#174](https://github.com/nolanmak/tabagent/issues/174)).
+
 ### Sign-in
 
 - A site can sign in without asking (`authAuto`): sign-ins and codes on that exact origin skip the

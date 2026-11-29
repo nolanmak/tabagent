@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable @typescript-eslint/no-require-imports -- copied to a bare `aws` file, which Node runs as CommonJS */
 // #174: a stand-in `aws` for tests. Records argv to calls.log next to itself and emulates the few commands the
 // S3 uploader runs against a fake bucket folder (`s3/<bucket>/<key>` next to this file). Canned answers and
 // failures come from files next to it: pab.json / pab.stderr (s3api get-public-access-block) and

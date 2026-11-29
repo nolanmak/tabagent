@@ -15,6 +15,8 @@ import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
 import { approveCommand, auditTail, configCommand, formatAuditLine, helpText, killCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
 import { setupCommand } from "./setup";
+import { AuditWriter } from "./audit";
+import { recordingsS3Command } from "./recordings/s3-cli";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
@@ -292,6 +294,9 @@ switch (cmd) {
     break;
   case "config":
     print(pos[0]?.startsWith("auth") ? await authCli.config(pos) : configCommand(pos));
+    break;
+  case "recordings":
+    print(await recordingsS3Command(pos, f, { audit: new AuditWriter(auditPath()) }));
     break;
   case "captcha":
     print(await captchaCli(pos, f));
