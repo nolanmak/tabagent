@@ -362,6 +362,21 @@ export class CdpDriver implements Driver {
     return chain;
   }
 
+  /** offsetChain, plus the outermost ancestor iframe whose transform is not a uniform scale (#171). */
+  private async maskChain(frameKey: string): Promise<{ chain: Offset[]; exotic?: FrameInfo }> {
+    const { frames } = await this.frames();
+    const chain: Offset[] = [];
+    let exotic: FrameInfo | undefined;
+    for (const k of ancestry(frames, frameKey)) {
+      const f = frames.find((x) => x.key === k)!;
+      if (f.ownerBackendNodeId == null || !f.parentKey) continue;
+      const m = (await this.tab.pagelib(f.parentKey, "ownerMetrics", [], f.ownerBackendNodeId)).value as OwnerMetrics;
+      if (m.nonUniform) exotic = f; // ancestry runs innermost first, so the last one found is the outermost
+      chain.push(contentOffset(m));
+    }
+    return { chain, ...(exotic ? { exotic } : {}) };
+  }
+
   /** Auto-wait (#7) then return the top-level viewport point to act on. */
   async actionPoint(ref: string, opts: { timeout?: number; needEditable?: boolean } = {}) {
     const t = await this.resolveRef(ref);
@@ -630,6 +645,17 @@ export class CdpDriver implements Driver {
         return false;
       }
     };
+    // A frame inside an iframe whose transform one scale cannot describe is covered whole from outside.
+    const coveredWhole = new Set<string>();
+    const chainOrCover = async (f: FrameInfo): Promise<Offset[] | null> => {
+      const { chain, exotic } = await this.maskChain(f.key);
+      if (!exotic) return chain;
+      if (!coveredWhole.has(exotic.key)) {
+        coveredWhole.add(exotic.key);
+        if (!(await coverWhole(exotic))) failed = true;
+      }
+      return null;
+    };
     for (const f of frames) {
       if (!allowed.includes(f)) {
         // Only the outermost denied frame needs covering; its children sit inside its box.
@@ -637,7 +663,8 @@ export class CdpDriver implements Driver {
         continue;
       }
       try {
-        const chain = await this.offsetChain(f.key);
+        const chain = await chainOrCover(f);
+        if (!chain) continue;
         const r = (await this.tab.pagelib(f.key, "recordMaskRects", [])).value as { rects: { x: number; y: number; w: number; h: number }[]; vw: number; vh: number };
         if (!f.parentKey) viewport = { w: r.vw, h: r.vh };
         for (const b of r.rects) boxes.push(translateBox(b, chain));
@@ -654,7 +681,8 @@ export class CdpDriver implements Driver {
         for (const [frameId, nodes] of closedShadowMasks(root, rootFrame)) {
           const f = allowed.find((x) => (x.sessionId ?? "") === sid && x.frameId === frameId);
           if (!f) continue; // a denied frame: already covered whole
-          const chain = await this.offsetChain(f.key);
+          const chain = await chainOrCover(f);
+          if (!chain) continue;
           for (const b of (await this.tab.pagelib(f.key, "rectsOf", [], undefined, nodes)).value as ({ x: number; y: number; w: number; h: number } | null)[]) if (b) boxes.push(translateBox(b, chain));
         }
       } catch {
