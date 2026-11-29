@@ -2,6 +2,7 @@
 // replay.html, step through the list, scrub, play at 4x, jump by action and by keyboard, open at a step and by
 // session; the Sessions row links to it; the panel's Recordings list opens and deletes it; no horizontal
 // overflow in the 320 px panel or a narrow replay window. Reads go through the paired socket only.
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { RecordingStore } from "../packages/bridge/src/recordings";
@@ -10,6 +11,7 @@ import { test, expect, Harness } from "./fixture";
 
 test.describe.configure({ mode: "serial" });
 
+const CLI = join(process.cwd(), "packages/bridge/dist/cli.js");
 const REPLAY = `chrome-extension://${DEV_EXTENSION_ID}/replay.html`;
 const store = (h: Harness) => new RecordingStore(join(h.home, "recordings"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -149,6 +151,8 @@ test("open at a step, open a session's newest recording, and an unknown recordin
   await expect(p.locator("#steps .rp-step")).toHaveCount(5);
   expect(await h.sw.evaluate(() => (globalThis as any).__tabagent.bridgeFeatures())).toContain("recording.upload");
   await expect(p.locator("#uploadBtn")).toBeVisible();
+  // The worker's harness home is shared with earlier specs; make sure no bucket is set whatever ran before.
+  execFileSync(process.execPath, [CLI, "config", "replay.s3.bucket", "off"], { env: { ...process.env, TABAGENT_HOME: h.home } });
   await p.locator("#uploadBtn").click();
   await expect(p.locator("#uploadNote")).toContainText(/Upload failed \((BAD_REQUEST|UNSUPPORTED)\)/, { timeout: 20_000 });
   await expect(p.locator("#uploadNote")).toHaveClass(/err/);
