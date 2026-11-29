@@ -378,6 +378,10 @@ export function recentWebTabs<T extends { id?: number; url?: string; title?: str
  * #156: the chat page's left rail. Every running session (same order as the side panel), the current one marked.
  * Each row links to that session's chat page, so switching stays in this tab.
  */
-export function chatRailHtml(views: AgentRowView[], currentId: string): string {
-  return sessionItems(views, currentId).map((i) => `<li>${sessionLinkHtml(i, "data-rail-agent")}</li>`).join("") || `<li class="rail-empty">No sessions running.</li>`;
+export function chatRailHtml(views: AgentRowView[], currentId: string, o: { now?: number; order?: readonly string[] } = {}): string {
+  // #189: newest activity first, unless `order` holds the rows still (the pointer is over the rail).
+  const items = sessionItems(views, currentId, o.now);
+  const pos = (id: string) => (o.order ? (o.order.indexOf(id) + 1 || o.order.length + 1) : 0);
+  if (o.order) items.sort((a, b) => pos(a.id) - pos(b.id));
+  return items.map((i) => `<li>${sessionLinkHtml(i, "data-rail-agent")}</li>`).join("") || `<li class="rail-empty">No sessions running.</li>`;
 }

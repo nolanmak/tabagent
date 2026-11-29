@@ -2,11 +2,12 @@
 // activity feed (audit records only) and settings. A view over worker state.
 import { answerLabel, type Agent, type AgentSources, type PromptAnswer, type RecordingSummary, type TaskSummary } from "@tabagent/protocol";
 import { authEnabled, type StoredPolicy } from "../background/policy";
-import { AGENTS_REFRESH_MS, agentFeedLineHtml, agentFeedReducer, agentListHtml, agentRowView, buildAgentSend, composerState, sendTarget, shareableTab, shareTabLabel, sourcesNotes, type AgentFeedAction, type AgentFeedEntry, type SharedTab } from "../pure/agents";
+import { AGENTS_REFRESH_MS, agentFeedLineHtml, agentFeedReducer, agentListHtml, agentRowView, groupAgents, buildAgentSend, composerState, sendTarget, shareableTab, shareTabLabel, sourcesNotes, type AgentFeedAction, type AgentFeedEntry, type SharedTab } from "../pure/agents";
 import { markFocus, restoreFocus } from "../pure/focusKeep";
 import { isHomeFolder } from "../pure/chat";
 import { esc } from "../pure/html";
-import { sessionRowHtml, type SessionView } from "../pure/sessionsView";
+import { sessionName, sessionRowHtml, type SessionView } from "../pure/sessionsView";
+import { arrange, byActivity, filterCount, matchesQuery, renameInputHtml, renameOutcome, stableOrder } from "../pure/sessionOrder";
 import { intentOutcome, parseIntent, RECENT_AGENTS_KEY, reconcileSelection, sanitizeRecent, selectionView, SEND_INTENT_KEY, updateRecent, type HeldSelection, type SendIntent } from "../pure/sendIntent";
 import { formatRemaining } from "../pure/modeChange";
 import { nextOpen, sectionSummaries, type SectionId } from "../pure/panelSections";
@@ -84,16 +85,173 @@ function renderHandoffs() {
   window.dispatchEvent(new CustomEvent("tabagent:handoffs", { detail: list }));
 }
 
+// ---------------------------------------------------------------------------
+// #189: ordering, filter and rename for the Sessions and Agents lists. Decisions in ../pure/sessionOrder.
+// ---------------------------------------------------------------------------
+type ListId = "sessions" | "agents";
+let sessionQuery = "";
+let agentQuery = "";
+/** The pointer is over the list: its rows keep their order until it leaves. */
+const hovering: Record<ListId, boolean> = { sessions: false, agents: false };
+const lastOrder: Record<ListId, string[] | null> = { sessions: null, agents: null };
+/** A rename in progress. While it lasts the list is not rebuilt, so the input keeps its text and focus. */
+let editing: { list: ListId; key: string; userName?: string; defaultName: string } | null = null;
+
+/** Running: a command of this session is in flight (the feed shows it running). */
+const sessionRunning = (id: string) => ((state?.feed ?? []) as FeedEntry[]).some((e) => e.sessionId === id && e.status === "running");
+/** Waiting on the user: a permission prompt for this session is open. */
+const sessionAwaiting = (id: string | undefined) => !!id && ((state?.prompts ?? []) as { sessionId?: string }[]).some((p) => p.sessionId === id);
+/** The session's latest activity: its last tool call (the worker's lastUsed) or a newer feed entry. */
+function sessionActiveAt(s: SessionView): number {
+  let at = s.lastUsed || 0;
+  for (const e of (state?.feed ?? []) as FeedEntry[]) if (e.sessionId === s.id) at = Math.max(at, e.ts + (e.ms ?? 0));
+  return at;
+}
+
 function renderSessions() {
+  if (!state) return;
+  // A rename in progress keeps the rows as they are; the list catches up when it ends.
+  if (editing?.list === "sessions") return renderSections();
   const ul = $("sessions");
-  if (!state.sessions.length) {
-    ul.innerHTML = `<li class="empty-row">No sessions.</li>`;
-  } else {
+  const all = (state.sessions ?? []) as SessionView[];
+  // A linked agent the user renamed lends its name to its TabAgent session when that has none of its own.
+  const agentNames = new Map(agents.filter((a) => a.userName && a.tabagentSessionId).map((a) => [a.tabagentSessionId!, a.userName!]));
+  const rows = all.map((s0) => {
+    const s = s0.name || !agentNames.has(s0.id) ? s0 : { ...s0, name: agentNames.get(s0.id) };
+    return { id: s.id, s, activeAt: sessionActiveAt(s), pinned: !!s.running || sessionRunning(s.id) || sessionAwaiting(s.id) };
+  });
+  const order = stableOrder(lastOrder.sessions, byActivity(rows).map((r) => r.id), hovering.sessions);
+  lastOrder.sessions = order;
+  const shown = arrange(rows, order).filter((r) => matchesQuery(sessionQuery, [sessionName(r.s), r.s.label, r.s.cap, ...r.s.tabList.map((t) => t.title)]));
+  $("sessionFilterRow").hidden = all.length < 2 && !sessionQuery;
+  $("sessionFilterCount").textContent = filterCount(shown.length, all.length, sessionQuery);
+  $("sessionFilterClear").hidden = !sessionQuery;
+  if (!all.length) setHtml(ul, `<li class="empty-row">No sessions.</li>`);
+  else if (!shown.length) setHtml(ul, `<li class="empty-row">No sessions match.</li>`);
+  else {
     // #172: a session with a recording on disk links to its replay, also after recording stopped.
     const recorded = new Set(recordings.map((r) => r.sessionId));
-    ul.innerHTML = (state.sessions as SessionView[]).map((s) => sessionRowHtml(s, recorded.has(s.id))).join("");
+    const now = Date.now();
+    setHtml(ul, shown.map((r) => sessionRowHtml(r.s, recorded.has(r.s.id), { now, activeAt: r.activeAt })).join(""));
   }
   renderSections();
+}
+
+/** Open the inline editor in place of a row's name. Enter saves, Esc cancels, blur cancels, empty resets. */
+function startRename(list: ListId, key: string) {
+  const root = $(list);
+  const nameEl = root.querySelector<HTMLElement>(`[data-rename-name="${CSS.escape(key)}"]`);
+  if (!nameEl || editing) return;
+  let userName: string | undefined;
+  let defaultName = "";
+  if (list === "sessions") {
+    const s = ((state?.sessions ?? []) as SessionView[]).find((x) => x.nameKey === key);
+    if (!s) return;
+    userName = s.name;
+    defaultName = s.label;
+  } else {
+    const a = agents.find((x) => x.nameKey === key);
+    if (!a) return;
+    const v = agentRowView(a, Date.now());
+    userName = v.userName;
+    defaultName = v.defaultTitle;
+  }
+  editing = { list, key, userName, defaultName };
+  // In a session row the name sits inside the View button: the editor replaces the whole button.
+  const host = list === "sessions" ? (nameEl.closest<HTMLElement>("button.session-view, .session-summary") ?? nameEl) : nameEl;
+  host.insertAdjacentHTML("afterend", list === "sessions" ? `<span class="session-summary editing">${renameInputHtml(key, userName ?? defaultName, defaultName)}</span>` : renameInputHtml(key, userName ?? defaultName, defaultName));
+  host.remove();
+  root.querySelector<HTMLButtonElement>(`button[data-rename="${CSS.escape(key)}"]`)?.setAttribute("hidden", "");
+  const input = root.querySelector<HTMLInputElement>(`input[data-rename-input="${CSS.escape(key)}"]`)!;
+  input.focus();
+  input.select();
+}
+
+function endRename(list: ListId) {
+  editing = null;
+  if (list === "sessions") renderSessions();
+  else {
+    lastAgentsHtml = "";
+    renderAgentList();
+  }
+}
+
+async function commitRename(input: HTMLInputElement) {
+  const e = editing;
+  if (!e || input.dataset.renameInput !== e.key) return;
+  const out = renameOutcome(input.value, { userName: e.userName, defaultName: e.defaultName });
+  if (out.kind === "cancel") return endRename(e.list);
+  input.disabled = true;
+  const r = await send({ type: "ui.session_rename", key: e.key, name: out.kind === "save" ? out.name : null }).catch((err) => ({ ok: false, error: String(err) }));
+  const notice = r?.ok ? "" : `Could not rename: ${r?.error ?? r?.code ?? "the bridge did not answer"}`;
+  if (r?.ok && e.list === "agents") {
+    // Show the new name at once; the next list from the bridge carries it too.
+    agents = agents.map((a) => (a.nameKey === e.key ? { ...a, userName: r.name ?? undefined } : a));
+  }
+  endRename(e.list);
+  if (notice) {
+    if (e.list === "sessions") sessionsNotice(notice);
+    else {
+      agentNotice = notice;
+      renderAgentList();
+    }
+  }
+  if (e.list === "agents") void refreshAgents();
+}
+
+function wireRename(list: ListId) {
+  const root = $(list);
+  root.addEventListener("dblclick", (ev) => {
+    const key = (ev.target as HTMLElement).closest<HTMLElement>("[data-rename-name]")?.dataset.renameName;
+    if (!key) return;
+    ev.preventDefault();
+    startRename(list, key);
+  });
+  root.addEventListener("keydown", (ev) => {
+    const input = (ev.target as HTMLElement).closest<HTMLInputElement>("input[data-rename-input]");
+    if (!input) return;
+    ev.stopPropagation();
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void commitRename(input);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      endRename(list);
+    }
+  });
+  root.addEventListener("focusout", (ev) => {
+    const input = (ev.target as HTMLElement).closest<HTMLInputElement>("input[data-rename-input]");
+    if (input && !input.disabled && editing?.list === list) endRename(list);
+  });
+  root.addEventListener("mouseenter", () => (hovering[list] = true));
+  root.addEventListener("mouseleave", () => {
+    hovering[list] = false;
+    // Re-sort now that nothing is under the pointer.
+    if (list === "sessions") renderSessions();
+    else renderAgentList();
+  });
+}
+
+function wireFilter(list: ListId) {
+  const prefix = list === "sessions" ? "session" : "agent";
+  const input = $(`${prefix}Filter`) as HTMLInputElement;
+  const set = (q: string) => {
+    if (list === "sessions") sessionQuery = q;
+    else agentQuery = q;
+    if (input.value !== q) input.value = q;
+    if (list === "sessions") renderSessions();
+    else renderAgentList();
+  };
+  input.addEventListener("input", () => set(input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !input.value) return;
+    e.preventDefault();
+    set("");
+  });
+  $(`${prefix}FilterClear`).addEventListener("click", () => {
+    set("");
+    input.focus();
+  });
 }
 
 let sessionsNoticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -115,7 +273,8 @@ function feedLine(e: FeedEntry) {
 
 function renderFeed() {
   $("feed").innerHTML = state.feed.slice().reverse().map(feedLine).join("") || `<li class="empty">Nothing yet.</li>`;
-  renderSections();
+  // #189: a tool call is activity: the Sessions list re-sorts (unless the pointer is over it).
+  renderSessions();
 }
 
 // ---------------------------------------------------------------------------
@@ -186,12 +345,22 @@ function setHtml(el: HTMLElement, html: string) {
 let lastAgentsHtml = "";
 
 function renderAgentList() {
+  // #189: a rename in progress keeps the rows (and the input) as they are.
+  if (editing?.list === "agents") return;
   const now = Date.now();
+  const views = agents.map((a) => agentRowView(a, now, { awaiting: sessionAwaiting(a.tabagentSessionId) }));
+  // Rows stay put while the pointer is over the list or the Quick send composer is open.
+  const order = stableOrder(lastOrder.agents, groupAgents(views).main.concat(groupAgents(views).other).map((v) => v.id), hovering.agents || !!selectedAgentId);
+  lastOrder.agents = order;
+  const shownViews = views.filter((v) => matchesQuery(agentQuery, [v.title, v.defaultTitle, v.cwd, v.vendorLabel, v.connection.label]));
+  $("agentFilterRow").hidden = agents.length < 2 && !agentQuery;
+  $("agentFilterCount").textContent = filterCount(shownViews.length, views.length, agentQuery, "agent");
+  $("agentFilterClear").hidden = !agentQuery;
   const html = !agentsLoaded
     ? `<li class="empty">Looking for agents…</li>`
     : agentsError
       ? `<li class="err small">${esc(agentsError)}</li>`
-      : agentListHtml(agents.map((a) => agentRowView(a, now)), selectedAgentId, agentsOtherOpen) || `<li class="empty">No agents running. Start Claude Code or Codex on this computer.</li>`;
+      : agentListHtml(shownViews, selectedAgentId, agentsOtherOpen, { now, order }) || (agents.length ? `<li class="empty">No agents match.</li>` : `<li class="empty">No agents running. Start Claude Code or Codex on this computer.</li>`);
   $("agentsCount").textContent = agentsLoaded && !agentsError && agents.length ? String(agents.length) : "";
   if (html !== lastAgentsHtml) {
     // #151: the Quick send composer sits inside the list; park it (keeping its text) while the rows are rebuilt.
@@ -616,6 +785,9 @@ function renderSettings() {
   $("recordAlways").hidden = state.recording?.bridge !== "always";
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
+  // #188: shown for as long as Gmail is open to agents, with a Turn off button.
+  ($("allowGmail") as HTMLInputElement).checked = !!s.allowGmail;
+  $("gmailBanner").hidden = !s.allowGmail;
   renderYoloExpiry();
   if (document.activeElement !== $("denylist")) ($("denylist") as HTMLTextAreaElement).value = s.denylist.join("\n");
   renderSites();
@@ -687,6 +859,9 @@ chrome.runtime.onMessage.addListener((m: any) => {
     case "prompts":
       state.prompts = promptReducer(state.prompts as PromptView[], { type: "replace", prompts: m.prompts });
       renderPrompts();
+      // #189: a session waiting on an approval is pinned at the top.
+      renderSessions();
+      if (agentsVisible()) renderAgentList();
       break;
     case "sessions":
       state.sessions = m.sessions;
@@ -792,8 +967,13 @@ $("handoffs").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("button");
   if (b?.dataset.handoff) send({ type: "ui.handoff", tabId: Number(b.dataset.tab), result: b.dataset.handoff }).then(refresh);
 });
+wireRename("sessions");
+wireRename("agents");
+wireFilter("sessions");
+wireFilter("agents");
 $("sessions").addEventListener("click", async (e) => {
   const b = (e.target as HTMLElement).closest("button");
+  if (b?.dataset.rename) return startRename("sessions", b.dataset.rename);
   if (b?.dataset.end) return send({ type: "ui.endSession", id: b.dataset.end }).then(refresh);
   if (b?.dataset.record) {
     const res = await send({ type: "ui.recordSession", id: b.dataset.record, on: b.getAttribute("aria-pressed") !== "true" });
@@ -814,7 +994,10 @@ $("sessions").addEventListener("click", async (e) => {
 $("agents").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
   // The Quick send composer lives inside the list; links (Open in Claude, How to connect) open themselves.
-  if (t.closest(".quick-send, a, summary")) return;
+  if (t.closest(".quick-send, a, summary, input[data-rename-input]")) return;
+  // #189: the pencil renames the session; it does not open the chat.
+  const rename = t.closest<HTMLElement>("button[data-rename]")?.dataset.rename;
+  if (rename) return startRename("agents", rename);
   const quick = t.closest<HTMLElement>("[data-quick-send]")?.dataset.quickSend;
   if (quick) return toggleQuickSend(quick);
   const id = t.closest<HTMLElement>("li[data-agent-id]")?.dataset.agentId;
@@ -887,6 +1070,10 @@ const patch = (p: unknown) => send({ type: "ui.settings", patch: p }).then(refre
 const sites = () => structuredClone(state.settings.sites ?? {}) as Record<string, any>;
 for (const id of ["onSessionEnd", "beforeUnload"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLSelectElement).value }));
 for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals", "recordSessions", "recordMotion"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
+// #188: only the panel (and the bridge CLI) opens Gmail to agents; the worker writes it through to the bridge.
+const setGmail = (allow: boolean) => send({ type: "ui.gmail", allow }).then(refresh);
+$("allowGmail").addEventListener("change", (e) => setGmail((e.target as HTMLInputElement).checked));
+$("gmailOff").addEventListener("click", () => setGmail(false));
 // #108: a one-time link to approve prompts from a phone (tailnet only). Clicking here is the presence proof.
 $("phoneLinkBtn").addEventListener("click", async () => {
   const out = $("phoneLink");
@@ -1004,4 +1191,8 @@ setInterval(() => {
 setInterval(() => {
   if (state && state.status !== "connected") refresh();
 }, 3000);
+// #189: keep "active 2m ago" current.
+setInterval(() => {
+  if (state && !document.hidden) renderSessions();
+}, 30_000);
 export {};

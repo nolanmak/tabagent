@@ -17,6 +17,8 @@ export * from "./recording-upload";
 export * from "./recording-motion";
 export * from "./motion";
 export * from "./motion-replay";
+export * from "./session-names";
+export * from "./gmail";
 
 // ---------------------------------------------------------------------------
 // Site policy helpers (shared by extension engine + bridge token limits)

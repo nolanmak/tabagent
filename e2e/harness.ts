@@ -272,6 +272,28 @@ export class Harness {
     }
   }
 
+  /**
+   * #189: stop the bridge process and start a new one on the same home and port. The extension reconnects
+   * with its saved secret (no new pairing). Spawned bridges only.
+   */
+  async restartBridge() {
+    if (this.o.inProcess) throw new Error("restartBridge works with a spawned bridge only");
+    const old = this.bridge;
+    const exited = new Promise<void>((r) => (old.exitCode !== null ? r() : old.once("exit", () => r())));
+    old.kill();
+    await exited;
+    // The worker notices the closed socket first, so "connected" below means the new bridge.
+    const t1 = Date.now();
+    while ((await this.sw.evaluate(() => (globalThis as any).__tabagent.status())) === "connected" && Date.now() - t1 < 5_000) await new Promise((r) => setTimeout(r, 100));
+    this.bridgeLog = "";
+    await this.startBridge();
+    const t0 = Date.now();
+    while ((await this.sw.evaluate(() => (globalThis as any).__tabagent.status())) !== "connected") {
+      if (Date.now() - t0 > 30_000) throw new Error("extension did not reconnect after the bridge restart");
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
   async stop() {
     for (const c of this.clients) await c.close().catch(() => {});
     await this.ctx?.close().catch(() => {});

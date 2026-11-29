@@ -48,6 +48,17 @@ export interface AgentsOpts extends DiscoveryOpts {
   grantTimeoutMs?: number;
   /** #151: transcript watcher poll interval (default AGENT_WATCH_POLL_MS). */
   watchPollMs?: number;
+  /** #189: the user's name for a session key (the daemon's session-names store). */
+  nameOf?: (key: string) => string | undefined;
+}
+
+/** #189: each agent with the name the user gave it (by its stable key), when there is one. */
+export function withNames(agents: Agent[], nameOf: ((key: string) => string | undefined) | undefined): Agent[] {
+  if (!nameOf) return agents;
+  return agents.map((a) => {
+    const userName = a.nameKey ? nameOf(a.nameKey) : undefined;
+    return userName ? { ...a, userName } : a;
+  });
 }
 
 /** §6 step 4: the bridge waits this long for agent.granted, then sends with the no-tab template. */
@@ -253,7 +264,7 @@ export class AgentsBridge {
     if (!r.success) return;
     const { id } = r.data;
     void this.discovery.list().then(
-      (l) => send({ type: "agents.listed", id, ...l }),
+      (l) => send({ type: "agents.listed", id, ...l, agents: withNames(l.agents, this.o.nameOf) }),
       () => send({ type: "agents.listed", id, agents: [], sources: { claude: "unavailable", codex: "unavailable" } }),
     );
   }

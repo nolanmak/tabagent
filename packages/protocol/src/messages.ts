@@ -1,5 +1,7 @@
 // Wire messages between bridge and extension (D4, D5, D11, D14, D20), as zod schemas.
 import { z } from "zod";
+import { SessionNamesSchema, SessionRenamedSchema, SessionRenameSchema, type SessionNames, type SessionRename, type SessionRenamed } from "./session-names";
+import { GmailConfigSchema, GmailSetSchema, type GmailConfig, type GmailSet } from "./gmail";
 import { TasksChangedSchema, TasksLabeledSchema, TasksLabelSchema, TasksListedSchema, TasksListSchema, type TasksChanged, type TasksLabel, type TasksLabeled, type TasksList, type TasksListed } from "./tasks";
 import {
   AgentEntriesSchema,
@@ -228,8 +230,8 @@ export const AgentReleaseSchema = z.object({
 });
 export type AgentRelease = z.infer<typeof AgentReleaseSchema>;
 
-export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema]);
-export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema]);
+export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema]);
+export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema]);
 
 export type ToolErrorWire = z.infer<typeof ToolErrorSchema>;
 
@@ -249,7 +251,7 @@ export interface LegacyResult<R = unknown> {
   error?: ToolErrorWire;
 }
 
-export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk;
+export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet;
 export type BridgeToExt =
   | AgentGrant
   | AgentRelease
@@ -274,7 +276,10 @@ export type BridgeToExt =
   | RecordingDeleted
   | RecordingUploaded
   | RecordingMotionCapped
-  | RecordingMotionChunked;
+  | RecordingMotionChunked
+  | SessionRenamed
+  | SessionNames
+  | GmailConfig;
 
 /** Result type kept for existing extension code: the envelope with an optional audit record. */
 export type Result<R = unknown> = Omit<ResultEnvelope<R>, "audit"> & { audit?: AuditRecord };

@@ -7,12 +7,15 @@ import { answerLabel, parseRunTag, PROFILES, TabAgentError, toolsForProfiles, ty
 import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
+import { gmailConfigCommand } from "./gmail";
 import { handoffTimeoutMs, validateWebhookUrl, writeHandoffConfig } from "./handoff/config";
 import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
 import { listEntry, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
+import { claudeSessionIdOf } from "./agents/remote";
+import { resolveSessionKey, SessionNameStore } from "./sessionNames";
 import { BRIDGE_VERSION } from "./version";
 
 export interface Out {
@@ -158,18 +161,25 @@ function size(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function recordingRow(r: RecordingInfo, now: number): string {
+function recordingRow(r: RecordingInfo, now: number, names?: SessionNameStore): string {
+  // #189: the name the user gave the session, else its label.
+  const label = names?.forSession({ id: r.sessionId, label: r.sessionLabel }) ?? r.sessionLabel;
   const start = Date.parse(r.startedAt);
   const total = (r.endedAt ? Date.parse(r.endedAt) : now) - start;
-  return `${r.startedAt.replace("T", " ").slice(0, 19)}  ${dur(total).padStart(7)}  ${String(r.stepCount).padStart(4)} steps ${String(r.frameCount).padStart(4)} frames  ${size(r.bytes).padStart(9)}  ${(r.endedAt ? "" : "recording").padEnd(9)} ${r.maskFailed ? "MASK-FAILED " : ""}${r.sessionLabel}  ${r.recordingId}${r.upload ? (r.upload.state === "uploaded" ? `  ${r.upload.s3Uri}` : "  upload failed") : ""}`;
+  return `${r.startedAt.replace("T", " ").slice(0, 19)}  ${dur(total).padStart(7)}  ${String(r.stepCount).padStart(4)} steps ${String(r.frameCount).padStart(4)} frames  ${size(r.bytes).padStart(9)}  ${(r.endedAt ? "" : "recording").padEnd(9)} ${r.maskFailed ? "MASK-FAILED " : ""}${label}  ${r.recordingId}${r.upload ? (r.upload.state === "uploaded" ? `  ${r.upload.s3Uri}` : "  upload failed") : ""}`;
 }
 
 /**
  * Session recordings on this machine (RD7, RD12). Local-owner CLI only: agents get no tool that lists,
  * reads or deletes them (RD11).
  */
-export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; now?: number } = {}): Out {
+export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; now?: number; names?: SessionNameStore } = {}): Out {
   const store = new RecordingStore(o.root ?? recordingsDir(), () => o.now ?? Date.now());
+  const names = o.names ?? new SessionNameStore();
+  const entry = (r: RecordingInfo) => {
+    const sessionName = names.forSession({ id: r.sessionId, label: r.sessionLabel });
+    return { ...listEntry(r), ...(sessionName ? { sessionName } : {}) };
+  };
   const now = o.now ?? Date.now();
   const sub = rest[0] ?? "list";
   if (sub === "list") {
@@ -186,16 +196,16 @@ export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; 
     const n = Number(f.n);
     const all = f.n === undefined && (f.json || f.run !== undefined || f.session !== undefined);
     if (!all) list = list.slice(0, Number.isInteger(n) && n > 0 ? n : 20);
-    if (f.json) return ok([JSON.stringify(list.map(listEntry))]);
+    if (f.json) return ok([JSON.stringify(list.map(entry))]);
     if (!list.length) return ok(["No recordings. Turn recording on for a session in the TabAgent side panel (Sessions), or for all sessions in Settings."]);
-    return ok(list.map((r) => recordingRow(r, now)));
+    return ok(list.map((r) => recordingRow(r, now, names)));
   }
   if (sub === "show") {
     const r = rest[1] ? store.get(rest[1]) : null;
     if (!r) return fail(rest[1] ? `No recording ${rest[1]}` : "Usage: tabagent recordings show <id> [--json]");
     if (f.json) return ok([JSON.stringify({ ...r.info, manifest: r.manifest, steps: r.steps })]);
     return ok([
-      recordingRow(r.info, now),
+      recordingRow(r.info, now, names),
       `dir: ${r.info.dir}`,
       ...r.steps.map((s) => `  #${String(s.seq).padEnd(4)} +${dur(s.ts - Date.parse(r.manifest.startedAt)).padEnd(7)} ${(s.action ? `${s.tool}(${s.action})` : s.tool).padEnd(18)} ${s.outcome.padEnd(6)} ${s.frame ?? (s.notRecorded ? `not recorded: ${s.notRecorded}` : s.frameSkipped ? `no frame: ${s.frameSkipped}` : "")}  ${s.url}`),
     ]);
@@ -329,6 +339,7 @@ export function configCommand(rest: string[]): Out {
   if (rest[0]?.startsWith("handoff.")) return handoffConfigCommand(rest[0], rest[1]);
   if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("replay.")) return replayConfigCommand(rest[0], rest[1]);
+  if (rest[0]?.startsWith("gmail.")) return gmailConfigCommand(rest[0], rest[1]);
   const cfg = loadConfig();
   const [sub, a, b] = rest;
   if (sub === "show" || !sub) {
@@ -419,6 +430,42 @@ export async function killCommand(call: ToolCall): Promise<Out> {
   return ok([already ? "Agents were already stopped." : "Stopped all agents.", "Only the user can resume: press Resume in the TabAgent side panel."]);
 }
 
+// ---------------------------------------------------------------------------
+// #189: tabagent sessions
+// ---------------------------------------------------------------------------
+const SESSIONS_USAGE = 'Usage: tabagent sessions [list] [--json] | rename <id> <name> (an empty name "" resets it)';
+
+/**
+ * The user's session names (~/.tabagent/session-names.json). A rename here reaches an open side panel within a
+ * few seconds. Local-owner CLI only: no tool renames a session.
+ */
+export function sessionsCommand(rest: string[], f: Flags, o: { names?: SessionNameStore; recordingsRoot?: string; claudeSessionId?: (pid: number, startedAt: number) => string | undefined } = {}): Out {
+  const names = o.names ?? new SessionNameStore();
+  const sub = rest[0] ?? "list";
+  const recorded = () => new RecordingStore(o.recordingsRoot ?? recordingsDir()).list();
+  if (sub === "list") {
+    const all = names.all();
+    if (f.json) return ok([JSON.stringify(Object.entries(all).map(([key, name]) => ({ key, name })))]);
+    // Recorded sessions too, with the key a rename would use, so there is something to copy.
+    const keys = new Map(Object.entries(all).map(([k, n]) => [k, n] as [string, string | undefined]));
+    for (const r of recorded()) {
+      const key = resolveSessionKey(r.sessionId, { recordings: [r] });
+      if ("key" in key && !keys.has(key.key)) keys.set(key.key, undefined);
+    }
+    if (!keys.size) return ok(["No sessions renamed yet. Rename one in the side panel (the pencil) or: tabagent sessions rename <id> <name>"]);
+    return ok([...keys].map(([key, name]) => `${key}${name ? `  ${name}` : "  (not renamed)"}`));
+  }
+  if (sub === "rename") {
+    const id = rest[1];
+    if (!id || rest.length < 3) return fail(SESSIONS_USAGE);
+    const r = resolveSessionKey(id, { recordings: recorded(), claudeSessionId: o.claudeSessionId ?? ((pid, at) => claudeSessionIdOf(pid, at)) });
+    if ("error" in r) return fail(r.error);
+    const name = names.set(r.key, rest.slice(2).join(" "));
+    return ok([name ? `Renamed ${r.key} to "${name}".` : `Reset the name of ${r.key}.`]);
+  }
+  return fail(SESSIONS_USAGE);
+}
+
 export function helpText(): string {
   return `tabagent v${BRIDGE_VERSION} — let AI agents drive your real Chrome
 
@@ -435,6 +482,7 @@ Usage:
   tabagent audit tail [-n 50] [--follow]
   tabagent tasks [--since 7d] [-n 20] [--json]   Timed tasks from the audit log (--json: one task per line)
   tabagent tasks show <taskId> [--json]          One task's calls with durations and waits
+  tabagent sessions [list] [--json] | rename <id> <name>   The names you gave sessions ("" resets one)
   tabagent recordings [list] [--session S] [--run R] [--json] | show <id> [--json] | delete <id> | prune [--dry-run]
                                        Session recordings (masked steps; turned on in the side panel).
                                        list --json prints one JSON array (docs/recording-format.md)
@@ -451,6 +499,7 @@ Usage:
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
   tabagent config handoff.webhook <url>|off    POST a notice with the link when a handoff starts
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
+  tabagent config gmail.allow on|off   Let agents use Gmail: read, write, reply (default off; every send still asks)
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
   tabagent config replay.motion off|on         Recordings also keep motion, a masked DOM replay (default off)
   tabagent config replay.motionMaxMB <n>       Motion kept per recording (default 50 MB)

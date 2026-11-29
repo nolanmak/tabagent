@@ -46,6 +46,11 @@ export interface StoredShape {
   recordSessions: boolean;
   /** #173 RD6: recordings also keep motion (a masked DOM recording). Panel-only, off by default. */
   recordMotion: boolean;
+  /**
+   * #188: mail.google.com is open to agents. Set only by the panel toggle or the bridge config
+   * (`tabagent config gmail.allow on|off`), never by an agent tool. Off by default.
+   */
+  allowGmail: boolean;
 }
 
 export const DEFAULTS: StoredShape = {
@@ -64,6 +69,7 @@ export const DEFAULTS: StoredShape = {
   outsideApprovals: false,
   recordSessions: false,
   recordMotion: false,
+  allowGmail: false,
 };
 
 const POLICIES = new Set(["read", "act", "full", "deny"]);
@@ -130,20 +136,25 @@ export function migrateSettings(raw: Record<string, unknown> | undefined | null)
     outsideApprovals: r.outsideApprovals === true,
     recordSessions: r.recordSessions === true,
     recordMotion: r.recordMotion === true,
+    allowGmail: r.allowGmail === true,
   };
 }
 
 /** Settings whose change is written to the bridge audit log (review M1). */
 const AUDITED = ["devAllowSensitive", "yolo", "outsideApprovals", "recordSessions", "recordMotion"] as const;
 
+export type SettingsAuditEvent = { event: "settings.changed" | "policy.gmail_change"; data: Record<string, boolean | string> };
+
 /**
  * Audit events for a settings change: one settings.changed with the new value of each risky toggle
- * that moved, plus one per origin whose sign-in without asking (#131) was turned on or off.
+ * that moved, plus one per origin whose sign-in without asking (#131) was turned on or off, plus
+ * policy.gmail_change when "Allow agents in Gmail" (#188) moved.
  */
-export function settingsAuditEvents(before: Partial<StoredShape>, after: Partial<StoredShape>): { event: "settings.changed"; data: Record<string, boolean | string> }[] {
+export function settingsAuditEvents(before: Partial<StoredShape>, after: Partial<StoredShape>): SettingsAuditEvent[] {
   const data: Record<string, boolean> = {};
   for (const k of AUDITED) if (!!before[k] !== !!after[k]) data[k] = !!after[k];
-  const out: { event: "settings.changed"; data: Record<string, boolean | string> }[] = Object.keys(data).length ? [{ event: "settings.changed", data }] : [];
+  const out: SettingsAuditEvent[] = Object.keys(data).length ? [{ event: "settings.changed", data }] : [];
+  if (!!before.allowGmail !== !!after.allowGmail) out.push({ event: "policy.gmail_change", data: { allowGmail: !!after.allowGmail } });
   const auto = (s: Partial<StoredShape>, o: string) => !!s.sites?.[o]?.authAuto;
   for (const o of new Set([...Object.keys(before.sites ?? {}), ...Object.keys(after.sites ?? {})])) {
     if (auto(before, o) !== auto(after, o)) out.push({ event: "settings.changed", data: { authAuto: auto(after, o), origin: o } });

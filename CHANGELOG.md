@@ -5,6 +5,14 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Agents in Gmail (opt-in, #188)
+
+- "Allow agents in Gmail" in the side panel's Settings, or `tabagent config gmail.allow on|off`: agents
+  can open mail.google.com to read, write and reply. Off by default; agents cannot turn it on. Every send
+  still asks in the side panel (Send, reply Send, Schedule send, Ctrl/Cmd+Enter). A "Gmail open to agents"
+  line with a Turn off button stays in the panel while it is on, and every change is audited
+  (`policy.gmail_change`). passwords.google.com, myaccount.google.com and password managers stay blocked.
+
 ### Session recording (#171)
 
 - Record what an agent does in a tab, even a tab that is never on screen: one masked picture and one

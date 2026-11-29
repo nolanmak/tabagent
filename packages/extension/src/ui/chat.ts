@@ -31,8 +31,10 @@ import {
 import { keepFocus } from "../pure/focusKeep";
 import { initialLive, liveReducer, liveStripHtml, liveWant, type LiveAction } from "../pure/liveView";
 import { esc } from "../pure/html";
+import { icon } from "../pure/icons";
+import { renameInputHtml, renameOutcome, stableOrder } from "../pure/sessionOrder";
 import { matchToolSteps, tabagentTool, type RecordingSteps, type StepLink } from "../pure/replayLinks";
-import { closedPicker, pickerButtonHtml, pickerListHtml, pickerReducer, sessionPickerView, type PickerAction, type PickerView } from "../pure/sessionPicker";
+import { closedPicker, pickerButtonHtml, pickerListHtml, pickerReducer, sessionItems, sessionPickerView, type PickerAction, type PickerView } from "../pure/sessionPicker";
 
 const $ = (id: string) => document.getElementById(id)!;
 const send = (m: unknown): Promise<any> => chrome.runtime.sendMessage(m);
@@ -47,6 +49,10 @@ let agentsListed = false;
 let lastRailHtml = "";
 let agentsLoaded = false;
 let bridgeNote = "";
+/** #189: the header's rename editor is open; the rail holds its order while the pointer is over it. */
+let renaming = false;
+let railHover = false;
+let railOrder: string[] | null = null;
 let spawnChosen = false;
 /** A Start that succeeded: follow the new session into this window once the bridge lists it. */
 let pendingSpawn: { cwd: string; since: number; beforeIds: string[]; until: number } | null = null;
@@ -216,6 +222,10 @@ function renderHeader() {
   }
   const h = chatHeaderView(agent, Date.now(), { turnDone: state.turnDone });
   $("title").textContent = h.title;
+  // #189: rename from the header (pencil or double-click on the title).
+  const rb = $("renameBtn");
+  rb.hidden = !agent.nameKey || renaming;
+  if (!rb.innerHTML) rb.innerHTML = icon("pencil");
   document.title = `${h.title} · TabAgent`;
   $("folder").textContent = h.folder;
   $("folder").title = h.folder;
@@ -281,7 +291,14 @@ function renderComposer() {
 
 /** #156: the rail of sessions; rewritten only when it changed, so a hover or focus survives the 5 s refresh. */
 function renderRail() {
-  const html = agentsListed ? chatRailHtml(allAgents.map((a) => agentRowView(a, Date.now())), agentId) : agentsLoaded ? `<li class="rail-empty">Sessions unavailable.</li>` : "";
+  let html = "";
+  if (agentsListed) {
+    const now = Date.now();
+    const views = allAgents.map((a) => agentRowView(a, now));
+    // #189: newest activity first; the rows hold still while the pointer is over the rail.
+    railOrder = stableOrder(railOrder, sessionItems(views, agentId).map((i) => i.id), railHover);
+    html = chatRailHtml(views, agentId, { now, order: railOrder });
+  } else if (agentsLoaded) html = `<li class="rail-empty">Sessions unavailable.</li>`;
   if (html && html !== lastRailHtml) {
     // #159: a re-render (age tick, status change) keeps keyboard focus on the same session.
     keepFocus($("railList"), "data-rail-agent", () => ($("railList").innerHTML = html));
@@ -302,6 +319,7 @@ function renderPicker() {
     allAgents.map((a) => agentRowView(a, Date.now())),
     agentId,
     $("title").textContent ?? "",
+    Date.now(),
   );
   const bHtml = pickerButtonHtml(pickerView);
   if (bHtml !== lastPickerBtnHtml) {
@@ -649,6 +667,61 @@ $("newPill").addEventListener("click", () => {
   $("newPill").hidden = true;
 });
 // #156: the current session's rail row keeps you here (no reload, the draft stays); the others navigate.
+$("railList").addEventListener("mouseenter", () => (railHover = true));
+$("railList").addEventListener("mouseleave", () => {
+  railHover = false;
+  renderRail();
+});
+
+// ---------------------------------------------------------------------------
+// #189: rename this session from the header. Enter saves, Esc cancels, an empty name resets to the default.
+// ---------------------------------------------------------------------------
+function startHeaderRename() {
+  if (!agent?.nameKey || renaming) return;
+  const v = agentRowView(agent, Date.now());
+  renaming = true;
+  $("title").hidden = true;
+  $("renameBtn").hidden = true;
+  $("title").insertAdjacentHTML("afterend", renameInputHtml(agent.nameKey, v.userName ?? v.defaultTitle, v.defaultTitle));
+  const box = document.querySelector<HTMLInputElement>(".chat-head input[data-rename-input]")!;
+  const done = () => {
+    renaming = false;
+    box.remove();
+    $("title").hidden = false;
+    renderHeader();
+  };
+  box.addEventListener("keydown", async (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      return done();
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const out = renameOutcome(box.value, { userName: v.userName, defaultName: v.defaultTitle });
+    if (out.kind === "cancel") return done();
+    box.disabled = true;
+    const key = box.dataset.renameInput!;
+    const r = await send({ type: "ui.session_rename", key, name: out.kind === "save" ? out.name : null }).catch((err) => ({ ok: false, error: String(err) }));
+    if (r?.ok) {
+      const patch = (a: Agent) => (a.nameKey === key ? { ...a, userName: r.name ?? undefined } : a);
+      if (agent) agent = patch(agent);
+      allAgents = allAgents.map(patch);
+      lastRailHtml = "";
+    } else {
+      bridgeNote = `Could not rename: ${r?.error ?? r?.code ?? "the bridge did not answer"}`;
+    }
+    done();
+    render();
+  });
+  box.addEventListener("blur", () => {
+    if (!box.disabled && renaming) done();
+  });
+  box.focus();
+  box.select();
+}
+$("renameBtn").addEventListener("click", () => startHeaderRename());
+$("title").addEventListener("dblclick", () => startHeaderRename());
+
 $("railList").addEventListener("click", (e) => {
   if (!(e.target as HTMLElement).closest("a[aria-current='page']")) return;
   e.preventDefault();

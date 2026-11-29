@@ -11,14 +11,19 @@ export interface RecordingGroup {
   recordings: RecordingSummary[];
 }
 
-const started = (r: RecordingSummary) => Date.parse(r.startedAt) || 0;
+/** #189: when a recording ended; one still being written counts as now (it sorts first). */
+export function recordingEnd(r: RecordingSummary, now = Date.now()): number {
+  if (r.active || !r.endedAt) return r.active ? now : Date.parse(r.startedAt) || 0;
+  return Date.parse(r.endedAt) || Date.parse(r.startedAt) || 0;
+}
 
-/** Sessions ordered by their newest recording; recordings newest first within a session. */
-export function groupRecordings(list: readonly RecordingSummary[]): RecordingGroup[] {
+/** #189: sessions ordered by their latest recording end; recordings newest first within a session. Renamed sessions show their name. */
+export function groupRecordings(list: readonly RecordingSummary[], now = Date.now()): RecordingGroup[] {
   const by = new Map<string, RecordingGroup>();
-  for (const r of [...list].sort((a, b) => started(b) - started(a))) {
+  const start = (r: RecordingSummary) => Date.parse(r.startedAt) || 0;
+  for (const r of [...list].sort((a, b) => recordingEnd(b, now) - recordingEnd(a, now) || start(b) - start(a))) {
     let g = by.get(r.sessionId);
-    if (!g) by.set(r.sessionId, (g = { sessionId: r.sessionId, label: r.sessionLabel || r.sessionId, recordings: [] }));
+    if (!g) by.set(r.sessionId, (g = { sessionId: r.sessionId, label: r.sessionName || r.sessionLabel || r.sessionId, recordings: [] }));
     g.recordings.push(r);
   }
   return [...by.values()];
@@ -43,7 +48,7 @@ export function recordingRowHtml(r: RecordingSummary, now: number, confirming = 
 
 export function recordingsHtml(list: readonly RecordingSummary[], now: number, confirming: string | null = null): string {
   if (!list.length) return `<li class="empty-row">No recordings yet. Turn on Record for a session, or Record agent sessions in Settings.</li>`;
-  return groupRecordings(list)
+  return groupRecordings(list, now)
     .map((g) => `<li class="rec-group"><div class="rec-session" title="${esc(g.sessionId)}">${esc(g.label)}</div><ul class="rec-list">${g.recordings.map((r) => recordingRowHtml(r, now, confirming === r.recordingId)).join("")}</ul></li>`)
     .join("");
 }

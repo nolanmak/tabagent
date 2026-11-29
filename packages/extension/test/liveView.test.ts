@@ -2,7 +2,7 @@
 // strip (state machine and HTML). Pure view logic.
 import { describe, expect, it } from "vitest";
 import { AgentBrowserSchema, BROWSER_BUSY_WINDOW_MS, type Agent, type AgentBrowser } from "@tabagent/protocol";
-import { activityReducer, agentBrowser, browserBadgeHtml, enrichAgents, initialActivity, initialLive, liveReducer, liveStripHtml, liveWant, type ActivityState } from "../src/pure/liveView";
+import { activityReducer, agentActiveAt, agentBrowser, browserBadgeHtml, enrichAgents, initialActivity, initialLive, liveReducer, liveStripHtml, liveWant, type ActivityState } from "../src/pure/liveView";
 import { agentRowHtml, agentRowView } from "../src/pure/agents";
 import { chatRailHtml } from "../src/pure/chat";
 
@@ -91,8 +91,21 @@ describe("agentBrowser", () => {
     const list = [agent(), agent({ id: "claude:1:1", linked: false, tabagentSessionId: undefined, delivery: "none" })];
     const out = enrichAgents(list, { sessions, tabs, activity: initialActivity }, NOW);
     expect(out[0].browser?.tabs).toHaveLength(2);
-    expect(out[1]).toEqual(list[1]);
+    // #189: every agent gets its latest activity; only linked ones get `browser`.
+    const { activeAt: _at, ...rest } = out[1];
+    expect(rest).toEqual(list[1]);
     expect("browser" in out[1]).toBe(false);
+  });
+
+  it("#189: agentActiveAt is the newest of the bridge's activity, the linked session's last call and the last send", () => {
+    const a = agent({ startedAt: NOW - 60_000, activeAt: NOW - 30_000 });
+    const sid = a.tabagentSessionId!;
+    expect(agentActiveAt(a, { sessions: [], activity: initialActivity })).toBe(NOW - 30_000);
+    expect(agentActiveAt(a, { sessions: [{ id: sid, tabIds: [], lastUsed: NOW - 20_000 }], activity: initialActivity })).toBe(NOW - 20_000);
+    expect(agentActiveAt(a, { sessions: [], activity: { running: {}, last: { [sid]: NOW - 10_000 } } })).toBe(NOW - 10_000);
+    expect(agentActiveAt(a, { sessions: [], activity: initialActivity, sentAt: { [a.id]: NOW - 5_000 } })).toBe(NOW - 5_000);
+    // Nothing newer: the start time.
+    expect(agentActiveAt(agent({ startedAt: NOW - 60_000, activeAt: undefined, tabagentSessionId: undefined }), { sessions: [], activity: initialActivity })).toBe(NOW - 60_000);
   });
 });
 

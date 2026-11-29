@@ -1,7 +1,7 @@
 // Side panel Sessions list (#133): click a session (or one of its tabs) to view that tab.
 import type { Page } from "@playwright/test";
 import { sessionRowHtml, sessionView } from "../packages/extension/src/pure/sessionsView";
-import { test, expect, type Harness } from "./fixture";
+import { test, expect, Harness } from "./fixture";
 
 test.describe.configure({ mode: "serial" });
 
@@ -80,7 +80,8 @@ test("ui.focusTab refuses a tab no session owns, and the panel says so", async (
   const panel = await h.openPanel();
   const res = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: "ui.focusTab", tabId: id }), tabId);
   expect(res.error).toContain("not a TabAgent session tab");
-  // a stale row pointing at that tab shows the refusal briefly
+  // a stale row pointing at that tab shows the refusal briefly (the section is closed when no session is live)
+  await Harness.openSection(panel, "sessions");
   await panel.evaluate((id) => {
     document.getElementById("sessions")!.insertAdjacentHTML("beforeend", `<li class="session"><div class="session-head"><button class="session-view" data-view-tab="${id}">stale</button></div></li>`);
   }, tabId);
@@ -95,7 +96,11 @@ test("session rows with long labels and tab titles do not overflow at 320px", as
   const panel = await h.openPanel();
   await panel.setViewportSize({ width: 320, height: 900 });
   const long = `A very long tab title https://www.example-really-long-subdomain-name.co.uk/${"x".repeat(120)}`;
-  const html = sessionRowHtml(sessionView({ id: "s", label: `label-${"y".repeat(80)}`, color: "purple", cap: "full", lastUsed: 0, tabs: 3, tabIds: [1, 2, 3], active: 3 }, { 1: long, 2: long, 3: long }));
+  const base = { id: "s", label: `label-${"y".repeat(80)}`, color: "purple", cap: "full", lastUsed: Date.now() - 7_200_000, tabs: 3, tabIds: [1, 2, 3], active: 3 };
+  // #189: a renamed row (name, label and "active 2h ago" in the meta line) and a row mid-rename.
+  const html =
+    sessionRowHtml(sessionView(base, { 1: long, 2: long, 3: long }, true, { names: { [`client:${base.label}`]: `Renamed ${"n".repeat(80)}` } }), true, { now: Date.now() }) +
+    sessionRowHtml(sessionView({ ...base, id: "t" }, { 1: long }), false, { now: Date.now(), editing: "e".repeat(80) });
   await panel.evaluate((html) => (document.getElementById("sessions")!.innerHTML = html), html);
   const { scrollWidth, clientWidth } = await panel.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
   expect(scrollWidth).toBeLessThanOrEqual(clientWidth);

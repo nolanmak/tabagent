@@ -80,6 +80,7 @@ prints one JSON array, newest first ([schema](schemas/recording-list.schema.json
 | `id` | Recording id, `r-` + 8 to 32 lowercase hex/alphanumerics. Also the directory name. |
 | `runId`, `runLabel` | The caller's run tag; absent for untagged sessions. |
 | `sessionId`, `sessionLabel` | The TabAgent session and its label (token name or MCP client name). |
+| `sessionName` | The name the user gave the session, when renamed (`tabagent sessions rename`, or the pencil in the side panel). Optional. |
 | `startedAt`, `endedAt` | ISO times. No `endedAt` while the recording is still being written. |
 | `modes` | `steps`, plus `motion` when the recording also holds a DOM recording. |
 | `steps`, `frames` | Step lines and distinct frame files. |

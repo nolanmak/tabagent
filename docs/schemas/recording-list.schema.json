@@ -13,6 +13,7 @@
       "runLabel": { "type": "string", "maxLength": 200 },
       "sessionId": { "type": "string" },
       "sessionLabel": { "type": "string" },
+      "sessionName": { "type": "string", "description": "The name the user gave the session (side panel, chat page or tabagent sessions rename). Absent when not renamed." },
       "startedAt": { "type": "string", "format": "date-time" },
       "endedAt": { "type": "string", "format": "date-time", "description": "Absent while recording." },
       "modes": { "type": "array", "items": { "enum": ["steps", "motion"] } },

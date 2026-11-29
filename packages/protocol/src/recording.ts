@@ -278,6 +278,8 @@ export const RecordingSummarySchema = z.object({
   recordingId: z.string(),
   sessionId: z.string(),
   sessionLabel: z.string(),
+  /** #189: the name the user gave the session, when they renamed it. */
+  sessionName: z.string().optional(),
   runId: z.string().optional(),
   startedAt: z.string(),
   endedAt: z.string().optional(),

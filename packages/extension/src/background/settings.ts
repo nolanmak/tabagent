@@ -32,6 +32,8 @@ export interface Settings {
   recordSessions: boolean;
   /** #173: recordings also keep motion (panel-only, default off). */
   recordMotion: boolean;
+  /** #188: mail.google.com is open to agents (panel or bridge config only, default off). */
+  allowGmail: boolean;
   /** @deprecated derived from beforeUnload === "accept"; read by older cdp.ts. */
   autoAcceptBeforeUnload: boolean;
   /** @deprecated derived: origins with any pre-approval. */
