@@ -60,3 +60,14 @@ category, `pageContent`, profiles, `lite`, `handledBy`), an extension handler, a
 a fixture page, and `npm run docs:gen`. The registry drives the MCP list, REST routes and CLI. If it
 pushes the `core` or `full` profile over budget, `npm run tool-budget` fails. A new Chrome
 permission must be justified in [docs/store/permissions.md](docs/store/permissions.md).
+
+## Trying an extension change in your own Chrome
+
+After changing extension code, load it yourself:
+
+1. `npm run build`, then sync `packages/extension/dist/` into the folder Chrome loads (chrome://extensions → TabAgent → "Loaded from").
+2. Reload the extension. TabAgent can't open chrome:// pages, so on macOS run `open -a "Google Chrome" 'chrome://extensions/?id=<extension id>'`, which targets your main Chrome (AppleScript's `front window` can attach to an automation Chrome instead), and click ↻ on the TabAgent card. An agent doing this should take a screenshot first, run `open -a` again right before clicking so Chrome is frontmost, and never click while the user is typing in another app.
+3. Restart the bridge if you changed it: stop the `cli.js serve` process; a session's `tabagent mcp` proxy starts a fresh one within a second.
+4. Check that the loaded folder's bundle has your change and that the bridge log shows the extension reconnecting.
+
+Another session building TabAgent can overwrite the loaded folder. If your change disappears, build their branch plus your commit together.
