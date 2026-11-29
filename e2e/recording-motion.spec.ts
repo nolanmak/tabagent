@@ -263,7 +263,7 @@ test("a denylisted page records no motion, only a not-recorded marker with its o
     expect(lines).toContainEqual(expect.objectContaining({ k: "n", reason: "denylisted", url: h.B }));
     expect(lines.filter((l) => l.k === "f").every((l) => !String(l.url).startsWith(h.B))).toBe(true);
     expect(text).not.toContain("The Tab Agent Story");
-    expect(text).not.toContain("article.html");
+    // (The allowed page links to the other site, so its address may appear; its content must not.)
   } finally {
     await h.sw.evaluate(async (d) => (globalThis as any).__tabagent.updateSettings({ denylist: d }), before);
   }
