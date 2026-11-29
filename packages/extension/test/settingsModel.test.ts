@@ -85,6 +85,14 @@ describe("sign in without asking is stored only where it can apply (#131)", () =
     expect(migrateSettings({ sites: { "https://shop.example": { auth: false, authAuto: true } } } as any).sites["https://shop.example"]).toEqual({ auth: false });
     expect(migrateSettings({ sites: { "https://shop.example": { auth: true, authAuto: "yes" } } } as any).sites["https://shop.example"]).toEqual({ auth: true });
   });
+  it("#188: allowGmail is off by default, only true when stored true, and audited as policy.gmail_change", () => {
+    expect(migrateSettings({}).allowGmail).toBe(false);
+    expect(migrateSettings({ allowGmail: "yes" } as any).allowGmail).toBe(false);
+    expect(migrateSettings({ allowGmail: true }).allowGmail).toBe(true);
+    const d = migrateSettings(undefined);
+    expect(settingsAuditEvents(d, { ...d, allowGmail: true })).toEqual([{ event: "policy.gmail_change", data: { allowGmail: true } }]);
+    expect(settingsAuditEvents({ ...d, allowGmail: true }, d)).toEqual([{ event: "policy.gmail_change", data: { allowGmail: false } }]);
+  });
   it("drops authAuto on hosts where sign-in is never automated", () => {
     for (const o of ["https://my.1password.com", "https://vault.bitwarden.com", "https://mail.google.com"]) {
       expect(migrateSettings({ sites: { [o]: { policy: "full", auth: true, authAuto: true } } } as any).sites[o].authAuto).toBeUndefined();

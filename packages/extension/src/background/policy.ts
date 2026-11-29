@@ -46,6 +46,8 @@ export interface PolicyState {
   devAllowSensitive?: boolean;
   /** YOLO mode: every site is allowed (up to the token cap) and sensitive a-e pass without asking. */
   yolo?: boolean;
+  /** #188: the user opened mail.google.com to agents (panel or `tabagent config gmail.allow on`). */
+  allowGmail?: boolean;
 }
 
 export interface PolicyRequest {
@@ -85,6 +87,10 @@ const HARD_DENY_SCHEMES = /^(chrome|chrome-extension|chrome-untrusted|chrome-sea
  * DA12 (review M3): where saved passwords, the Google account and the mailbox live. Not part of
  * the editable denylist: nothing (YOLO, site policy, a denylist edit) opens these to an agent.
  * Auth email codes (DA7) are read by the extension itself, not through agent tools.
+ *
+ * #188: the mailbox (GMAIL_HOST) is the one exception. The user, and only the user, can open it with
+ * "Allow agents in Gmail" (panel) or `tabagent config gmail.allow on`. Everything else here stays
+ * denied whatever that setting says.
  */
 export const VAULT_DENY_HOSTS = [
   "passwords.google.com",
@@ -101,9 +107,39 @@ export const VAULT_DENY_HOSTS = [
   "*.keepersecurity.eu",
 ];
 
-export function isVaultDenied(url: string): boolean {
+/** #188: the only vault host the user can unlock. */
+export const GMAIL_HOST = "mail.google.com";
+/** #188: where the off-state denial points the agent (and so the user). */
+export const GMAIL_OFF_HINT = 'Turn on "Allow agents in Gmail" in TabAgent Settings or run: tabagent config gmail.allow on';
+
+export interface VaultOpts {
+  /** #188: "Allow agents in Gmail" is on. Opens mail.google.com only. */
+  allowGmail?: boolean;
+}
+
+export function isGmailHost(url: string): boolean {
+  return hostOf(url) === GMAIL_HOST;
+}
+
+/** VAULT_DENY_HOSTS as they apply right now: without mail.google.com while the user allows Gmail. */
+export function vaultDenyHosts(opts: VaultOpts = {}): string[] {
+  return opts.allowGmail ? VAULT_DENY_HOSTS.filter((g) => g !== GMAIL_HOST) : [...VAULT_DENY_HOSTS];
+}
+
+/**
+ * The URL is on a vault host. With no options this is the strict check (Gmail included), which is what
+ * screencasts, recordings, sign-in automation and confirm links use whatever the setting says.
+ */
+export function isVaultDenied(url: string, opts: VaultOpts = {}): boolean {
   const h = hostOf(url);
-  return !!h && VAULT_DENY_HOSTS.some((g) => hostMatches(g, h));
+  return !!h && vaultDenyHosts(opts).some((g) => hostMatches(g, h));
+}
+
+/** The message (and hint) for a vault denial, so the Gmail case says how the user turns it on. */
+export function vaultDenial(url: string): { message: string; hint?: string } {
+  const host = hostOf(url);
+  if (host === GMAIL_HOST) return { message: `${host} is closed to agents: Gmail is off in TabAgent`, hint: GMAIL_OFF_HINT };
+  return { message: `TabAgent never lets agents open ${host} (saved passwords, account or mail)` };
 }
 
 export function originOf(url: string): string | null {
@@ -163,6 +199,16 @@ export function isDenylisted(url: string, denylist: string[]): boolean {
   return !!h && denylist.some((g) => hostMatches(g, h));
 }
 
+/**
+ * The site's stored policy. #188: with Gmail allowed, mail.google.com without a stored policy is `act`
+ * (the user opened it on purpose); sends still ask (D18 b) and the user can set any other level.
+ */
+function storedPolicy(state: PolicyState, origin: string): StoredPolicy | undefined {
+  const p = state.sites[origin]?.policy;
+  if (p) return p;
+  return state.allowGmail && isGmailHost(origin) ? "act" : undefined;
+}
+
 function minLevel(a: Level, b: Level): Level {
   return RANK[a] <= RANK[b] ? a : b;
 }
@@ -183,8 +229,8 @@ export function resolve(state: PolicyState, req: PolicyRequest): Decision {
   if (!blank && !origin) {
     return { decision: "deny", code: "PERMISSION_DENIED", origin, message: "TabAgent only works on http(s) and file pages" };
   }
-  if (!blank && isVaultDenied(req.url)) {
-    return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `TabAgent never lets agents open ${hostOf(req.url)} (saved passwords, account or mail)` };
+  if (!blank && isVaultDenied(req.url, state)) {
+    return { decision: "deny", code: "PERMISSION_DENIED", origin, ...vaultDenial(req.url) };
   }
   if (!blank && isDenylisted(req.url, state.denylist)) {
     return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `${hostOf(req.url)} is on the TabAgent denylist`, hint: "The user can edit the denylist in the TabAgent side panel." };
@@ -203,7 +249,7 @@ export function resolve(state: PolicyState, req: PolicyRequest): Decision {
 
   // site policy / session grant / ask
   if (req.level) {
-    const stored = state.sites[origin]?.policy;
+    const stored = storedPolicy(state, origin);
     const g = state.grants[req.sessionId]?.[origin];
     if (stored === "deny") {
       return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `${origin} is set to deny`, hint: "The user can change this in the TabAgent side panel." };
@@ -316,10 +362,10 @@ export function effectiveLevel(state: PolicyState, req: Omit<PolicyRequest, "lev
   const origin = originOf(req.url);
   if (isBlank(req.url)) return { origin: null, level: req.cap, source: "blank page" };
   if (isHardDenied(req.url) || !origin) return { origin, level: "deny", source: "restricted browser page" };
-  if (isVaultDenied(req.url)) return { origin, level: "deny", source: "password, account and mail sites" };
+  if (isVaultDenied(req.url, state)) return { origin, level: "deny", source: isGmailHost(req.url) ? "Gmail is off (Allow agents in Gmail)" : "password, account and mail sites" };
   if (isDenylisted(req.url, state.denylist)) return { origin, level: "deny", source: "denylist" };
   if (req.sites.length && !req.sites.some((g) => hostMatches(g, hostOf(req.url)))) return { origin, level: "deny", source: "token site scope" };
-  const stored = state.sites[origin]?.policy;
+  const stored = storedPolicy(state, origin);
   const g = state.grants[req.sessionId]?.[origin];
   let lvl: StoredPolicy | "ask" = stored ?? "ask";
   let source = stored ? "site policy" : "no policy (ask)";

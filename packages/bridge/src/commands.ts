@@ -7,6 +7,7 @@ import { answerLabel, parseRunTag, PROFILES, TabAgentError, toolsForProfiles, ty
 import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
+import { gmailConfigCommand } from "./gmail";
 import { handoffTimeoutMs, validateWebhookUrl, writeHandoffConfig } from "./handoff/config";
 import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
@@ -316,6 +317,7 @@ export function configCommand(rest: string[]): Out {
   if (rest[0]?.startsWith("handoff.")) return handoffConfigCommand(rest[0], rest[1]);
   if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("replay.")) return replayConfigCommand(rest[0], rest[1]);
+  if (rest[0]?.startsWith("gmail.")) return gmailConfigCommand(rest[0], rest[1]);
   const cfg = loadConfig();
   const [sub, a, b] = rest;
   if (sub === "show" || !sub) {
@@ -438,6 +440,7 @@ Usage:
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
   tabagent config handoff.webhook <url>|off    POST a notice with the link when a handoff starts
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
+  tabagent config gmail.allow on|off   Let agents use Gmail: read, write, reply (default off; every send still asks)
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
   tabagent config replay.retentionDays <n> | replay.maxGB <n>   Recording retention (default 14 days / 2 GB)
   tabagent config replay.s3.<key> <value>|off  S3 upload of recordings: bucket, prefix, profile, region, sse, kmsKeyId, auto
