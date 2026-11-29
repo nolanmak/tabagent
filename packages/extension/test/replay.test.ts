@@ -1,7 +1,7 @@
 // #172 Replay page, steps mode: step list model, frame per step (placeholders), scrubber/time mapping,
 // playback state, keyboard, query parsing; the panel's Recordings list; chat tool rows -> steps.
 import { describe, expect, it } from "vitest";
-import type { RecordingSummary } from "@tabagent/protocol";
+import { shortRunId, type RecordingSummary } from "@tabagent/protocol";
 import {
   clock,
   fmtBytes,
@@ -19,6 +19,9 @@ import {
   parseReplayQuery,
   playbackReducer,
   recordingMeta,
+  recordingMetaHtml,
+  replayHeader,
+  runIdHtml,
   replayHref,
   replayIcon,
   shortUrl,
@@ -194,6 +197,30 @@ describe("timeline", () => {
   });
 });
 
+describe("#187 Replay header: run label and run id", () => {
+  const run = summary({ sessionLabel: "local", runId: "web:qa-1", runLabel: "Replay QA" });
+
+  it("title: rename > run label > session label; subtitle names the session when the title is something else", () => {
+    expect(replayHeader(run)).toEqual({ title: "Replay QA", subtitle: "local", docTitle: "Replay QA · Replay · TabAgent" });
+    expect(replayHeader({ ...run, sessionName: "Taxes" })).toMatchObject({ title: "Taxes", subtitle: "local" });
+    expect(replayHeader(summary({ sessionLabel: "local" }))).toMatchObject({ title: "local", subtitle: "" });
+    expect(replayHeader(null)).toEqual({ title: "Recording", subtitle: "", docTitle: "Recording · Replay · TabAgent" });
+  });
+
+  it("meta line adds the run id, escaped, truncated, with the full id in title=", () => {
+    expect(recordingMetaHtml(summary(), T0)).toBe(recordingMeta(summary(), T0));
+    const html = recordingMetaHtml(run, T0);
+    expect(html).toContain(`${recordingMeta(run, T0)} · <span class="rp-run" title="web:qa-1">run web:qa-1</span>`);
+    const long = `web:qa-${"z".repeat(110)}`;
+    const lh = recordingMetaHtml(summary({ runId: long }), T0, " · some pictures could not be masked");
+    expect(lh).toContain(`title="${long}"`);
+    expect(lh).toContain(`run ${shortRunId(long)}<`);
+    expect(lh).toContain("some pictures could not be masked");
+    expect(runIdHtml('a"<b>', "rec-run")).toBe('<span class="rec-run" title="a&quot;&lt;b&gt;">run a&quot;&lt;b&gt;</span>');
+    expect(runIdHtml(undefined)).toBe("");
+  });
+});
+
 describe("playback", () => {
   const steps = seqd([{ tool: "nav.goto" }, { tool: "page.text", frame: undefined }, { tool: "page.text", frame: undefined }, { tool: "act.click" }, { tool: "page.text", frame: undefined }]);
   const tl = { offsets: [0, 1000, 2000, 3000, 4000], duration: 5200 };
@@ -285,6 +312,23 @@ describe("Recordings list (panel)", () => {
     expect(g.map((x) => x.sessionId)).toEqual(["C", "D"]);
     expect(g[0].label).toBe("Taxes");
     expect(recordingsHtml([short, longRun], Date.parse("2026-11-05T00:00:00Z"))).toContain(">Taxes<");
+  });
+
+  it("#187: a run-tagged row shows its run label (unless the session was renamed) and its run id", () => {
+    const tagged = summary({ recordingId: "r-e1000000", sessionId: "E", sessionLabel: "local", runId: "web:qa-7", runLabel: "Replay <QA>" });
+    const row = recordingRowHtml(tagged, T0);
+    expect(row).toContain('<span class="rec-title">Replay &lt;QA&gt;</span>');
+    expect(row).toContain('<span class="rec-run" title="web:qa-7">run web:qa-7</span>');
+    expect(row).not.toContain("<QA>");
+    const html = recordingsHtml([tagged], T0);
+    expect(html).toContain(">local<");
+    // Renamed: the group already shows the name, the row keeps the run id only.
+    const renamed = recordingRowHtml({ ...tagged, sessionName: "Taxes" }, T0);
+    expect(renamed).not.toContain("rec-title");
+    expect(renamed).toContain("run web:qa-7");
+    // Untagged rows are unchanged.
+    expect(recordingRowHtml(a1, T0)).not.toContain("rec-title");
+    expect(recordingRowHtml(a1, T0)).not.toContain("rec-run");
   });
 
   it("summary: count and total size, or Recording while one records", () => {

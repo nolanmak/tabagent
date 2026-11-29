@@ -36,6 +36,7 @@ export function summaryOf(r: RecordingInfo, active: readonly string[], nameOf?: 
     sessionLabel: r.sessionLabel,
     ...(sessionName ? { sessionName } : {}),
     ...(r.runId ? { runId: r.runId } : {}),
+    ...(r.runId && r.runLabel ? { runLabel: r.runLabel } : {}),
     startedAt: r.startedAt,
     ...(r.endedAt ? { endedAt: r.endedAt } : {}),
     modes: r.modes,

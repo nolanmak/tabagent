@@ -23,6 +23,7 @@
 // is sanitised again before it is set; chunk names must match motion/NNNNNN.jsonl.gz.
 import { createMotionFrame, fitScale, motionChunkText, MotionTimeline } from "../../../protocol/src/motion-replay";
 import { MOTION_CHUNK_PATH, motionChunkName, motionMoment, parseMotionText, type MotionLine } from "../../../protocol/src/motion";
+import { recordingTitle, shortRunId } from "../../../protocol/src/recording-title";
 
 /** Highest manifest formatVersion this player understands (docs/recording-format.md). */
 export const PLAYER_FORMAT_VERSION = 1;
@@ -260,6 +261,9 @@ function fmtOffset(ms: number): string {
 declare const __PLAYER_CSS__: string | undefined;
 const BUNDLED_CSS = typeof __PLAYER_CSS__ === "string" ? __PLAYER_CSS__ : "";
 
+/** A manifest field as text: the file is untrusted, so anything but a string counts as absent. */
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
 function h<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = doc.createElement(tag);
   if (cls) e.className = cls;
@@ -332,9 +336,20 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   const started = Date.parse(manifest.startedAt);
 
   const head = h(doc, "div", "tar-head");
-  head.appendChild(h(doc, "strong", "tar-title", manifest.runLabel || manifest.sessionLabel || manifest.recordingId));
-  const meta = [manifest.runId ? `run ${manifest.runId}` : "", `${steps.length} step${steps.length === 1 ? "" : "s"}`, manifest.startedAt ? new Date(manifest.startedAt).toLocaleString() : ""].filter(Boolean).join(" · ");
-  head.appendChild(h(doc, "span", "tar-meta", meta));
+  // #187: same title rule as the extension (a manifest has no rename): run label, else session label.
+  const named = recordingTitle({ runLabel: str(manifest.runLabel), sessionLabel: str(manifest.sessionLabel) }, manifest.recordingId);
+  const title = h(doc, "strong", "tar-title", named.title);
+  title.title = named.title;
+  head.appendChild(title);
+  if (named.subtitle) head.appendChild(h(doc, "span", "tar-sub", named.subtitle));
+  const metaEl = h(doc, "span", "tar-meta", [`${steps.length} step${steps.length === 1 ? "" : "s"}`, manifest.startedAt ? new Date(manifest.startedAt).toLocaleString() : ""].filter(Boolean).join(" · "));
+  const runId = str(manifest.runId);
+  if (runId) {
+    const run = h(doc, "span", "tar-run", `run ${shortRunId(runId)}`);
+    run.title = runId;
+    metaEl.append(" · ", run);
+  }
+  head.appendChild(metaEl);
   wrap.appendChild(head);
   const notes: string[] = [];
   if (typeof manifest.formatVersion === "number" && manifest.formatVersion > PLAYER_FORMAT_VERSION) notes.push(`This recording uses format ${manifest.formatVersion}; this player knows ${PLAYER_FORMAT_VERSION}. Some details may be missing.`);

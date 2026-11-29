@@ -185,3 +185,59 @@ test("the panel's Recordings list opens a replay and deletes a recording (two cl
   expect(store(h).list().find((r) => r.recordingId === recordingId)).toBeUndefined();
   await panel.close();
 });
+
+// #187: a run-tagged recording (TABAGENT_RUN_LABEL / TABAGENT_RUN_ID) is titled by its run label, with the
+// session label under it and the run id in the meta line, on the Replay page and in the Recordings list; a
+// long label and id never scroll the 320 px panel or a narrow replay window sideways.
+test("a run-tagged recording shows its run label and run id on the Replay page and in the Recordings list", async ({ h }) => {
+  const RUN_ID = `web:qa-${"0123456789abcdef".repeat(7)}`;
+  const RUN_LABEL = `Replay QA ${"long label ".repeat(12)}`.trim();
+  await h.trustFixtures();
+  await setRecordSessions(h, true);
+  let runRec = "";
+  try {
+    const c = await h.mcp({ label: "replay-run-e2e", env: { TABAGENT_RUN_ID: RUN_ID, TABAGENT_RUN_LABEL: RUN_LABEL } });
+    await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?run187=1` });
+    await h.ok(c, "page.snapshot");
+    await h.ok(c, "session.end");
+    await c.close();
+    await expect.poll(() => store(h).list().find((r) => r.sessionLabel === "replay-run-e2e")?.endedAt ?? "", { timeout: 10_000 }).not.toBe("");
+    const rec = store(h).list().find((r) => r.sessionLabel === "replay-run-e2e")!;
+    expect(rec).toMatchObject({ runId: RUN_ID, runLabel: RUN_LABEL });
+    runRec = rec.recordingId;
+  } finally {
+    await setRecordSessions(h, false);
+  }
+
+  const p = await h.ctx.newPage();
+  await p.setViewportSize({ width: 1200, height: 800 });
+  await p.goto(`${REPLAY}?recording=${runRec}`);
+  await expect(p.locator("#title")).toHaveText(RUN_LABEL);
+  await expect(p.locator("#subtitle")).toHaveText("replay-run-e2e");
+  await expect(p.locator("#subtitle")).toBeVisible();
+  const run = p.locator("#meta .rp-run");
+  await expect(run).toHaveAttribute("title", RUN_ID);
+  await expect(run).toContainText("run web:qa-");
+  await expect(run).toContainText("…");
+  await expect(p.locator("#meta")).toContainText("2 steps");
+  expect(await p.title()).toBe(`${RUN_LABEL} · Replay · TabAgent`);
+  await noHorizontalScroll(p);
+  await p.setViewportSize({ width: 360, height: 780 });
+  await noHorizontalScroll(p);
+  await expect(run).toBeVisible();
+  await p.close();
+
+  const panel = await h.openPanel();
+  await panel.setViewportSize({ width: 320, height: 900 });
+  const box = panel.locator("#recordingsBox");
+  await expect(box).toBeVisible();
+  if (!(await box.evaluate((d) => (d as HTMLDetailsElement).open))) await box.locator("summary").click();
+  const item = panel.locator(`#recordings li.recording[data-recording="${runRec}"]`);
+  await expect(item).toBeVisible({ timeout: 10_000 });
+  await expect(item.locator(".rec-title")).toHaveText(RUN_LABEL);
+  await expect(item.locator(".rec-run")).toHaveAttribute("title", RUN_ID);
+  await expect(item.locator(".rec-run")).toContainText("run web:qa-");
+  await expect(item.locator(".rec-meta")).toContainText("2 steps");
+  await noHorizontalScroll(panel);
+  await panel.close();
+});

@@ -2,7 +2,7 @@
 // #176 RD12: the standalone replay player (dist/replay-player/replay-player.js). The e2e
 // replay-player.spec.ts runs the built bundle on a bare HTML page in Chromium.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FRAME_SKIPS } from "@tabagent/protocol";
+import { FRAME_SKIPS, shortRunId } from "@tabagent/protocol";
 import { gzipSync } from "node:zlib";
 import { frameIndexFor, frameNote, frameUrlNextTo, isAction, loadMotion, motionChunks, motionTab, mount, parseSteps, playDelay, PLAYER_FORMAT_VERSION, safeChunkUrl, safeFrameUrl, stepTitle, type ReplayManifest, type ReplayStep } from "../src/replay-player/player";
 
@@ -197,6 +197,27 @@ describe("mount", () => {
     expect(p.index).toBe(2);
     expect(q(el, "style").textContent).toBe("x{}");
     expect(q(el, ".tar-frame").getAttribute("src")).toBe("https://h.example/rec/frames/000003.jpg");
+  });
+
+  it("#187 header: run label as the title, the session label under it, the run id truncated with the full id in title=", async () => {
+    const el = host();
+    await mount(el, { manifest, steps: jsonl, frameUrl });
+    expect(q(el, ".tar-title").textContent).toBe("Book a table");
+    expect(q(el, ".tar-sub").textContent).toBe("jarvis");
+    const run = q(el, ".tar-run")!;
+    expect(run.textContent).toBe("run web:42");
+    expect(run.getAttribute("title")).toBe("web:42");
+    const long = `web:qa-${"x".repeat(110)}`;
+    const el2 = host();
+    await mount(el2, { manifest: { ...manifest, runId: long, runLabel: undefined }, steps: jsonl, frameUrl });
+    expect(q(el2, ".tar-title").textContent).toBe("jarvis");
+    expect(q(el2, ".tar-sub")).toBeNull();
+    expect(q(el2, ".tar-run")!.getAttribute("title")).toBe(long);
+    expect(q(el2, ".tar-run")!.textContent).toBe(`run ${shortRunId(long)}`);
+    const el3 = host();
+    await mount(el3, { manifest: { ...manifest, runId: undefined, runLabel: undefined, sessionLabel: undefined }, steps: jsonl, frameUrl });
+    expect(q(el3, ".tar-title").textContent).toBe(manifest.recordingId);
+    expect(q(el3, ".tar-run")).toBeNull();
   });
 
   it("shows load errors in the element and rejects", async () => {
