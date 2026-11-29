@@ -1,0 +1,64 @@
+/* TabAgent replay player (dist/replay-player). Bundled into replay-player.js for its shadow root; use this file
+   when mounting with {shadow: false}. Override the custom properties to theme it. */
+.tar {
+  --tar-bg: #ffffff;
+  --tar-fg: #111827;
+  --tar-muted: #6b7280;
+  --tar-line: #e5e7eb;
+  --tar-accent: #2563eb;
+  --tar-current: #eff6ff;
+  --tar-error: #b91c1c;
+  --tar-stage: #f3f4f6;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--tar-fg);
+  background: var(--tar-bg);
+  border: 1px solid var(--tar-line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  outline: none;
+}
+@media (prefers-color-scheme: dark) {
+  .tar {
+    --tar-bg: #111827;
+    --tar-fg: #f3f4f6;
+    --tar-muted: #9ca3af;
+    --tar-line: #374151;
+    --tar-accent: #60a5fa;
+    --tar-current: #1e293b;
+    --tar-error: #f87171;
+    --tar-stage: #0b1220;
+  }
+}
+.tar-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--tar-line); }
+.tar-title { font-weight: 600; overflow-wrap: anywhere; }
+.tar-meta { color: var(--tar-muted); }
+.tar-note { padding: 6px 12px; color: var(--tar-muted); border-bottom: 1px solid var(--tar-line); }
+.tar-status { padding: 16px 12px; color: var(--tar-muted); }
+.tar-error { color: var(--tar-error); }
+.tar-body { display: flex; min-height: 240px; min-width: 0; }
+.tar-steps { list-style: none; margin: 0; padding: 0; width: 220px; flex: none; overflow-y: auto; max-height: 520px; border-right: 1px solid var(--tar-line); }
+.tar-step-btn { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 2.5em 1fr auto; gap: 6px; width: 100%; padding: 5px 10px; cursor: pointer; }
+.tar-step-btn:focus-visible { outline: 2px solid var(--tar-accent); outline-offset: -2px; }
+.tar-current .tar-step-btn { background: var(--tar-current); }
+.tar-step-seq, .tar-step-time { color: var(--tar-muted); font-variant-numeric: tabular-nums; }
+.tar-step-tool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tar-error .tar-step-tool, .tar-denied .tar-step-tool { color: var(--tar-error); }
+.tar-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--tar-stage); }
+.tar-frame { display: block; max-width: 100%; max-height: 480px; object-fit: contain; margin: 0 auto; }
+.tar-frame.tar-stale { opacity: 0.55; }
+.tar-frame[hidden], .tar-empty[hidden] { display: none; }
+.tar-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--tar-muted); padding: 24px; text-align: center; }
+.tar-caption { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; border-top: 1px solid var(--tar-line); background: var(--tar-bg); }
+.tar-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--tar-line); }
+.tar-btn { font: inherit; min-width: 32px; height: 28px; border: 1px solid var(--tar-line); border-radius: 6px; background: var(--tar-bg); color: var(--tar-fg); cursor: pointer; }
+.tar-btn:focus-visible { outline: 2px solid var(--tar-accent); }
+.tar-scrub { flex: 1; min-width: 60px; accent-color: var(--tar-accent); }
+.tar-pos { color: var(--tar-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 560px) {
+  .tar-body { flex-direction: column; }
+  .tar-steps { width: auto; max-height: 160px; border-right: 0; border-bottom: 1px solid var(--tar-line); }
+}

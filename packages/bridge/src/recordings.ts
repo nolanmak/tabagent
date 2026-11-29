@@ -22,13 +22,6 @@ import {
   type RecordMode,
 } from "@tabagent/protocol";
 import { home, type Config } from "./config";
-import { readUploadState, type UploadState } from "./recordings/s3";
-
-/** #174: upload.json, reduced to what `recordings list --json` reports. */
-function uploadOf(dir: string): { upload?: RecordingInfo["upload"] } {
-  const u = readUploadState(dir);
-  return u ? { upload: { state: u.state, s3Uri: u.s3Uri, at: u.at, bytes: u.bytes, ...(u.error ? { error: u.error } : {}) } } : {};
-}
 
 export function recordingsDir(): string {
   return join(home(), "recordings");
@@ -68,11 +61,39 @@ export function newRecordingId(): string {
   return "r-" + randomBytes(8).toString("hex");
 }
 
+/**
+ * RD9/RD12: the upload record R4 writes next to manifest.json after each attempt (never uploaded itself).
+ * Only the fields external viewers need are read here.
+ */
+export { UPLOAD_STATE_FILE } from "./recordings/s3";
+import { UPLOAD_STATE_FILE } from "./recordings/s3";
+
+export interface UploadSummary {
+  state: "uploaded" | "failed";
+  /** s3://bucket/key/ of the recording folder. */
+  s3Uri?: string;
+  /** ISO time of the attempt. */
+  at?: string;
+}
+
+export function readUploadSummary(dir: string): UploadSummary | null {
+  try {
+    const j = JSON.parse(readFileSync(join(dir, UPLOAD_STATE_FILE), "utf8"));
+    if (!j || (j.state !== "uploaded" && j.state !== "failed")) return null;
+    return { state: j.state, ...(typeof j.s3Uri === "string" ? { s3Uri: j.s3Uri } : {}), ...(typeof j.at === "string" ? { at: j.at } : {}) };
+  } catch {
+    return null;
+  }
+}
+
 export interface RecordingInfo {
   recordingId: string;
   sessionId: string;
   sessionLabel: string;
   runId?: string;
+  runLabel?: string;
+  formatVersion: number;
+  upload: UploadSummary | null;
   startedAt: string;
   endedAt?: string;
   modes: string[];
@@ -82,8 +103,48 @@ export interface RecordingInfo {
   /** Bytes on disk (every file in the directory). */
   bytes: number;
   dir: string;
-  /** #174: the last S3 upload attempt (upload.json), when there was one. */
-  upload?: Pick<UploadState, "state" | "s3Uri" | "at" | "bytes"> & { error?: string };
+}
+
+/**
+ * RD12: one element of `tabagent recordings list --json`, the external-viewer contract
+ * (docs/recording-format.md). Fields are only ever added; renaming or removing one bumps formatVersion.
+ */
+export interface RecordingListEntry {
+  id: string;
+  runId?: string;
+  runLabel?: string;
+  sessionId: string;
+  sessionLabel: string;
+  startedAt: string;
+  endedAt?: string;
+  modes: string[];
+  steps: number;
+  frames: number;
+  maskFailed: boolean;
+  bytes: number;
+  dir: string;
+  upload: UploadSummary | null;
+  formatVersion: number;
+}
+
+export function listEntry(r: RecordingInfo): RecordingListEntry {
+  return {
+    id: r.recordingId,
+    ...(r.runId ? { runId: r.runId } : {}),
+    ...(r.runLabel ? { runLabel: r.runLabel } : {}),
+    sessionId: r.sessionId,
+    sessionLabel: r.sessionLabel,
+    startedAt: r.startedAt,
+    ...(r.endedAt ? { endedAt: r.endedAt } : {}),
+    modes: r.modes,
+    steps: r.stepCount,
+    frames: r.frameCount,
+    maskFailed: r.maskFailed,
+    bytes: r.bytes,
+    dir: r.dir,
+    upload: r.upload,
+    formatVersion: r.formatVersion,
+  };
 }
 
 interface Open {
@@ -193,6 +254,7 @@ export class RecordingStore {
       sessionLabel: m.label,
       source: m.source,
       ...(m.runId ? { runId: m.runId } : {}),
+      ...(m.runId && m.runLabel ? { runLabel: m.runLabel } : {}),
       startedAt: iso(m.startedAt),
       tabs: [],
       modes: ["steps"],
@@ -289,6 +351,9 @@ export class RecordingStore {
           sessionId: m.sessionId,
           sessionLabel: m.sessionLabel,
           ...(m.runId ? { runId: m.runId } : {}),
+          ...(m.runLabel ? { runLabel: m.runLabel } : {}),
+          formatVersion: m.formatVersion,
+          upload: readUploadSummary(dir),
           startedAt: m.startedAt,
           ...(m.endedAt ? { endedAt: m.endedAt } : {}),
           modes: m.modes,
@@ -297,7 +362,6 @@ export class RecordingStore {
           maskFailed: !!m.maskFailed,
           bytes: dirBytes(dir),
           dir,
-          ...uploadOf(dir),
         });
       }
     }

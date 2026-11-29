@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { answerLabel, PROFILES, TabAgentError, toolsForProfiles, type MirroredPrompt, type OutputResponse, type PromptAnswer, type SettingsSnapshot } from "@tabagent/protocol";
+import { answerLabel, parseRunTag, PROFILES, TabAgentError, toolsForProfiles, type MirroredPrompt, type OutputResponse, type PromptAnswer, type SettingsSnapshot } from "@tabagent/protocol";
 import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
@@ -12,7 +12,7 @@ import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
-import { recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
+import { listEntry, recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
 import { BRIDGE_VERSION } from "./version";
 
 export interface Out {
@@ -173,12 +173,20 @@ export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; 
   const now = o.now ?? Date.now();
   const sub = rest[0] ?? "list";
   if (sub === "list") {
-    const n = Number(f.n ?? 20);
+    let runId: string | undefined;
+    if (f.run !== undefined) {
+      const run = parseRunTag(typeof f.run === "string" ? f.run : "");
+      if (!run.ok || !run.tag) return fail(run.ok ? "Usage: tabagent recordings list --run <runId>" : run.error);
+      runId = run.tag.runId;
+    }
     let list = store.list();
     if (typeof f.session === "string") list = list.filter((r) => r.sessionId === f.session);
-    if (typeof f.run === "string") list = list.filter((r) => r.runId === f.run);
-    list = list.slice(0, Number.isInteger(n) && n > 0 ? n : 20);
-    if (f.json) return ok(list.map((r) => JSON.stringify(r)));
+    if (runId) list = list.filter((r) => r.runId === runId);
+    // RD12: a dashboard asking for a run or a session (or for JSON) gets all of them unless it sets -n.
+    const n = Number(f.n);
+    const all = f.n === undefined && (f.json || f.run !== undefined || f.session !== undefined);
+    if (!all) list = list.slice(0, Number.isInteger(n) && n > 0 ? n : 20);
+    if (f.json) return ok([JSON.stringify(list.map(listEntry))]);
     if (!list.length) return ok(["No recordings. Turn recording on for a session in the TabAgent side panel (Sessions), or for all sessions in Settings."]);
     return ok(list.map((r) => recordingRow(r, now)));
   }
@@ -415,7 +423,8 @@ Usage:
   tabagent tasks [--since 7d] [-n 20] [--json]   Timed tasks from the audit log (--json: one task per line)
   tabagent tasks show <taskId> [--json]          One task's calls with durations and waits
   tabagent recordings [list] [--session S] [--run R] [--json] | show <id> [--json] | delete <id> | prune [--dry-run]
-                                       Session recordings (masked steps; turned on in the side panel)
+                                       Session recordings (masked steps; turned on in the side panel).
+                                       list --json prints one JSON array (docs/recording-format.md)
   tabagent settings show [--json]      Denylist, site policies, YOLO and preferences (never secrets)
   tabagent kill                        Stop every agent now (resume only from the side panel)
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
@@ -437,6 +446,9 @@ Usage:
   tabagent doctor                      Check sign-in prerequisites (Full Disk Access, op, bw)
   tabagent bitwarden enable|disable|login|unlock|lock|status
   tabagent <tool> --json '{...}' [--param value ...] [--session S] [--raw] [--out file.png]
+
+Run ids (RD12): set TABAGENT_RUN_ID (and optionally TABAGENT_RUN_LABEL) for \`tabagent mcp\` or a tool call, or send
+  the x-tabagent-run header on REST, to tag recordings; then \`tabagent recordings list --run <id> --json\`.
 
 Examples:
   tabagent setup claude --profile core,auth
