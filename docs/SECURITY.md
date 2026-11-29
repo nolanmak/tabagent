@@ -200,7 +200,7 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 
 **What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
 (an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
-`data-tabagent-mask`. Canvas and video content is not inspected. Use the denylist for sites
+`data-tabagent-mask`. Canvas and video content is not inspected. A field that a script moves away and back between the two box reads around a capture can show unmasked in that frame. Use the denylist for sites
 you never want in a recording.
 
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)
