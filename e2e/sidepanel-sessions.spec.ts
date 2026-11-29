@@ -1,7 +1,7 @@
 // Side panel Sessions list (#133): click a session (or one of its tabs) to view that tab.
 import type { Page } from "@playwright/test";
 import { sessionRowHtml, sessionView } from "../packages/extension/src/pure/sessionsView";
-import { test, expect, type Harness } from "./fixture";
+import { test, expect, Harness } from "./fixture";
 
 test.describe.configure({ mode: "serial" });
 
@@ -80,7 +80,8 @@ test("ui.focusTab refuses a tab no session owns, and the panel says so", async (
   const panel = await h.openPanel();
   const res = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: "ui.focusTab", tabId: id }), tabId);
   expect(res.error).toContain("not a TabAgent session tab");
-  // a stale row pointing at that tab shows the refusal briefly
+  // a stale row pointing at that tab shows the refusal briefly (the section is closed when no session is live)
+  await Harness.openSection(panel, "sessions");
   await panel.evaluate((id) => {
     document.getElementById("sessions")!.insertAdjacentHTML("beforeend", `<li class="session"><div class="session-head"><button class="session-view" data-view-tab="${id}">stale</button></div></li>`);
   }, tabId);
