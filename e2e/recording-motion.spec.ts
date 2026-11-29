@@ -288,6 +288,9 @@ test("OT3: a page that changes too fast stops motion with a notice; steps carry 
   await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Start"/) });
   await h.ok(c, "session.end");
   await c.close();
+  // The heavy page keeps the browser busy for as long as it is open; close it so later tests (and the
+  // worker) aren't slowed down by it.
+  for (const pg of h.ctx.pages()) if (pg.url().includes("motion-heavy")) await pg.close().catch(() => {});
   const rec = await ended(h, "motion-heavy");
   expect(rec.stepCount).toBe(3);
   const p = await h.ctx.newPage();
