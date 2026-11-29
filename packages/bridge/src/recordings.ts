@@ -3,11 +3,15 @@
 //   manifest.json   formatVersion, session, times, tabs, masking version, byte sizes
 //   steps.jsonl     one line per tool call (URL without query or fragment)
 //   frames/*.jpg    masked JPEGs; a repeated identical picture points at the earlier file
+//   motion/NNNNNN.jsonl.gz   #173: masked DOM events (one JSON line each, tagged with the tab), in chunks
 // Retention keeps 14 days / 2 GB by default, oldest first. Everything here is plain fs: unit-tested in-process.
 import { createHash, randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  MOTION_LIMITS,
+  motionChunkName,
   RECORD_MODES,
   RECORDING_FORMAT_VERSION,
   RECORDING_ID,
@@ -15,6 +19,7 @@ import {
   originOnly,
   stripUrl,
   type RecordingManifest,
+  type RecordingMotion,
   type RecordingStart,
   type RecordingStep,
   type RecordingStepLine,
@@ -43,6 +48,17 @@ export function retentionOf(cfg: Pick<Config, "replay">): Retention {
     maxAgeMs: Number.isFinite(d) && d > 0 ? d * DAY : RECORDING_LIMITS.retentionDays * DAY,
     maxBytes: Number.isFinite(g) && g > 0 ? Math.round(g * GB) : RECORDING_LIMITS.retentionBytes,
   };
+}
+
+/** #173: config replay.motionMaxMB, falling back to 50 MB per recording. */
+export function motionMaxBytesOf(cfg: Pick<Config, "replay">): number {
+  const m = Number(cfg.replay?.motionMaxMB);
+  return Number.isFinite(m) && m > 0 ? Math.round(m * 1024 * 1024) : MOTION_LIMITS.maxBytes;
+}
+
+/** #173: config replay.motion ("on" records motion too, like the panel's Steps + motion). */
+export function motionModeOf(cfg: Pick<Config, "replay">): boolean {
+  return cfg.replay?.motion === "on";
 }
 
 /** RD12: config replay.record; anything unknown is off. */
@@ -103,6 +119,8 @@ export interface RecordingInfo {
   /** Bytes on disk (every file in the directory). */
   bytes: number;
   dir: string;
+  /** #173: motion chunks, when the recording has motion. */
+  motion?: RecordingManifest["motion"];
 }
 
 /**
@@ -152,7 +170,12 @@ interface Open {
   manifest: RecordingManifest;
   /** tabId -> last frame written for it, for RD5 dedupe. */
   last: Map<number, { hash: string; path: string }>;
+  /** #173: lines of the motion chunk being written (rewritten whole, gzipped, after each batch). */
+  chunk?: { n: number; lines: string[]; raw: number; gz: number };
 }
+
+/** #173: what RecordingStore.motion did with a batch. */
+export type MotionWrite = { ok: true; capped?: false } | { ok: false; capped: true } | { ok: false; capped?: false };
 
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
 
@@ -223,6 +246,8 @@ const pad = (n: number) => String(n).padStart(6, "0");
 
 export class RecordingStore {
   private open = new Map<string, Open>();
+  /** #173: compressed motion bytes allowed per recording (config replay.motionMaxMB). */
+  motionMaxBytes: number = MOTION_LIMITS.maxBytes;
 
   constructor(
     readonly root: string = recordingsDir(),
@@ -315,6 +340,57 @@ export class RecordingStore {
     return line;
   }
 
+  /**
+   * #173: append one batch of motion events (already masked in the tab) to the recording's current chunk.
+   * The chunk file is rewritten whole and gzipped after every batch (so it is always a complete .gz), and
+   * the next one starts after MOTION_LIMITS.chunkRawBytes of lines. Past motionMaxBytes the recording is
+   * capped: a last "x" line says so, the manifest records it, and further batches are refused.
+   */
+  motion(m: RecordingMotion): MotionWrite {
+    const o = this.open.get(m.recordingId) ?? this.reopen(m.recordingId);
+    if (!o) return { ok: false };
+    if (!existsSync(join(o.dir, "manifest.json"))) {
+      this.open.delete(m.recordingId);
+      return { ok: false };
+    }
+    const man = o.manifest;
+    if (man.motion?.capped) return { ok: false, capped: true };
+    const lines = m.events.map((e) => JSON.stringify({ ...e, tab: m.tabId }));
+    const raw = lines.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0);
+    if (raw > MOTION_LIMITS.maxMessageBytes) return { ok: false };
+    const info = (man.motion ??= { chunks: 0, events: 0, bytes: 0 });
+    if (!man.modes.includes("motion")) man.modes.push("motion");
+    if (m.tabId != null && !man.tabs.includes(m.tabId)) man.tabs.push(m.tabId);
+    // The size cap counts what is on disk now plus a pessimistic guess for this batch (it compresses well).
+    if (info.bytes + Math.ceil(raw / 4) > this.motionMaxBytes) {
+      this.writeChunk(o, [JSON.stringify({ ts: Math.max(0, ...m.events.map((e) => e.ts)), k: "x", reason: "size", tab: m.tabId })]);
+      info.capped = "size";
+      this.saveManifest(o);
+      return { ok: false, capped: true };
+    }
+    this.writeChunk(o, lines);
+    info.events += lines.length;
+    this.saveManifest(o);
+    return { ok: true };
+  }
+
+  private writeChunk(o: Open, lines: string[]) {
+    const info = (o.manifest.motion ??= { chunks: 0, events: 0, bytes: 0 });
+    if (!o.chunk || o.chunk.raw >= MOTION_LIMITS.chunkRawBytes) {
+      ensureDir(join(o.dir, "motion"));
+      o.chunk = { n: info.chunks + 1, lines: [], raw: 0, gz: 0 };
+      info.chunks = o.chunk.n;
+    }
+    const c = o.chunk;
+    c.lines.push(...lines);
+    c.raw += lines.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0);
+    const gz = gzipSync(c.lines.join("\n") + "\n");
+    writePrivate(join(o.dir, motionChunkName(c.n)), gz);
+    info.bytes += gz.length - c.gz;
+    c.gz = gz.length;
+    o.manifest.bytes.motion = info.bytes;
+  }
+
   stop(m: RecordingStop): RecordingManifest | null {
     const o = this.open.get(m.recordingId) ?? this.reopen(m.recordingId);
     if (!o) return null;
@@ -362,6 +438,7 @@ export class RecordingStore {
           maskFailed: !!m.maskFailed,
           bytes: dirBytes(dir),
           dir,
+          ...(m.motion && typeof m.motion === "object" ? { motion: m.motion } : {}),
         });
       }
     }
@@ -437,7 +514,7 @@ export class RecordingStore {
 
   private saveManifest(o: Open) {
     const m = o.manifest;
-    m.bytes.total = m.bytes.frames + m.bytes.steps;
+    m.bytes.total = m.bytes.frames + m.bytes.steps + (m.bytes.motion ?? 0);
     writePrivate(join(o.dir, "manifest.json"), JSON.stringify(m, null, 2));
   }
 
@@ -497,6 +574,19 @@ export class RecordingStore {
       /* none */
     }
     for (const f of frames) maxSeq = Math.max(maxSeq, Number(f.slice(0, 6)));
+    // #173: chunks on disk are complete files; the next batch starts a new one after the last.
+    let chunks: string[] = [];
+    try {
+      chunks = readdirSync(join(dir, "motion")).filter((f) => /^\d{6}\.jsonl\.gz$/.test(f));
+    } catch {
+      /* no motion */
+    }
+    if (chunks.length || manifest.motion) {
+      const last = chunks.reduce((n, f) => Math.max(n, Number(f.slice(0, 6))), 0);
+      const bytes = chunks.reduce((n, f) => n + statSync(join(dir, "motion", f)).size, 0);
+      manifest.motion = { ...(manifest.motion ?? { events: 0 }), chunks: last, bytes, events: manifest.motion?.events ?? 0 };
+      manifest.bytes.motion = bytes;
+    }
     manifest.stepCount = maxSeq;
     manifest.frameCount = frames.length;
     manifest.bytes.frames = frames.reduce((n, f) => n + statSync(join(dir, "frames", f)).size, 0);

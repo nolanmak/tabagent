@@ -28,7 +28,19 @@
       "properties": {
         "frames": { "type": "integer", "minimum": 0 },
         "steps": { "type": "integer", "minimum": 0 },
+        "motion": { "type": "integer", "minimum": 0, "description": "Compressed bytes under motion/ (only with motion)." },
         "total": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "motion": {
+      "type": "object",
+      "description": "Present once the recording holds motion: the chunks motion/000001.jsonl.gz ... motion/<chunks>.jsonl.gz.",
+      "required": ["chunks", "events", "bytes"],
+      "properties": {
+        "chunks": { "type": "integer", "minimum": 0 },
+        "events": { "type": "integer", "minimum": 0 },
+        "bytes": { "type": "integer", "minimum": 0, "description": "Compressed bytes on disk." },
+        "capped": { "enum": ["size"], "description": "The recording reached its motion size cap (replay.motionMaxMB); later motion was not kept." }
       }
     }
   }

@@ -5,6 +5,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  MOTION_CHUNK_PATH,
+  RecordingMotionChunkSchema,
   RECORDING_FRAME_PATH,
   RecordingDeleteSchema,
   RecordingFrameSchema,
@@ -22,7 +24,7 @@ export interface RecordingReadDeps {
   audited?(event: string, data: Record<string, unknown>, session?: string): void;
 }
 
-const REPLY: Record<string, string> = { "recording.list": "recording.listed", "recording.get": "recording.got", "recording.frame": "recording.framed", "recording.delete": "recording.deleted" };
+const REPLY: Record<string, string> = { "recording.list": "recording.listed", "recording.get": "recording.got", "recording.frame": "recording.framed", "recording.delete": "recording.deleted", "recording.motionChunk": "recording.motionChunked" };
 
 export function summaryOf(r: RecordingInfo, active: readonly string[]): RecordingSummary {
   return {
@@ -38,6 +40,7 @@ export function summaryOf(r: RecordingInfo, active: readonly string[]): Recordin
     maskFailed: r.maskFailed,
     bytes: r.bytes,
     active: active.includes(r.recordingId),
+    ...(r.motion ? { motion: { chunks: Number(r.motion.chunks) || 0, events: Number(r.motion.events) || 0, bytes: Number(r.motion.bytes) || 0, ...(r.motion.capped === "size" ? { capped: "size" as const } : {}) } } : {}),
   };
 }
 
@@ -88,6 +91,21 @@ export function onRecordingReadMessage(msg: unknown, d: RecordingReadDeps): bool
         return fail("NOT_FOUND"), true;
       }
       d.send({ type: "recording.framed", id: m.data.id, ok: true, data });
+      return true;
+    }
+    if (t === "recording.motionChunk") {
+      // #173: one motion chunk, only by its motion/NNNNNN.jsonl.gz name, inside the recording's own directory.
+      const m = RecordingMotionChunkSchema.safeParse(msg);
+      if (!m.success || !MOTION_CHUNK_PATH.test(m.data.chunk)) return fail("BAD_REQUEST"), true;
+      const info = d.store.list().find((r) => r.recordingId === m.data.recordingId);
+      if (!info) return fail("NOT_FOUND"), true;
+      let data: string;
+      try {
+        data = readFileSync(join(info.dir, m.data.chunk)).toString("base64");
+      } catch {
+        return fail("NOT_FOUND"), true;
+      }
+      d.send({ type: "recording.motionChunked", id: m.data.id, ok: true, data });
       return true;
     }
     const m = RecordingDeleteSchema.safeParse(msg);

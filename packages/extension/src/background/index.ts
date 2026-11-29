@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingConfigSchema, RecordingMotionCappedSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
@@ -10,7 +10,7 @@ import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { agentHistory, agentSendRequest, agentsSupported, listAgents, onAgentsBridgeMessage, rewatchAgents, sendToAgent, setAgentsSender, setAgentStatusListener, watchAgent, watchedAgents as watchedAgentsList } from "./bridgeAgents";
 import { onFilesResolved, rejectAllFiles, setFilesSender } from "./bridgeFiles";
 import { labelTask, listTasks, onTasksBridgeMessage, setTasksChangedListener, setTasksSender, tasksSupported } from "./bridgeTasks";
-import { deleteRecording, getRecording, listRecordings, onRecordingsBridgeMessage, recordingFrame, recordingsReadSupported, recordingsUploadSupported, setRecordingsSender, uploadRecording } from "./bridgeRecordings";
+import { deleteRecording, getRecording, listRecordings, motionSupported, onRecordingsBridgeMessage, recordingFrame, recordingMotionChunk, recordingsReadSupported, recordingsUploadSupported, setRecordingsSender, uploadRecording } from "./bridgeRecordings";
 import { menuItemsBuilt, onMenuClick, rebuildMenus, wireContextMenu, type CurrentAgents } from "./contextMenu";
 import { agentRowView, chatPageUrl } from "../pure/agents";
 import { findChatTab } from "../pure/chatTabs";
@@ -19,7 +19,7 @@ import { onCaptchaBridgeMessage, setCaptchaSender } from "./captcha"; // #61 (re
 import { allCdpTabs, detachAll, getCdpTab, peekCdpTab } from "./cdp";
 import { activityReducer, enrichAgents, initialActivity, type ActivityEvent } from "../pure/liveView";
 import { createScreencasts, type Viewer } from "./screencast";
-import { disposeDrivers, driverFor } from "./driver";
+import { CdpDriver, disposeDrivers, driverFor, peekDriver } from "./driver";
 import { getDownload } from "./downloads";
 import { extraHandlers, fireKilled } from "./handlerRegistry";
 import { broadcast, feedAll, feedPush } from "./feed";
@@ -30,9 +30,11 @@ import { mirrorMessage, onBridgeAnswer } from "../pure/promptMirror";
 import { isPanelSender } from "../pure/uiSender";
 import { createRouter } from "./router";
 import { attachTarget, sessionHandlers } from "./sessionTools";
-import { endAllHandoffs, endHandoff, endSession, getSession, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, type Session } from "./sessions";
+import { endAllHandoffs, endHandoff, endSession, getSession, sessionById, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, type Session } from "./sessions";
 import { createRecorder, type ActiveRecording } from "./recorder";
 import { captureMaskedFrame, placeholderFrame } from "./recordCapture";
+import { createMotionLoop } from "./motion";
+
 import { recordingWanted } from "../pure/recording";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
@@ -64,6 +66,8 @@ const bridge = createBridgeClient({
     if (status === "connected") void syncPrompts();
     // #151: the bridge forgets transcript watches when its socket closes; open chat pages ask again.
     if (status === "connected") rewatchAgents();
+    // #173: recordings that were active before a worker restart pick their motion back up.
+    if (status === "connected") motionLoop.kick();
   },
   protocolVersion: PROTOCOL_VERSION,
   extensionVersion: VERSION,
@@ -117,6 +121,17 @@ function onBridgeMessage(msg: any) {
         void recorder.sync();
         recordingChanged();
       }
+      // #173: replay.motion on the bridge records motion too (unattended machines).
+      if (r.success && !!r.data.motion !== motionBridge) {
+        motionBridge = !!r.data.motion;
+        recordingChanged();
+      }
+      break;
+    }
+    case "recording.motionCapped": {
+      // #173: the recording reached its motion size cap; it carries on with steps only.
+      const r = RecordingMotionCappedSchema.safeParse(msg);
+      if (r.success) motionLoop.capped(r.data.recordingId);
       break;
     }
     case "session.closed":
@@ -280,8 +295,13 @@ const ACTIVE_RECORDINGS = "activeRecordings";
 let recordBridge: RecordMode = "off";
 let recordGlobal = false;
 let recordOverrides: Record<string, boolean> = {};
+/** #173: record motion too (the panel setting, or the bridge's replay.motion). */
+let motionGlobal = false;
+let motionBridge = false;
 const recordReady = (async () => {
-  recordGlobal = !!(await getSettings()).recordSessions;
+  const s = await getSettings();
+  recordGlobal = !!s.recordSessions;
+  motionGlobal = !!s.recordMotion;
   const raw = (await chrome.storage.session.get(RECORD_OVERRIDES))[RECORD_OVERRIDES];
   if (raw && typeof raw === "object") recordOverrides = raw as Record<string, boolean>;
 })().catch(() => {});
@@ -295,6 +315,13 @@ setRecordingLookup((id) => recordingFor(id).on);
 function recordingChanged() {
   refreshBadge();
   refreshSessionsView();
+  motionLoop.kick();
+}
+
+/** #173 RD6: does this session's recording keep motion? Never something an agent can switch on. */
+function motionFor(sessionId: string): boolean {
+  if (!motionSupported(bridge.bridgeFeatures())) return false;
+  return (motionGlobal || motionBridge) && recordingFor(sessionId).on;
 }
 
 const recorder = createRecorder({
@@ -314,6 +341,33 @@ const recorder = createRecorder({
   newId: () => "r-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join(""),
   onChange: () => recordingChanged(),
 });
+
+// #173: motion recording. The worker drains each recorded tab's page recorder (pagelib/motion.ts, in the
+// isolated world of a tab the debugger is already attached to) every 250 ms; see background/motion.ts.
+const motionLoop = createMotionLoop({
+  send: (m) => bridge.send(m),
+  buffered: () => bridge.buffered(),
+  targets: async () => {
+    await recordReady;
+    const out: { recordingId: string; tabs: number[] }[] = [];
+    for (const [sessionId, rec] of Object.entries(await recorder.active())) {
+      if (!motionFor(sessionId)) continue;
+      const s = sessionById(sessionId);
+      if (s) out.push({ recordingId: rec.recordingId, tabs: [...s.tabIds] });
+    }
+    return out;
+  },
+  tabUrl,
+  denylist: async () => (await getSettings()).denylist,
+  page: (tabId) => {
+    const d = peekDriver(tabId);
+    return d instanceof CdpDriver ? { call: (name) => d.motion(name) } : null;
+  },
+  now: () => Date.now(),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+});
+chrome.tabs.onRemoved.addListener((tabId) => motionLoop.forget(tabId));
 
 /** The user's per-session choice, from the Sessions row. Audited; never reachable from a tool. */
 async function setSessionRecording(sessionId: string, on: boolean) {
@@ -374,6 +428,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     recordGlobal = after.recordSessions;
     void recorder.sync();
     refreshSessionsView();
+  }
+  if (before.recordMotion !== after.recordMotion) {
+    motionGlobal = after.recordMotion;
+    motionLoop.kick();
   }
   refreshBadge();
 });
@@ -550,7 +608,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 // ---------------------------------------------------------------------------
 // UI API (side panel + prompt window). Only our own extension pages may call it.
 // ---------------------------------------------------------------------------
-const UI_KEYS = ["sites", "denylist", "devAllowSensitive", "yolo", "outsideApprovals", "onSessionEnd", "beforeUnload", "showOverlay", "forceLite", "liteSites", "recordSessions"] as const;
+const UI_KEYS = ["sites", "denylist", "devAllowSensitive", "yolo", "outsideApprovals", "onSessionEnd", "beforeUnload", "showOverlay", "forceLite", "liteSites", "recordSessions", "recordMotion"] as const;
 
 function publicSettings(s: Settings) {
   const { secret: _s, autoAcceptBeforeUnload: _a, sensitiveAllowed: _x, ...rest } = s;
@@ -566,7 +624,7 @@ function stoppedTabs() {
 async function uiState() {
   const s = await getSettings();
   const workflowTabs = (await chrome.tabs.query({})).filter((tab) => tab.id != null && /^https?:/i.test(tab.pendingUrl || tab.url || "")).map((tab) => ({ id: tab.id!, title: tab.title || tab.url || `Tab ${tab.id}`, url: tab.pendingUrl || tab.url || "" }));
-  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()) }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
+  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -623,6 +681,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "ui.recording_frame":
         if (!recordingsReadSupported(bridge.bridgeFeatures())) return { ok: false, code: "UNSUPPORTED" };
         return recordingFrame(String(msg.recordingId ?? ""), String(msg.frame ?? ""));
+      case "ui.recording_motion":
+        // #173: one motion chunk (base64 .jsonl.gz) for the Replay page.
+        if (!motionSupported(bridge.bridgeFeatures())) return { ok: false, code: "UNSUPPORTED" };
+        return recordingMotionChunk(String(msg.recordingId ?? ""), String(msg.chunk ?? ""));
       case "ui.recording_delete":
         if (!recordingsReadSupported(bridge.bridgeFeatures())) return { ok: false, code: "UNSUPPORTED" };
         return deleteRecording(String(msg.recordingId ?? ""));

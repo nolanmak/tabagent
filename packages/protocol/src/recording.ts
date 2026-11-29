@@ -190,6 +190,8 @@ export type RecordingStop = z.infer<typeof RecordingStopSchema>;
 export const RecordingConfigSchema = z.object({
   type: z.literal("recording.config"),
   record: z.enum(RECORD_MODES),
+  /** #173: the bridge config's replay.motion (record motion too, for unattended machines). */
+  motion: z.boolean().optional(),
 });
 export type RecordingConfig = z.infer<typeof RecordingConfigSchema>;
 
@@ -216,8 +218,28 @@ export interface RecordingManifest {
   maskFailed: boolean;
   stepCount: number;
   frameCount: number;
-  bytes: { frames: number; steps: number; total: number };
+  bytes: { frames: number; steps: number; total: number; motion?: number };
+  /** #173: present once the recording holds motion (modes includes "motion"). */
+  motion?: RecordingMotionInfo;
 }
+
+/** #173 manifest.json `motion`. */
+export interface RecordingMotionInfo {
+  /** Chunk files motion/000001.jsonl.gz ... motion/<chunks>.jsonl.gz. */
+  chunks: number;
+  events: number;
+  /** Compressed bytes on disk. */
+  bytes: number;
+  /** The recording hit its motion size cap; later motion was not kept. */
+  capped?: "size";
+}
+
+export const RecordingMotionInfoSchema = z.object({
+  chunks: z.number().int().nonnegative(),
+  events: z.number().int().nonnegative(),
+  bytes: z.number().nonnegative(),
+  capped: z.literal("size").optional(),
+});
 
 /** One steps.jsonl line. */
 export interface RecordingStepLine {
@@ -267,6 +289,8 @@ export const RecordingSummarySchema = z.object({
   bytes: z.number().nonnegative(),
   /** This bridge is still writing it. */
   active: z.boolean(),
+  /** #173: motion chunks, when the recording has motion. */
+  motion: RecordingMotionInfoSchema.optional(),
 });
 export type RecordingSummary = z.infer<typeof RecordingSummarySchema>;
 

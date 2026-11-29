@@ -1,8 +1,8 @@
 // #172 Replay page (docs/specs/session-replay.md RD8), steps mode: the step list model, the frame each step
 // shows, the scrubber's time mapping and the playback state, as plain data in and escaped HTML out.
-// ui/replay.ts wires it to the DOM and the worker. R3 (motion) adds a second frame source per step range;
+// ui/replay.ts wires it to the DOM and the worker. #173 motion adds a second frame source (realTimeAt);
 // the timeline and playback here stay the clock for both.
-import { capturesFrame, type RecordingStepLine, type RecordingSummary } from "@tabagent/protocol";
+import { capturesFrame, motionMoment, type RecordingStepLine, type RecordingSummary } from "@tabagent/protocol";
 import { esc } from "./html";
 import { icon, type IconName } from "./icons";
 
@@ -239,6 +239,35 @@ export function indexAt(tl: Timeline, t: number): number {
     else hi = mid - 1;
   }
   return lo;
+}
+
+/**
+ * #173: the recorded moment shown at playback time t, for motion. A step shows the page just after it
+ * (motionMoment); between two steps, playback time maps linearly onto the real gap between them (so a
+ * squeezed minute of typing still plays through), and after the last one real time runs on through the tail.
+ */
+export function realTimeAt(steps: readonly ReplayStep[], tl: Timeline, t: number): number {
+  const i = indexAt(tl, t);
+  if (i < 0) return 0;
+  const at = (j: number) => motionMoment(steps[j].ts, steps[j + 1]?.ts);
+  const a = at(i);
+  if (i + 1 >= steps.length) return a + Math.max(0, Math.round(t - tl.offsets[i]));
+  const span = tl.offsets[i + 1] - tl.offsets[i];
+  const f = span > 0 ? Math.min(1, Math.max(0, (t - tl.offsets[i]) / span)) : 0;
+  return Math.round(a + f * (at(i + 1) - a));
+}
+
+/** #173: which tab motion shows at step i: the step's own tab, else the closest earlier step's. */
+export function motionTabAt(steps: readonly ReplayStep[], i: number): number | null {
+  for (let j = Math.min(i, steps.length - 1); j >= 0; j--) if (steps[j].tabId != null) return steps[j].tabId;
+  return null;
+}
+
+/** #173: why motion isn't shown, in words, for the caption. */
+export function motionNote(kind: "none" | "notRecorded" | "stopped", reason?: string): string {
+  if (kind === "notRecorded") return NOT_RECORDED_TEXT[reason as keyof typeof NOT_RECORDED_TEXT] ?? "Not recorded";
+  if (kind === "stopped") return reason === "size" ? "Motion stopped: this recording reached its motion size limit; showing pictures" : reason === "rate" ? "Motion stopped: the page changed too fast to record; showing pictures" : "Motion stopped for this tab; showing pictures";
+  return "";
 }
 
 // ---------------------------------------------------------------------------

@@ -37,6 +37,10 @@ export interface ReplayConfig {
   retentionDays?: number;
   /** RD7: keep at most this many GB of recordings (default 2). */
   maxGB?: number;
+  /** #173: "on" records motion too (the panel's Steps + motion, for unattended machines); default off. */
+  motion?: "off" | "on";
+  /** #173: compressed motion per recording, in MB (default 50). */
+  motionMaxMB?: number;
 }
 
 /** #158: the implicit-task idle gap in ms; a missing or bad value falls back to 5 min. */

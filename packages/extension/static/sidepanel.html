@@ -155,6 +155,10 @@
     <h3>Recording</h3>
     <p class="section-note">A recording keeps one picture per agent action, with passwords, card numbers, codes and sign-in fields covered before the picture leaves the tab. Denylisted sites and password or mail pages are never recorded. Recordings stay on this computer (<code>~/.tabagent/recordings</code>, 14 days or 2 GB). Each session also has its own Record button.</p>
     <label class="switch-row"><input type="checkbox" id="recordSessions" /> <span>Record agent sessions</span></label>
+    <div id="recordMotionRow" hidden>
+      <label class="switch-row"><input type="checkbox" id="recordMotion" /> <span>Steps + motion: also record the page itself, so the replay plays like a video</span></label>
+      <p class="muted small">Motion keeps the page's structure and text, not pictures. Values of password, card and code fields and of fields TabAgent filled are never kept, and page scripts are left out and can't run in the replay. Images and styles load from the site when you watch it.</p>
+    </div>
     <p class="muted small" id="recordAlways" hidden>The bridge records every session (<code>tabagent config replay.record always</code>); a session's Record button can still turn it off.</p>
   </div>
   <div class="row"><button id="unpair" class="link">Unpair bridge</button></div>

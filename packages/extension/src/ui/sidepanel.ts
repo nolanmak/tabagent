@@ -609,6 +609,10 @@ function renderSettings() {
   // #171: recording needs a bridge that stores recordings.
   $("recordingGroup").hidden = !state.recording?.supported;
   ($("recordSessions") as HTMLInputElement).checked = !!s.recordSessions;
+  // #173: Steps + motion needs a bridge that stores motion.
+  $("recordMotionRow").hidden = !state.recording?.motion;
+  ($("recordMotion") as HTMLInputElement).checked = !!s.recordMotion || !!state.recording?.motionBridge;
+  ($("recordMotion") as HTMLInputElement).disabled = !!state.recording?.motionBridge;
   $("recordAlways").hidden = state.recording?.bridge !== "always";
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
@@ -882,7 +886,7 @@ $("manualCaptureStop").addEventListener("click", () => send({ type: "ui.workflow
 const patch = (p: unknown) => send({ type: "ui.settings", patch: p }).then(refresh);
 const sites = () => structuredClone(state.settings.sites ?? {}) as Record<string, any>;
 for (const id of ["onSessionEnd", "beforeUnload"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLSelectElement).value }));
-for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals", "recordSessions"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
+for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals", "recordSessions", "recordMotion"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
 // #108: a one-time link to approve prompts from a phone (tailnet only). Clicking here is the presence proof.
 $("phoneLinkBtn").addEventListener("click", async () => {
   const out = $("phoneLink");

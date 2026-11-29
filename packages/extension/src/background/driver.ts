@@ -701,6 +701,16 @@ export class CdpDriver implements Driver {
     return { boxes, viewport, failed };
   }
 
+  /**
+   * #173: call the motion recorder in the top frame's pagelib world (motionStart / motionDrain / motionStop).
+   * Only on a tab the debugger is already attached to: motion never attaches it.
+   */
+  async motion(name: "motionStart" | "motionDrain" | "motionStop"): Promise<unknown> {
+    if (!this.tab.attached) throw new Error("not attached");
+    this.tab.assertNoDialog();
+    return this.tab.pagelibValue(this.tab.mainKey(), name, []);
+  }
+
   /** #171: a PNG of the viewport for the recorder. It is masked in the worker before it goes anywhere. */
   async captureViewport(): Promise<string> {
     await this.tab.ensure();

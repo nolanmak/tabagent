@@ -30,6 +30,8 @@ export interface Settings {
   outsideApprovals: boolean;
   /** #171: record every agent session (panel-only, default off). */
   recordSessions: boolean;
+  /** #173: recordings also keep motion (panel-only, default off). */
+  recordMotion: boolean;
   /** @deprecated derived from beforeUnload === "accept"; read by older cdp.ts. */
   autoAcceptBeforeUnload: boolean;
   /** @deprecated derived: origins with any pre-approval. */

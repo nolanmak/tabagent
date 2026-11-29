@@ -81,7 +81,7 @@ prints one JSON array, newest first ([schema](schemas/recording-list.schema.json
 | `runId`, `runLabel` | The caller's run tag; absent for untagged sessions. |
 | `sessionId`, `sessionLabel` | The TabAgent session and its label (token name or MCP client name). |
 | `startedAt`, `endedAt` | ISO times. No `endedAt` while the recording is still being written. |
-| `modes` | `steps`, and later `motion`. |
+| `modes` | `steps`, plus `motion` when the recording also holds a DOM recording. |
 | `steps`, `frames` | Step lines and distinct frame files. |
 | `maskFailed` | Some step holds a "mask-failed" placeholder instead of a picture. |
 | `bytes` | Size of the directory on disk. |
@@ -97,7 +97,7 @@ A recording is one directory, the same locally and in S3:
 manifest.json      the recording: ids, session, run, times, counts, masking version
 steps.jsonl        one JSON object per line, one line per tool call, in seq order
 frames/000001.jpg  masked JPEGs (quality 70, at most 1280 px), named by the step that first produced them
-motion/<tabId>.jsonl.gz   (later, R3) DOM events for motion playback
+motion/000001.jsonl.gz   DOM events for motion playback, gzipped JSON lines, in chunks (only with motion)
 upload.json        local only: the last S3 upload attempt (never uploaded)
 replay.zip         S3 only: the whole directory zipped, for the Replay page's Import
 ```
@@ -113,7 +113,10 @@ replay.zip         S3 only: the whole directory zipped, for the Replay page's Im
 [Schema](schemas/recording-manifest.schema.json). Fields: `formatVersion`, `recordingId`, `sessionId`,
 `sessionLabel`, `source` (`session`, `setting` or `config`: what turned recording on), `runId`, `runLabel`,
 `agent` (reserved), `startedAt`, `endedAt`, `tabs` (Chrome tab ids), `modes`, `maskingVersion`, `maskFailed`,
-`stepCount`, `frameCount`, `bytes` (`frames`, `steps`, `total`).
+`stepCount`, `frameCount`, `bytes` (`frames`, `steps`, `motion`, `total`), and `motion` once the recording holds
+motion: `chunks` (the files are `motion/000001.jsonl.gz` up to that number), `events`, `bytes` (compressed, on
+disk) and `capped` (`size`: the recording reached its motion cap, `replay.motionMaxMB`, default 50 MB; later
+motion was not kept).
 
 ### steps.jsonl
 
@@ -131,6 +134,49 @@ call finished), `tabId` (or `null`), `url`, `tool`, `action`, `outcome` (`ok`, `
 - `masks`: how many boxes were painted over secret fields before the JPEG was encoded. Masking happens in the
   extension before anything leaves the tab; nothing unmasked is ever written.
 - The last line can be torn while a recording is being written. Skip lines that don't parse.
+
+### motion/NNNNNN.jsonl.gz
+
+[Schema](schemas/recording-motion.schema.json) for one line. Motion is opt-in ("Steps + motion" in the side panel,
+or `tabagent config replay.motion on`) and is recorded only in tabs of a recording session whose debugger TabAgent
+already holds (not in Lite mode). Each chunk is a complete gzip file of JSON lines in time order per tab; a new chunk
+starts after about 1 MB of lines, and the last one is rewritten while the recording runs. Every line has `ts` (epoch
+ms), `tab` (the Chrome tab id, as in `steps.jsonl`) and `k`, the kind:
+
+| `k` | Fields | Meaning |
+|---|---|---|
+| `f` | `url`, `w`, `h`, `sx`, `sy`, `doc` | Full snapshot: at the start, after every navigation, and after any gap (the bridge was away). `url` is origin + path. `doc` is the document as a node tree. Replay from the last `f` of a tab. |
+| `m` | `c`, `a`, `x` | Mutations batched over 250 ms. `c`: new child lists `{p, c}` (each child an existing node id or a new node). `a`: replaced attribute sets `{id, a}`. `x`: new text `{id, v}`. |
+| `i` | `id`, `v`, `ch`, `si` | A form field's value, checked state or selected index (read every 250 ms, so programmatic changes count). |
+| `s` | `id`, `x`, `y` | Scroll of an element, or of the window when `id` is the document's. |
+| `v` | `w`, `h` | The viewport changed size. |
+| `n` | `reason`, `url` | A page that is never recorded (`denylisted`, `vault`, `hard-denied`); `url` is its origin. Nothing of it is in the file. |
+| `x` | `reason` | Motion stopped for this tab: `rate` (the page changed too fast), `size` (the recording's cap) or `error`. The recording carries on with steps; show frames from here. |
+
+**Nodes.** `{i, t, n, ns, a, x, c, sh, v, ch, si, p, sx, sy}`: `i` id (unique per tab and document), `t` node type (1
+element, 3 text, 8 comment, 9 document, 10 doctype, 11 shadow root), `n` tag or doctype name, `ns` `svg`/`math`, `a`
+attributes, `x` text, `c` children, `sh` an open shadow root, `v`/`ch`/`si` form state, `p` a placeholder (`iframe`,
+`canvas`, `video`, `audio`, `object`, `embed`: shown as a grey box, content never recorded), `sx`/`sy` element scroll.
+
+**What is never in a motion file** (masking happens in the tab, before anything is sent):
+
+- Values of the fields frames mask: password inputs, `cc-*`, `one-time-code`, `current-password` and `new-password`
+  autocomplete fields, inputs whose name or id says card, password or code, elements marked `data-tabagent-mask`, and
+  every field TabAgent filled for sign-in. Their value is `•••` (empty when empty), a masked element keeps only
+  layout attributes (`class`, `id`, `style`, `type`, size), and text inside it is `•••`. A field masked once stays
+  masked, so a "show password" toggle reveals nothing. Hidden and file inputs never record a value.
+- `<script>`, `<noscript>` and `<template>` content, inline event handlers (`on*`), `javascript:` and other script
+  URLs, `nonce`, `integrity`, `srcdoc`, `<base href>`, `<meta http-equiv>`, and `<link>` hrefs other than stylesheets
+  and icons.
+- Query strings, fragments and credentials of every resource and link URL (images, stylesheets, fonts, `srcset`,
+  CSS `url()` and `@import`). Signed asset URLs (S3, CDN tokens) carry their signature in the query, so such an image
+  won't load in a replay; that is accepted. Paths are kept, as in `steps.jsonl`. Small inline `data:` images and
+  fonts (64 KB at most) are kept.
+- Cross-origin and same-origin iframe content, canvas, video, audio and closed shadow roots.
+
+The recorder also caps itself (OT3): more than 5000 DOM changes a second for 3 seconds, a page outrunning the 250 ms
+drain, more than 1 MB/s on average over 10 seconds, or a snapshot over 150,000 nodes stops motion for that tab with an
+`x` line.
 
 ## formatVersion policy
 
@@ -178,7 +224,8 @@ Find the file in an installed package with `node -p "require.resolve('@nolmak/ta
 | `shadow` | Render in a shadow root with the bundled styles (default `true`). With `false`, include `replay-player.css` yourself. |
 | `css` | Replace the bundled styles inside the shadow root. |
 | `fetch` | A `fetch` to use instead of the global one. |
-| `motion` | Reserved for motion playback (R3): `{ url: (tabId) => string }` for `motion/<tabId>.jsonl.gz`. Ignored by this version, which shows a recording's steps. |
+| `motion` | Motion playback, when the manifest has `motion`: `{ url: (name) => string }` gives the URL of a chunk, `name` being `motion/000001.jsonl.gz` (default: next to `manifestUrl`, like frames; pass this for presigned URLs). Or `{ lines }` with the chunk texts already fetched. `false` shows steps only. |
+| `resources` | Let the rebuilt page load its images, styles and fonts from the recorded site (default `true`; query strings were never recorded). `false` allows only inline styles and `data:` images. |
 
 The controller has `seek(index)`, `next()`, `prev()`, `nextAction()`, `play()`, `pause()`, `setSpeed(1|2|4)`,
 `destroy()`, and the read-only `manifest`, `steps`, `index`, `playing`, `speed`. `TabAgentReplay.version` is the
@@ -193,7 +240,15 @@ from S3. A Content-Security-Policy for the page needs `script-src` for the playe
 
 **Safety.** Everything in a recording is treated as untrusted. The player sets text with `textContent` only,
 accepts only frame names of the form `frames/NNNNNN.jpg`, shows frames in `<img>` elements (which can't run
-script) and only from `http(s):`, `blob:` or `data:image/...` URLs, and sends no referrer. Motion playback (R3)
-will render recorded DOM in a sandboxed iframe with scripts disabled and no network.
+script) and only from `http(s):`, `blob:` or `data:image/...` URLs, and sends no referrer. Motion is rebuilt inside an
+iframe with `sandbox="allow-same-origin"` (no `allow-scripts`, so nothing in it can run; same-origin only lets the
+player build the DOM), not focusable or clickable, with `referrerpolicy="no-referrer"`, and a CSP meta in its srcdoc:
+`default-src 'none'; script-src 'none'; img-src data: https: http:; style-src 'unsafe-inline' https: http:;
+font-src data: https: http:; media-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none';
+connect-src 'none'; form-action 'none'; base-uri 'none'` (without the `https: http:` sources when `resources` is
+`false`). The player sanitises every attribute and text from the file again, with the same rules as the recorder,
+because a file is untrusted: a recorded `<script>` becomes an empty `<script type="text/x-tabagent-inert">`. Chunk
+names must match `motion/NNNNNN.jsonl.gz`. Fetching chunks needs the same CORS rule as `manifest.json`, and
+unpacking them needs `DecompressionStream` (every current browser).
 
 A dashboard can also skip the player and draw steps itself from `steps.jsonl` and `frames/`.

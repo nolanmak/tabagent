@@ -14,6 +14,9 @@ export * from "./approvals";
 export * from "./tasks";
 export * from "./recording";
 export * from "./recording-upload";
+export * from "./recording-motion";
+export * from "./motion";
+export * from "./motion-replay";
 
 // ---------------------------------------------------------------------------
 // Site policy helpers (shared by extension engine + bridge token limits)

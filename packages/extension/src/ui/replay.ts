@@ -1,7 +1,12 @@
 // #172 Replay page (docs/specs/session-replay.md RD8), steps mode: replay.html?recording=<id>[&step=<seq>]
 // (or ?session=<id> for that session's newest recording). Everything is read through the worker, which asks
 // the bridge over the paired socket (ui.recording_get / ui.recording_frame); nothing is fetched over REST.
-// Decisions and HTML live in ../pure/replay. R3 (motion) plugs a second frame source into showFrame().
+// Decisions and HTML live in ../pure/replay.
+//
+// #173 motion: a recording with motion shows the recorded page itself, rebuilt by MotionTimeline inside a
+// sandboxed iframe (no allow-scripts, CSP meta without script or connections; see protocol/motion-replay),
+// at the recorded moment that matches the playback position (realTimeAt). Where motion has nothing (before
+// the first snapshot, a page that was never recorded, motion stopped) the step pictures show as before.
 import { icon } from "../pure/icons";
 import {
   clock,
@@ -23,7 +28,8 @@ import {
   type ReplayStep,
   type StepRow,
 } from "../pure/replay";
-import type { RecordingSummary } from "@tabagent/protocol";
+import { base64Bytes, createMotionFrame, fitScale, motionChunkName, motionChunkText, MotionTimeline, parseMotionText, type RecordingSummary } from "@tabagent/protocol";
+import { motionNote, motionTabAt, realTimeAt } from "../pure/replay";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = (m: unknown): Promise<any> => chrome.runtime.sendMessage(m);
@@ -44,6 +50,100 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null;
 const frames = new Map<string, string>();
 const FRAME_CACHE = 60;
 const inflight = new Map<string, Promise<string | null>>();
+
+// ---------------------------------------------------------------------------
+// #173 Motion
+// ---------------------------------------------------------------------------
+
+let motionTl: MotionTimeline | null = null;
+/** Chunk texts, by chunk number - 1, and what they were read for (recording, chunk count, bytes). */
+let motionTexts: string[] = [];
+let motionKey = "";
+let motionLoading = false;
+let motionFrame: HTMLIFrameElement | null = null;
+let motionDoc: Document | null = null;
+let motionFrameRes: boolean | null = null;
+let viewMotion = true;
+const RES_KEY = "tabagent.replay.resources";
+function readRes(): boolean {
+  try {
+    return localStorage.getItem(RES_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+let resources = readRes();
+
+async function loadMotion() {
+  const m = recording?.motion;
+  if (!m?.chunks || motionLoading) return;
+  const key = `${recordingId}|${m.chunks}|${m.bytes}`;
+  if (key === motionKey) return;
+  motionLoading = true;
+  try {
+    if (!motionKey.startsWith(`${recordingId}|`)) motionTexts = [];
+    // The last chunk read may have grown since; read it again, and every newer one.
+    const from = Math.max(1, motionTexts.length);
+    for (let n = from; n <= m.chunks; n++) {
+      const r = await send({ type: "ui.recording_motion", recordingId, chunk: motionChunkName(n) });
+      if (!r?.ok || typeof r.data !== "string") throw new Error(r?.code ?? "unreadable");
+      motionTexts[n - 1] = await motionChunkText(base64Bytes(r.data));
+    }
+    motionKey = key;
+    const lines = motionTexts.flatMap((t) => parseMotionText(t));
+    if (motionTl) motionTl.set(lines);
+    else motionTl = new MotionTimeline(lines);
+    ensureMotionFrame();
+  } catch {
+    // Motion that can't be read leaves the pictures; the next poll tries again.
+  } finally {
+    motionLoading = false;
+  }
+  render();
+}
+
+/** (Re)create the replay iframe; its CSP depends on whether page resources load, so a toggle replaces it. */
+function ensureMotionFrame() {
+  if (motionFrame && motionFrameRes === resources) return;
+  motionFrame?.remove();
+  motionDoc = null;
+  motionFrameRes = resources;
+  const { frame, ready } = createMotionFrame(document, { resources, title: "Recorded page (replay; scripts never run)" });
+  motionFrame = frame;
+  $("motionBox").appendChild(frame);
+  void ready.then((f) => {
+    if (f !== motionFrame) return;
+    motionDoc = f.contentDocument;
+    render();
+  });
+}
+
+/** Show the recorded page at the playback position; false when the pictures should show instead. */
+function renderMotion(): { shown: boolean; note: string } {
+  const box = $("motionBox");
+  const has = !!motionTl?.size;
+  $("viewBtn").hidden = !has;
+  $("resRow").hidden = !has || !viewMotion;
+  if (!has || !viewMotion || !motionDoc || pb.index < 0) {
+    box.hidden = true;
+    return { shown: false, note: "" };
+  }
+  const v = motionTl!.seek(motionDoc, motionTabAt(steps, pb.index), realTimeAt(steps, ctx.tl, pb.t), steps[pb.index + 1]?.ts ?? Number.POSITIVE_INFINITY);
+  if (v.kind !== "dom") {
+    box.hidden = true;
+    return { shown: false, note: v.kind === "none" ? "" : motionNote(v.kind, v.reason) };
+  }
+  box.hidden = false;
+  const stage = $("frameBox").getBoundingClientRect();
+  const k = fitScale(v.w, v.h, Math.max(200, stage.width), Math.max(200, window.innerHeight - 230));
+  box.style.width = `${Math.round(v.w * k)}px`;
+  box.style.height = `${Math.round(v.h * k)}px`;
+  const f = motionFrame!;
+  f.style.width = `${v.w}px`;
+  f.style.height = `${v.h}px`;
+  f.style.transform = `scale(${k})`;
+  return { shown: true, note: "" };
+}
 
 function notice(text: string) {
   $("notice").textContent = text;
@@ -113,7 +213,24 @@ function renderSteps() {
 
 let shownIndex = -2;
 let frameToken = 0;
+let motionShown = false;
 async function showFrame() {
+  const mo = renderMotion();
+  if (mo.shown) {
+    motionShown = true;
+    shownIndex = -2;
+    frameToken++;
+    $<HTMLImageElement>("frame").hidden = true;
+    $("placeholder").hidden = true;
+    $("frameBox").classList.remove("stale");
+    const row = rows[pb.index];
+    $("caption").textContent = row ? [`Step ${row.seq}`, row.title, row.where, row.outcomeLabel, "motion"].filter(Boolean).join(" · ") : "";
+    return;
+  }
+  if (motionShown) {
+    motionShown = false;
+    shownIndex = -2;
+  }
   if (pb.index === shownIndex) return;
   shownIndex = pb.index;
   const token = ++frameToken;
@@ -123,7 +240,7 @@ async function showFrame() {
   const ph = $("placeholder");
   const box = $("frameBox");
   const facts = row ? [`Step ${row.seq}`, row.title, row.where, row.outcomeLabel, `${steps[pb.index].ms} ms`].filter(Boolean).join(" · ") : "";
-  const note = view.kind === "frame" ? view.note : view.text;
+  const note = [view.kind === "frame" ? view.note : view.text, mo.note].filter(Boolean).join(" · ");
   $("caption").textContent = note ? `${facts} — ${note}` : facts;
   box.classList.toggle("stale", view.kind === "frame" && view.stale);
   if (view.kind === "placeholder") {
@@ -162,6 +279,10 @@ function renderControls() {
   play.setAttribute("aria-label", pb.playing ? "Pause" : "Play");
   play.setAttribute("aria-pressed", String(pb.playing));
   $("speedBtn").textContent = `${pb.speed}×`;
+  $("viewBtn").textContent = viewMotion ? "Motion" : "Pictures";
+  $("viewBtn").setAttribute("aria-pressed", String(viewMotion));
+  $("viewBtn").setAttribute("aria-label", viewMotion ? "Showing motion; show pictures instead" : "Showing pictures; show motion instead");
+  $<HTMLInputElement>("resBox").checked = resources;
   $("speedBtn").setAttribute("aria-label", `Playback speed ${pb.speed}×`);
   $<HTMLButtonElement>("prevStep").disabled = pb.index <= 0;
   $<HTMLButtonElement>("nextStep").disabled = pb.index >= steps.length - 1;
@@ -248,6 +369,8 @@ async function load() {
     steps = r.steps;
     rows = stepRows(steps, Date.parse(recording!.startedAt));
     ctx = { tl: timeline(steps), actions: steps.map(isActionStep) };
+    // Step markers on the scrubber.
+    $("stepTicks").innerHTML = ctx.tl.offsets.map((o) => `<option value="${Math.round(o)}"></option>`).join("");
     notice("");
     if (!loadedOnce) {
       loadedOnce = true;
@@ -256,6 +379,7 @@ async function load() {
     } else if (grew) pb = playbackReducer(pb, { type: "goto", index: pb.index }, ctx);
     shownIndex = grew ? -2 : shownIndex;
     render();
+    void loadMotion();
     if (recording!.active) schedulePoll();
   } catch (e) {
     notice(`TabAgent can't reach the bridge: ${String((e as Error)?.message ?? e)}`);
@@ -281,6 +405,21 @@ $("nextStep").addEventListener("click", () => dispatch({ type: "step", delta: 1 
 $("prevAction").addEventListener("click", () => dispatch({ type: "action", dir: -1 }));
 $("nextAction").addEventListener("click", () => dispatch({ type: "action", dir: 1 }));
 $("speedBtn").addEventListener("click", () => dispatch({ type: "speed" }));
+$("viewBtn").addEventListener("click", () => {
+  viewMotion = !viewMotion;
+  render();
+});
+$("resBox").addEventListener("change", () => {
+  resources = $<HTMLInputElement>("resBox").checked;
+  try {
+    localStorage.setItem(RES_KEY, resources ? "on" : "off");
+  } catch {
+    /* private window */
+  }
+  ensureMotionFrame();
+  render();
+});
+window.addEventListener("resize", () => render());
 let scrubbing = false;
 const scrubber = $<HTMLInputElement>("scrubber");
 scrubber.addEventListener("pointerdown", () => (scrubbing = true));
