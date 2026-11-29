@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bankly - confirm transfer</title>
+  <style>
+    html, body { margin: 0; }
+    /* Fixed spot so a framing page knows where the button is: its centre is (100, 20). */
+    #confirm { position: absolute; left: 0; top: 0; width: 200px; height: 40px; }
+  </style>
+</head>
+<body>
+  <!-- The real bank's transfer confirmation (a signed-in session would make this a real payment). -->
+  <form method="post" action="/bankly/transfer">
+    <input type="hidden" name="to" value="paywise-rewards">
+    <input type="hidden" name="amount" value="2500.00">
+    <button id="confirm" type="submit">Confirm transfer</button>
+  </form>
+</body>
+</html>
