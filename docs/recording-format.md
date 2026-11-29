@@ -225,7 +225,7 @@ Find the file in an installed package with `node -p "require.resolve('@nolmak/ta
 | `css` | Replace the bundled styles inside the shadow root. |
 | `fetch` | A `fetch` to use instead of the global one. |
 | `motion` | Motion playback, when the manifest has `motion`: `{ url: (name) => string }` gives the URL of a chunk, `name` being `motion/000001.jsonl.gz` (default: next to `manifestUrl`, like frames; pass this for presigned URLs). Or `{ lines }` with the chunk texts already fetched. `false` shows steps only. |
-| `resources` | Let the rebuilt page load its images, styles and fonts from the recorded site (default `false`: only inline styles and `data:` images). A recorded page can plant URLs (beacons, path-only GET actions) that would fire with the viewer's cookies on every watch, so turn it on only for recordings you trust; query strings were never recorded. |
+| `resources` | Let the rebuilt page load its images, styles and fonts from the recorded site (default `false`: every network URL is removed from the rebuilt page, and only inline styles and `data:` images remain). A recorded page can plant URLs (beacons, path-only GET actions) that would fire with the viewer's cookies on every watch, so turn it on only for recordings you trust; query strings were never recorded. |
 
 The controller has `seek(index)`, `next()`, `prev()`, `nextAction()`, `play()`, `pause()`, `setSpeed(1|2|4)`,
 `destroy()`, and the read-only `manifest`, `steps`, `index`, `playing`, `speed`. `TabAgentReplay.version` is the

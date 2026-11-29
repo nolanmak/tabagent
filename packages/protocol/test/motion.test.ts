@@ -14,6 +14,8 @@ import {
   motionChunkName,
   motionCsp,
   motionMoment,
+  offlineAttrs,
+  offlineCss,
   motionPageUrl,
   parseMotionText,
   RecordingConfigSchema,
@@ -142,6 +144,17 @@ describe("text, page URLs, chunks, CSP", () => {
       for (const d of ["default-src 'none'", "script-src 'none'", "connect-src 'none'", "frame-src 'none'", "object-src 'none'", "form-action 'none'", "base-uri 'none'", "media-src 'none'"]) expect(c).toContain(d);
       expect(c.includes("https:")).toBe(res);
     }
+  });
+});
+
+describe("offline replays (page resources off)", () => {
+  it("offlineCss empties network url() and drops network @import", () => {
+    expect(offlineCss("a{background:url('https://t.example/p.gif')} b{background:url(data:image/png;base64,AA)} c{fill:url(#g)}")).toBe("a{background:url(\"\")} b{background:url(data:image/png;base64,AA)} c{fill:url(#g)}");
+    expect(offlineCss('@import url(https://x.example/a.css); @import "//x.example/b.css"; @import "local.css"; a{}')).toBe('  @import "local.css"; a{}');
+  });
+
+  it("offlineAttrs drops network URLs in any attribute, keeps the rest", () => {
+    expect(offlineAttrs({ src: "https://a.example/x.png", srcset: "https://a.example/b.png 2x", href: "#x", alt: "a", style: "background:url(//a.example/y.gif)", "data-x": "http://a.example/" })).toEqual({ href: "#x", alt: "a", style: 'background:url("")' });
   });
 });
 

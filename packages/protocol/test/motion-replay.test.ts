@@ -28,6 +28,7 @@ describe("the player sanitises a hostile recording", () => {
     ];
     const d = fresh();
     const tl = new MotionTimeline([full(1, evil)]);
+    tl.resources = true; // even with page resources on
     expect(tl.seek(d, 1, 5).kind).toBe("dom");
     const html = d.documentElement.outerHTML;
     expect(html).not.toMatch(/onerror|javascript|pwned|evil\.example|refresh|srcdoc/i);
@@ -56,6 +57,44 @@ describe("the player sanitises a hostile recording", () => {
     expect(x.title).toBe("ok");
     expect(d.getElementById("na")!.hasAttribute("href")).toBe(false);
     expect(d.querySelector("script")!.textContent).toBe("");
+  });
+});
+
+describe("page resources off (the default)", () => {
+  const body = (): SNode[] => [
+    el(10, "img", { id: "i", src: "https://shop.example/logout", srcset: "https://shop.example/a.png 2x", alt: "x" }),
+    el(11, "img", { id: "d", src: "data:image/png;base64,iVBORw0KGgo=" }),
+    el(12, "link", { id: "l", rel: "stylesheet", href: "https://shop.example/s.css" }),
+    el(13, "div", { id: "s", style: "background:url(https://shop.example/beacon.gif);color:red" }),
+    el(14, "style", undefined, [tx(15, "@import url(https://shop.example/x.css); a{background:url('https://t.example/p.gif')} b{background:url(#g)}")]),
+    el(16, "a", { id: "a", href: "https://shop.example/page" }),
+    el(17, "svg", undefined, [el(18, "use", { href: "#icon" }, undefined, { ns: "svg" })], { ns: "svg" }),
+  ];
+
+  it("no network URL reaches the rebuilt page; data: and #fragments stay", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([full(1, body()), { ts: 2, tab: 1, k: "m", a: [{ id: 11, a: { id: "d", src: "https://shop.example/late.gif" } }], x: [{ id: 15, v: "c{background:url(https://t.example/q.gif)}" }] } as MotionLine]);
+    expect(tl.resources).toBe(false);
+    tl.seek(d, 1, 5);
+    const html = d.documentElement.outerHTML;
+    expect(html).not.toMatch(/https?:/);
+    expect(d.getElementById("i")!.getAttribute("alt")).toBe("x");
+    expect(d.getElementById("s")!.getAttribute("style")).toContain("color:red");
+    expect(d.querySelector("use")!.getAttribute("href")).toBe("#icon");
+    tl.seek(d, 1, 1);
+    expect(d.getElementById("d")!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(d.querySelector("style")!.textContent).toContain('url("#g")');
+  });
+
+  it("with resources on, the stripped URLs are kept (and switching rebuilds)", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([full(1, body())]);
+    tl.seek(d, 1, 5);
+    expect(d.getElementById("i")!.hasAttribute("src")).toBe(false);
+    tl.resources = true;
+    tl.seek(d, 1, 5);
+    expect(d.getElementById("i")!.getAttribute("src")).toBe("https://shop.example/logout");
+    expect(d.getElementById("l")!.getAttribute("href")).toBe("https://shop.example/s.css");
   });
 });
 

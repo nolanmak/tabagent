@@ -241,6 +241,35 @@ export function cleanAttrs(tag: string, attrs: Iterable<[string, string]>, base?
   return out;
 }
 
+const NET_URL = /^\s*(https?:)?\/\//i;
+
+/**
+ * Replays with page resources off: CSS with every network url() emptied and network @imports removed, so
+ * nothing in it can make a request (data: and #fragment references stay).
+ */
+export function offlineCss(text: string): string {
+  return String(text ?? "")
+    .replace(/@import\s+(url\([^)]*\)|(['"])[^'"]*\2)[^;]*;?/gi, (m) => (/https?:|\/\//i.test(m) ? "" : m))
+    .replace(/url\(\s*(['"]?)([^'")]*?)\1\s*\)/gi, (m, _q, u: string) => (NET_URL.test(u) ? 'url("")' : m));
+}
+
+/**
+ * Replays with page resources off: attributes without any network URL. A recorded hostile page could have
+ * planted image or stylesheet URLs (beacons, path-only GET actions) that would fire with the viewer's cookies;
+ * the player removes them itself instead of relying only on the iframe's CSP.
+ */
+export function offlineAttrs(attrs: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [n, v] of Object.entries(attrs)) {
+    const l = n.toLowerCase();
+    if (l === "style") out[n] = offlineCss(v);
+    else if (l === "srcset" || l === "imagesrcset") {
+      if (!/https?:|\/\//i.test(v)) out[n] = v;
+    } else if (!NET_URL.test(v)) out[n] = v;
+  }
+  return out;
+}
+
 /** Text of a text node as recorded: masked text is MOTION_MASK (whitespace stays), CSS is cleaned, long text cut. */
 export function cleanText(text: string, o: { masked?: boolean; parentTag?: string; base?: string } = {}): string {
   const s = String(text ?? "");

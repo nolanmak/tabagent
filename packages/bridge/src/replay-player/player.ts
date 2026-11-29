@@ -340,6 +340,7 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   if (typeof manifest.formatVersion === "number" && manifest.formatVersion > PLAYER_FORMAT_VERSION) notes.push(`This recording uses format ${manifest.formatVersion}; this player knows ${PLAYER_FORMAT_VERSION}. Some details may be missing.`);
   if (manifest.maskFailed) notes.push("Masking failed for at least one step; those steps show a placeholder.");
   const tl = motionLines.length ? new MotionTimeline(motionLines) : null;
+  if (tl) tl.resources = opts.resources === true;
   if (manifest.modes?.includes("motion") && !tl) notes.push(motionError ? `Motion could not be loaded (${motionError}); showing steps.` : "This recording has motion, but none was loaded; showing steps.");
   for (const n of notes) wrap.appendChild(h(doc, "div", "tar-note", n));
 

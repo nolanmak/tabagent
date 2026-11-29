@@ -8,7 +8,7 @@
 // becomes an inert <script type="text/x-tabagent-inert"> with no content, and placeholders are grey boxes.
 //
 // No imports beyond ./motion (zod-free): bundled into replay-player.js.
-import { CHILDLESS_TAGS, cleanAttrs, cleanText, motionCsp, PLACEHOLDER_TAGS, type MotionLine, type MotionRef, type SNode } from "./motion";
+import { CHILDLESS_TAGS, cleanAttrs, cleanText, motionCsp, offlineAttrs, offlineCss, PLACEHOLDER_TAGS, type MotionLine, type MotionRef, type SNode } from "./motion";
 
 const NS: Record<string, string> = { svg: "http://www.w3.org/2000/svg", math: "http://www.w3.org/1998/Math/MathML" };
 const XLINK = "http://www.w3.org/1999/xlink";
@@ -24,7 +24,17 @@ export class MotionDom {
   h = 0;
   url = "";
 
-  constructor(private doc: Document) {}
+  /** `resources: false` (the default) keeps every network URL out of the rebuilt page, not only out of its CSP. */
+  constructor(
+    private doc: Document,
+    private o: { resources?: boolean } = {},
+  ) {}
+
+  /** Text for a text node under `parentTag`: sanitised again, and offline CSS when resources are off. */
+  private text(v: string, parentTag?: string): string {
+    const t = cleanText(v, { parentTag });
+    return parentTag === "style" && !this.o.resources ? offlineCss(t) : t;
+  }
 
   /** A full snapshot: replace the document element, then restore window scroll. */
   full(ev: Extract<MotionLine, { k: "f" }>) {
@@ -48,7 +58,7 @@ export class MotionDom {
         for (const c of ev.c ?? []) this.children(c.p, c.c);
         for (const x of ev.x ?? []) {
           const n = this.nodes.get(x.id);
-          if (n && n.nodeType === 3) (n as Text).data = cleanText(x.v, { parentTag: (n.parentNode as Element | null)?.localName });
+          if (n && n.nodeType === 3) (n as Text).data = this.text(x.v, (n.parentNode as Element | null)?.localName?.toLowerCase());
         }
         return;
       case "i": {
@@ -106,6 +116,7 @@ export class MotionDom {
       } else {
         this.writeAttrs(el, s.a ?? {});
         if (!CHILDLESS_TAGS.has(lower)) for (const c of Array.isArray(s.c) ? s.c : []) if (c && typeof c === "object") el.appendChild(this.build(c));
+        if (lower === "style") this.styleText(el);
         if (s.sh && typeof s.sh === "object") {
           try {
             const root = (el as HTMLElement).attachShadow({ mode: "open" });
@@ -132,9 +143,15 @@ export class MotionDom {
     return node;
   }
 
+  /** Re-clean the text of a <style> (CSS urls; offline when resources are off). */
+  private styleText(el: Element) {
+    for (const c of Array.from(el.childNodes)) if (c.nodeType === 3) (c as Text).data = this.text((c as Text).data, "style");
+  }
+
   private writeAttrs(el: Element, attrs: Record<string, string>) {
     const tag = el.localName.toLowerCase();
-    const clean = cleanAttrs(tag, Object.entries(attrs ?? {}).filter(([, v]) => typeof v === "string"));
+    const cleaned = cleanAttrs(tag, Object.entries(attrs ?? {}).filter(([, v]) => typeof v === "string"));
+    const clean = this.o.resources ? cleaned : offlineAttrs(cleaned);
     for (const [n, v] of Object.entries(clean)) {
       try {
         if (n.toLowerCase() === "xlink:href") el.setAttributeNS(XLINK, "xlink:href", v);
@@ -192,6 +209,7 @@ export class MotionDom {
       const at = p.childNodes[i] ?? null;
       if (at !== n) p.insertBefore(n, at);
     });
+    if (p.nodeType === 1 && (p as Element).localName.toLowerCase() === "style") this.styleText(p as Element);
   }
 
   private control(el: Element, s: { v?: unknown; ch?: unknown; si?: unknown }) {
@@ -219,6 +237,9 @@ export class MotionTimeline {
   private dom: MotionDom | null = null;
   private domDoc: Document | null = null;
   private cur = { tab: NaN, anchor: -1, applied: -1 };
+  private domRes = false;
+  /** Load page images, styles and fonts from the network. Off by default; changing it rebuilds on the next seek. */
+  resources = false;
 
   constructor(lines: MotionLine[] = []) {
     this.set(lines);
@@ -278,8 +299,9 @@ export class MotionTimeline {
     if (a.k === "n") return { kind: "notRecorded", reason: a.reason, url: a.url };
     if (a.k === "x") return { kind: "stopped", reason: a.reason };
     if (!doc) return { kind: "dom", w: (a as { w: number }).w, h: (a as { h: number }).h, url: (a as { url: string }).url };
-    if (!this.dom || this.domDoc !== doc || this.cur.tab !== tab || this.cur.anchor !== anchor || this.cur.applied > target) {
-      this.dom = new MotionDom(doc);
+    if (!this.dom || this.domDoc !== doc || this.domRes !== this.resources || this.cur.tab !== tab || this.cur.anchor !== anchor || this.cur.applied > target) {
+      this.domRes = this.resources;
+      this.dom = new MotionDom(doc, { resources: this.resources });
       this.domDoc = doc;
       this.dom.full(a as Extract<MotionLine, { k: "f" }>);
       this.cur = { tab, anchor, applied: anchor };

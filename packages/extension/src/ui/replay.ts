@@ -132,6 +132,7 @@ function renderMotion(): { shown: boolean; note: string } {
     return { shown: false, note: "" };
   }
   const next = steps[pb.index + 1];
+  motionTl!.resources = resources;
   const v = motionTl!.seek(motionDoc, motionTabAt(steps, pb.index), realTimeAt(steps, ctx.tl, pb.t), next ? motionMoment(next.ts, steps[pb.index + 2]?.ts) : Number.POSITIVE_INFINITY);
   if (v.kind !== "dom") {
     box.hidden = true;

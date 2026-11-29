@@ -166,7 +166,8 @@ test("the Replay page rebuilds the page at chosen steps in a sandboxed iframe; t
   expect(inside.scripts.length).toBeGreaterThan(0);
   for (const s of inside.scripts) expect(s).toEqual({ type: "text/x-tabagent-inert", text: "" });
   expect(inside.handlers).toEqual([]);
-  expect(inside.img).toBe(`${h.A}/missing.png`);
+  // Resources off: the player removed the recorded image URL itself (not only the CSP blocking it).
+  expect(inside.img).toBeNull();
   expect(toSite).toEqual([]);
   // Turned on, the choice applies to this recording only, and the image now loads from the site.
   await p.locator("#resBox").check();
