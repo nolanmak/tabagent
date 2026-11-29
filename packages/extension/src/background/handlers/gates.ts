@@ -53,9 +53,10 @@ export async function gateDetections(c: Ctx, url: string, dets: Detection[], lab
 /** act.click / act.dblclick / extract.paginate hops: D18(a) submit control of a sensitive form, D18(b) keywords. */
 export async function checkClickGate(c: Ctx, t: TabCtx, ref: string) {
   const info = (await t.drv.call("clickGateInfo", [], { ref })) as GateInput;
-  const dets = submitSensitivity(info);
-  // #188: Gmail sends (Schedule send time choices carry no keyword of their own).
-  if (!dets.some((d) => d.category === "b")) dets.push(...gmailClickSend(t.url, info));
+  let dets = submitSensitivity(info);
+  // #188: Gmail sends, named as such (Schedule send time choices carry no keyword of their own).
+  const gmail = gmailClickSend(t.url, info);
+  if (gmail.length) dets = [...dets.filter((d) => d.category !== "b"), ...gmail];
   await gateDetections(c, t.url, dets, info.name || ref, info.formFields, "click");
 }
 

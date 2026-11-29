@@ -295,6 +295,17 @@ describe("#188 Gmail sends are category b", () => {
     await actHandlers["act.click"](ctx("act.click", { ref: "e1" }));
     expect(state.sensitive).toEqual([]);
   });
+  it("the compose Send button asks once, named as a Gmail send", async () => {
+    onGmail();
+    try {
+      state.drv.clickInfo = { role: "button", name: "Send ‪(⌘Enter)‬" };
+      await actHandlers["act.click"](ctx("act.click", { ref: "e1" }));
+      expect(state.sensitive.map((a) => a[2])).toEqual(["b"]);
+      expect(state.sensitive[0][5]).toEqual(['"Send (⌘Enter)" sends email in Gmail']);
+    } finally {
+      off();
+    }
+  });
   it("Cmd/Ctrl+Enter in the compose body asks before the key is sent; plain Enter does not", async () => {
     onGmail();
     try {
