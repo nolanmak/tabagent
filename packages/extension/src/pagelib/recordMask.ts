@@ -104,11 +104,20 @@ export function recordMaskRects(root: Document | Element, filled: (el: Element) 
     if (seen.has(el) || !el.isConnected) return;
     seen.add(el);
     let r: { left: number; top: number; width: number; height: number } = el.getBoundingClientRect();
-    if (!(r.width > 0 && r.height > 0) && el.hasAttribute(RECORD_MASK_ATTR) && el.firstChild) {
-      // A marked container with no box of its own (display: contents) still shows its children: cover them.
+    if (el.hasAttribute(RECORD_MASK_ATTR) && el.firstChild) {
+      // A marked container also covers what it shows outside its own box: overflowing children, or all of
+      // them when it has no box (display: contents).
       const range = el.ownerDocument.createRange();
       range.selectNodeContents(el);
-      r = range.getBoundingClientRect();
+      const c = range.getBoundingClientRect();
+      if (c.width > 0 && c.height > 0) {
+        if (!(r.width > 0 && r.height > 0)) r = c;
+        else {
+          const left = Math.min(r.left, c.left);
+          const top = Math.min(r.top, c.top);
+          r = { left, top, width: Math.max(r.left + r.width, c.left + c.width) - left, height: Math.max(r.top + r.height, c.top + c.height) - top };
+        }
+      }
     }
     if (r.width > 0 && r.height > 0) out.push({ x: r.left, y: r.top, w: r.width, h: r.height });
   };

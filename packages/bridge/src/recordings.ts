@@ -5,7 +5,7 @@
 //   frames/*.jpg    masked JPEGs; a repeated identical picture points at the earlier file
 // Retention keeps 14 days / 2 GB by default, oldest first. Everything here is plain fs: unit-tested in-process.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   RECORD_MODES,
@@ -121,7 +121,13 @@ function dirBytes(dir: string): number {
   for (const e of entries) {
     const p = join(dir, e.name);
     if (e.isDirectory()) n += dirBytes(p);
-    else if (e.isFile()) n += statSync(p).size;
+    else if (e.isFile()) {
+      try {
+        n += statSync(p).size;
+      } catch {
+        /* renamed or removed while we looked (a temp file becoming manifest.json) */
+      }
+    }
   }
   return n;
 }
@@ -215,7 +221,7 @@ export class RecordingStore {
     const man = o.manifest;
     const seq = man.stepCount + 1;
     // Defence in depth: the extension strips URLs already; a not-recorded page keeps only its origin.
-    const url = m.notRecorded && m.notRecorded !== "mask-failed" ? originOnly(m.url) : stripUrl(m.url);
+    const url = m.notRecorded ? originOnly(m.url) : stripUrl(m.url);
     const line: RecordingStepLine = { seq, ts: m.ts, tabId: m.tabId, url, tool: m.tool, ...(m.action ? { action: m.action } : {}), outcome: m.outcome, ...(m.errorCode ? { errorCode: m.errorCode } : {}), ms: m.ms };
     if (m.frame) {
       const buf = Buffer.from(m.frame, "base64");
@@ -413,6 +419,8 @@ export class RecordingStore {
       try {
         const v = JSON.parse(l);
         if (typeof v?.seq === "number" && v.seq > maxSeq) maxSeq = v.seq;
+        if (v?.notRecorded === "mask-failed") manifest.maskFailed = true;
+        if (typeof v?.tabId === "number" && !manifest.tabs.includes(v.tabId)) manifest.tabs.push(v.tabId);
       } catch {
         /* blank or torn */
       }
@@ -437,7 +445,8 @@ export class RecordingStore {
   private dropEmptyParent(dir: string) {
     const parent = join(dir, "..");
     try {
-      if (readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true });
+      // rmdir only removes an empty directory, so a recording another process just started there survives.
+      rmdirSync(parent);
     } catch {
       /* gone */
     }
