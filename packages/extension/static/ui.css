@@ -735,3 +735,71 @@ body.prompt { display: flex; align-items: center; justify-content: center; min-h
 .live-expanded .live-body { max-height: 60vh; }
 .live-expanded .live-img { max-height: 60vh; cursor: zoom-out; }
 .live-empty { padding: 12px; }
+
+/* ===========================================================================
+   #172 Replay page (steps list rail + frame, scrubber and controls), Recordings in the panel, chip links
+   =========================================================================== */
+body.replay-page { height: 100vh; overflow: hidden; font-size: var(--text-md); line-height: 1.5; background: var(--surface); }
+.rp-shell { display: flex; height: 100vh; min-width: 0; }
+.rp-rail { flex: none; width: 288px; display: flex; flex-direction: column; background: var(--bg); border-right: 1px solid var(--border); min-height: 0; min-width: 0; }
+.rp-rail .rail-label { display: flex; align-items: center; gap: 6px; }
+.rp-steps { list-style: none; margin: 0; padding: 0 8px 12px; overflow-y: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1px; }
+button.rp-step { display: flex; width: 100%; align-items: flex-start; justify-content: flex-start; gap: 8px; padding: 6px 8px; min-width: 0; text-align: left; white-space: normal; font-weight: 400; border-color: transparent; background: none; border-radius: var(--radius); }
+button.rp-step:hover { background: var(--surface-2); border-color: transparent; }
+button.rp-step.current { background: var(--surface); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border); }
+.rp-ico { flex: none; display: inline-flex; width: 16px; height: 16px; margin-top: 2px; align-items: center; justify-content: center; color: var(--faint); }
+.rp-step.current .rp-ico { color: var(--accent-text); }
+.rp-txt { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.rp-title { font-size: var(--text-sm); font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-step:not(.action) .rp-title { color: var(--muted); font-weight: 400; }
+.rp-where { font: var(--text-2xs)/1.5 var(--font-mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-at { flex: none; margin-top: 2px; font-size: var(--text-2xs); color: var(--faint); font-variant-numeric: tabular-nums; }
+.rp-out { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: var(--radius-full); font-size: var(--text-2xs); font-weight: 600; vertical-align: 1px; }
+.rp-out.error { color: var(--danger-text); background: var(--danger-soft); }
+.rp-out.denied { color: var(--warn-text); background: var(--warn-soft); }
+.rp-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.rp-meta { font-family: var(--font-sans); font-size: var(--text-xs); }
+.rp-note { margin: 0; padding: 0 var(--s-6) 8px; color: var(--muted); overflow-wrap: anywhere; }
+.rp-stage { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--s-4) var(--s-6); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.rp-frame { margin: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.rp-frame img { display: block; max-width: 100%; max-height: calc(100vh - 230px); object-fit: contain; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); transition: opacity var(--dur) var(--ease); }
+.rp-frame.stale img { opacity: .55; }
+.rp-placeholder { width: min(100%, 640px); aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; padding: var(--s-4); text-align: center; color: var(--muted); font-size: var(--text-sm); border: 1px dashed var(--border-strong); border-radius: var(--radius); background: repeating-linear-gradient(135deg, var(--surface-2) 0 10px, var(--bg) 10px 20px); }
+.rp-caption { max-width: 100%; text-align: center; font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
+.rp-controls { flex: none; padding: 8px var(--s-6) 10px; border-top: 1px solid var(--border); background: var(--surface); min-width: 0; }
+.rp-scrubber { display: block; width: 100%; margin: 0 0 6px; accent-color: var(--accent); }
+.rp-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.rp-buttons { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+button.rp-play { width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: var(--radius-full); }
+button.rp-speed { min-width: 36px; font-variant-numeric: tabular-nums; }
+.rp-clock { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .rp-shell { flex-direction: column; }
+  .rp-main { flex: none; max-height: 72vh; }
+  .rp-rail { order: 2; width: auto; flex: 1 1 auto; border-right: 0; border-top: 1px solid var(--border); }
+  .rp-rail .rail-head { display: none; }
+  .rp-frame img { max-height: 42vh; }
+  .rp-stage { padding: var(--s-3); }
+  .rp-controls, .rp-note { padding-left: var(--s-3); padding-right: var(--s-3); }
+  .replay-page .chat-head-inner { padding-left: var(--s-3); padding-right: var(--s-3); min-height: 44px; }
+  .replay-page .chat-logo { display: block; }
+}
+
+/* Panel: Recordings */
+.list.rec-groups > li.rec-group { display: block; padding: 4px 0; }
+.rec-session { padding: 4px 8px 2px; font-size: var(--text-xs); font-weight: 600; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-list { list-style: none; margin: 0; padding: 0; }
+.recording { display: flex; align-items: center; gap: 4px; min-width: 0; border-radius: var(--radius); }
+.recording:hover { background: var(--surface-2); }
+a.rec-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 8px; color: var(--fg); text-decoration: none; font-size: var(--text-sm); }
+a.rec-open .icon { color: var(--faint); }
+.rec-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recording .rec-dot { flex: none; margin-left: 0; }
+.recording > button { flex: none; margin-right: 4px; }
+.session-head > a.rec-replay { flex: none; display: inline-flex; align-items: center; min-height: 24px; padding: 2px 8px; border-radius: var(--radius-sm); font-size: var(--text-xs); font-weight: 500; color: var(--accent-text); text-decoration: none; }
+.session-head > a.rec-replay:hover { background: var(--accent-soft); }
+
+/* Chat: a TabAgent tool chip that a recording covers */
+a.tool-replay { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent-text); font-size: var(--text-2xs); font-weight: 600; text-decoration: none; }
+a.tool-replay:hover { background: var(--accent-line); }
+a.tool-replay .icon { width: 12px; height: 12px; }

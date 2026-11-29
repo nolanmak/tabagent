@@ -1,6 +1,6 @@
 // Side panel (#14): pairing, kill switch, prompts, stopped tabs, sessions, agents (#90),
 // activity feed (audit records only) and settings. A view over worker state.
-import { answerLabel, type Agent, type AgentSources, type PromptAnswer, type TaskSummary } from "@tabagent/protocol";
+import { answerLabel, type Agent, type AgentSources, type PromptAnswer, type RecordingSummary, type TaskSummary } from "@tabagent/protocol";
 import { authEnabled, type StoredPolicy } from "../background/policy";
 import { AGENTS_REFRESH_MS, agentFeedLineHtml, agentFeedReducer, agentListHtml, agentRowView, buildAgentSend, composerState, sendTarget, shareableTab, shareTabLabel, sourcesNotes, type AgentFeedAction, type AgentFeedEntry, type SharedTab } from "../pure/agents";
 import { markFocus, restoreFocus } from "../pure/focusKeep";
@@ -12,6 +12,7 @@ import { formatRemaining } from "../pure/modeChange";
 import { nextOpen, sectionSummaries, type SectionId } from "../pure/panelSections";
 import { filterSites } from "../pure/siteFilter";
 import { liveDurationText, tasksHtml, tasksSummary } from "../pure/tasksView";
+import { deleteRefusalText, recordingsHtml, recordingsSummary } from "../pure/recordingsView";
 import { workflowStepDetail } from "../pure/workflow";
 import { alwaysLabel, authAutoActive, hasCodesAlways, revokeAlways, setAuthAuto, setCodesAlways, setSignIn } from "../pure/siteAuth";
 import { AUTH_AUTO_WARNING, applyLevel, authBlockedReason } from "../pure/siteLevel";
@@ -87,7 +88,11 @@ function renderSessions() {
   const ul = $("sessions");
   if (!state.sessions.length) {
     ul.innerHTML = `<li class="empty-row">No sessions.</li>`;
-  } else ul.innerHTML = (state.sessions as SessionView[]).map(sessionRowHtml).join("");
+  } else {
+    // #172: a session with a recording on disk links to its replay, also after recording stopped.
+    const recorded = new Set(recordings.map((r) => r.sessionId));
+    ul.innerHTML = (state.sessions as SessionView[]).map((s) => sessionRowHtml(s, recorded.has(s.id))).join("");
+  }
   renderSections();
 }
 
@@ -407,6 +412,65 @@ function scheduleTasks() {
   }, TASKS_THROTTLE_MS);
 }
 
+// ---------------------------------------------------------------------------
+// #172 Recordings: listed from the bridge over the paired socket (RD8), grouped by session, newest first.
+// Re-listed when the panel refreshes, when the section opens, and every few seconds while a session records.
+// ---------------------------------------------------------------------------
+let recordings: RecordingSummary[] = [];
+let recordingsInFlight = false;
+let confirmDelete: string | null = null;
+let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+let recordingsNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+const RECORDINGS_POLL_MS = 4000;
+
+const recordingsSupported = () => !!state?.recording?.read;
+
+function renderRecordings() {
+  if (!state) return;
+  const box = $("recordingsBox") as HTMLDetailsElement;
+  box.hidden = !recordingsSupported();
+  if (box.hidden) return;
+  const list = $("recordings");
+  const mark = markFocus(list, "data-recording", document.activeElement);
+  list.innerHTML = recordingsHtml(recordings, Date.now(), confirmDelete);
+  restoreFocus(list, "data-recording", mark);
+  const sum = recordingsSummary(recordings);
+  $("recordingsCount").textContent = sum.count;
+  $("recordingsMeta").textContent = sum.meta;
+}
+
+function recordingsNotice(text: string) {
+  const el = $("recordingsNotice");
+  el.textContent = text;
+  el.hidden = !text;
+  clearTimeout(recordingsNoticeTimer);
+  if (text) recordingsNoticeTimer = setTimeout(() => (el.hidden = true), 5000);
+}
+
+async function refreshRecordings() {
+  if (!recordingsSupported() || document.hidden || recordingsInFlight) return;
+  recordingsInFlight = true;
+  const before = JSON.stringify(recordings.map((r) => [r.recordingId, r.stepCount, r.active, r.bytes]));
+  try {
+    const r = await send({ type: "ui.recordings_list" });
+    if (r?.supported === false) state.recording.read = false;
+    else if (Array.isArray(r?.recordings)) recordings = r.recordings;
+  } catch {
+    /* keep the last list */
+  } finally {
+    recordingsInFlight = false;
+  }
+  renderRecordings();
+  const after = JSON.stringify(recordings.map((r) => [r.recordingId, r.stepCount, r.active, r.bytes]));
+  if (after !== before) renderSessions();
+}
+
+setInterval(() => {
+  const open = ($("recordingsBox") as HTMLDetailsElement).open;
+  const recordingNow = (state?.sessions ?? []).some((s: SessionView) => s.recording) || recordings.some((r) => r.active);
+  if (open || recordingNow) void refreshRecordings();
+}, RECORDINGS_POLL_MS);
+
 async function refreshAgents() {
   // §5: only while the panel is visible; visibilitychange refreshes when it is shown again.
   if (!agentsVisible() || agentsInFlight || document.hidden) return;
@@ -592,6 +656,7 @@ function render() {
   renderFeed();
   renderWorkflows();
   renderTasks();
+  renderRecordings();
   renderSettings();
 }
 
@@ -600,6 +665,7 @@ async function refresh() {
   render();
   void refreshAgents();
   void refreshTasks();
+  void refreshRecordings();
 }
 
 chrome.runtime.onMessage.addListener((m: any) => {
@@ -643,6 +709,36 @@ chrome.runtime.onMessage.addListener((m: any) => {
 for (const id of SECTIONS) $(`${id}Box`).querySelector("summary")!.addEventListener("click", () => touchedSections.add(id));
 $("tasksBox").addEventListener("toggle", () => {
   if (($("tasksBox") as HTMLDetailsElement).open) void refreshTasks();
+});
+$("recordingsBox").addEventListener("toggle", () => {
+  if (($("recordingsBox") as HTMLDetailsElement).open) void refreshRecordings();
+});
+$("recordings").addEventListener("click", async (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-rec-delete]");
+  if (!b) return;
+  const id = b.dataset.recDelete!;
+  // Two clicks: the first turns the button into "Delete?" for a few seconds.
+  if (!b.dataset.confirm) {
+    confirmDelete = id;
+    clearTimeout(confirmTimer);
+    confirmTimer = setTimeout(() => {
+      confirmDelete = null;
+      renderRecordings();
+    }, 4000);
+    renderRecordings();
+    $("recordings").querySelector<HTMLButtonElement>(`button[data-rec-delete="${CSS.escape(id)}"]`)?.focus();
+    return;
+  }
+  confirmDelete = null;
+  b.disabled = true;
+  const r = await send({ type: "ui.recording_delete", recordingId: id }).catch((err) => ({ ok: false, code: String(err) }));
+  if (r?.ok) {
+    recordings = recordings.filter((x) => x.recordingId !== id);
+    recordingsNotice("Recording deleted.");
+  } else recordingsNotice(r?.error ? `Could not delete the recording: ${r.error}` : deleteRefusalText(r?.code));
+  renderRecordings();
+  renderSessions();
+  void refreshRecordings();
 });
 $("tasks").addEventListener("click", async (e) => {
   const b = (e.target as HTMLElement).closest("button");
@@ -693,7 +789,10 @@ $("sessions").addEventListener("click", async (e) => {
   if (b?.dataset.record) {
     const res = await send({ type: "ui.recordSession", id: b.dataset.record, on: b.getAttribute("aria-pressed") !== "true" });
     if (res?.error) sessionsNotice(res.error);
-    return refresh();
+    await refresh();
+    // The recording itself starts with the session's next step; list again shortly so its row links to it.
+    setTimeout(() => void refreshRecordings(), 1500);
+    return;
   }
   if (b?.dataset.viewTab) {
     const res = await send({ type: "ui.focusTab", tabId: Number(b.dataset.viewTab) });
@@ -751,6 +850,7 @@ chrome.tabs.onUpdated.addListener((_id, info, tab) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   void refreshTasks();
+  void refreshRecordings();
   void refreshAgents();
   void refreshActiveTab();
 });

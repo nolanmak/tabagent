@@ -18,6 +18,18 @@ the same version (see [docs/release.md](docs/release.md)).
   password or mail pages are never recorded; URLs lose their query strings and fragments.
 - `tabagent recordings list | show | delete | prune` (with `--json`).
 
+### Replay page (#172)
+
+- `replay.html?recording=<id>` plays a recording step by step: a list of steps (icon, summary, outcome,
+  time), the picture for each step (placeholders for pages that were never recorded), a scrubber,
+  play/pause at 1×, 2× or 4×, previous/next step and previous/next action, and the keyboard (←/→,
+  Shift+←/→, Space, Home/End). Recordings still being written update live.
+- Open it from the new Recordings section in the side panel (grouped by session, newest first, with
+  size and Delete), from a session's Replay link in Sessions, or from a TabAgent tool row in the agents
+  chat, which opens the replay at the step that call recorded.
+- Recordings are read only over the paired extension socket (`recording.list | get | frame | delete`,
+  advertised as `recording.read`); there is no REST route and no agent tool for them.
+
 ### Sign-in
 
 - A site can sign in without asking (`authAuto`): sign-ins and codes on that exact origin skip the

@@ -10,6 +10,7 @@ import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { agentHistory, agentSendRequest, agentsSupported, listAgents, onAgentsBridgeMessage, rewatchAgents, sendToAgent, setAgentsSender, setAgentStatusListener, watchAgent, watchedAgents as watchedAgentsList } from "./bridgeAgents";
 import { onFilesResolved, rejectAllFiles, setFilesSender } from "./bridgeFiles";
 import { labelTask, listTasks, onTasksBridgeMessage, setTasksChangedListener, setTasksSender, tasksSupported } from "./bridgeTasks";
+import { deleteRecording, getRecording, listRecordings, onRecordingsBridgeMessage, recordingFrame, recordingsReadSupported, recordingsUploadSupported, setRecordingsSender, uploadRecording } from "./bridgeRecordings";
 import { menuItemsBuilt, onMenuClick, rebuildMenus, wireContextMenu, type CurrentAgents } from "./contextMenu";
 import { agentRowView, chatPageUrl } from "../pure/agents";
 import { findChatTab } from "../pure/chatTabs";
@@ -76,6 +77,8 @@ const bridge = createBridgeClient({
 setFilesSender((m) => bridge.send(m));
 setAgentsSender((m) => bridge.send(m));
 setTasksSender((m) => bridge.send(m));
+// #172: the Replay page and the panel's Recordings list read recordings over the paired socket only.
+setRecordingsSender((m) => bridge.send(m));
 // #158: the panel re-lists tasks when the bridge says one changed.
 setTasksChangedListener(() => broadcast({ type: "tasks.changed" }));
 // AD7: later delivery states go to the side panel feed, keyed by requestId.
@@ -101,6 +104,7 @@ onWorkflowEdit((e) => sendEvent("workflow.edit", e));
 function onBridgeMessage(msg: any) {
   if (onAgentsBridgeMessage(msg)) return;
   if (onTasksBridgeMessage(msg)) return;
+  if (onRecordingsBridgeMessage(msg)) return;
   switch (msg?.type) {
     case "command":
       router.handle(msg).then((env) => bridge.send(env));
@@ -562,7 +566,7 @@ function stoppedTabs() {
 async function uiState() {
   const s = await getSettings();
   const workflowTabs = (await chrome.tabs.query({})).filter((tab) => tab.id != null && /^https?:/i.test(tab.pendingUrl || tab.url || "")).map((tab) => ({ id: tab.id!, title: tab.title || tab.url || `Tab ${tab.id}`, url: tab.pendingUrl || tab.url || "" }));
-  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
+  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()) }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -605,6 +609,27 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         await setSessionRecording(msg.id, msg.on);
         return { ok: true, recording: recordingFor(msg.id).on };
       }
+      // #172 Replay page and Recordings list (RD8): reads only through the paired socket, never REST.
+      case "ui.recordings_list": {
+        const f = bridge.bridgeFeatures();
+        if (!recordingsReadSupported(f)) return { supported: false, recordings: [] };
+        return { supported: true, upload: recordingsUploadSupported(f), recordings: await listRecordings(typeof msg.sessionId === "string" && msg.sessionId ? msg.sessionId : undefined) };
+      }
+      case "ui.recording_get": {
+        const f = bridge.bridgeFeatures();
+        if (!recordingsReadSupported(f)) return { supported: false, ok: false, code: "UNSUPPORTED" };
+        return { supported: true, upload: recordingsUploadSupported(f), ...(await getRecording(String(msg.recordingId ?? ""))) };
+      }
+      case "ui.recording_frame":
+        if (!recordingsReadSupported(bridge.bridgeFeatures())) return { ok: false, code: "UNSUPPORTED" };
+        return recordingFrame(String(msg.recordingId ?? ""), String(msg.frame ?? ""));
+      case "ui.recording_delete":
+        if (!recordingsReadSupported(bridge.bridgeFeatures())) return { ok: false, code: "UNSUPPORTED" };
+        return deleteRecording(String(msg.recordingId ?? ""));
+      case "ui.recording_upload":
+        // #174 RD9/RD11: only the user's click on an extension page reaches this; there is no force here.
+        if (!recordingsUploadSupported(bridge.bridgeFeatures())) return { ok: false, error: { code: "UNSUPPORTED", message: "The bridge does not support Upload to S3; update @nolmak/tabagent" } };
+        return uploadRecording(String(msg.recordingId ?? ""));
       case "ui.endSession":
         await sessionRecordingEnded(msg.id);
         await screencasts.onSessionEnded(msg.id);

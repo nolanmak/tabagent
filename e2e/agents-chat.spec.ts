@@ -417,3 +417,57 @@ test("#164: a linked agent driving a fixture tab: busy badge in the panel and ra
     await client.close();
   }
 });
+
+test("#172: a TabAgent tool row in the chat opens the Replay page at the step it recorded", async ({ w }) => {
+  await w.h.trustFixtures();
+  await w.h.sw.evaluate(async () => (globalThis as any).__tabagent.updateSettings({ recordSessions: true }));
+  const { client, pid } = await agentUnderClaude(w);
+  const startedAt = 1_795_640_100_000;
+  const agentId = `claude:${pid}:${startedAt}`;
+  const SID = "abababab-1111-4222-8333-444444444444";
+  const pages: Page[] = [];
+  try {
+    // The agent's calls, written to its transcript the way Claude Code does, just before each runs.
+    const when = (ms: number) => new Date(ms).toISOString();
+    const t1 = Date.now();
+    const r1: any = await client.callTool({ name: "nav_goto", arguments: { url: `${w.h.A}/recording.html?chat=1` } }, undefined, { timeout: 60_000 });
+    expect(r1.isError).toBeFalsy();
+    await new Promise((res) => setTimeout(res, 600));
+    const t2 = Date.now();
+    const r2: any = await client.callTool({ name: "page_snapshot", arguments: {} }, undefined, { timeout: 60_000 });
+    expect(r2.isError).toBeFalsy();
+    w.claude.transcript(w.claude.dir, SID, [
+      tx.title("Replay stub"),
+      tx.user("Open the fixture"),
+      tx.assistant([tx.toolUse("toolu_nav", "mcp__tabagent__nav_goto", { url: `${w.h.A}/recording.html?chat=1` })], { timestamp: when(t1) }),
+      tx.toolResult("toolu_nav", "ok"),
+      tx.assistant([tx.toolUse("toolu_snap", "mcp__tabagent__page_snapshot", {})], { timestamp: when(t2) }),
+      tx.toolResult("toolu_snap", "snapshot"),
+      tx.assistant([tx.toolUse("toolu_bash", "Bash", { command: "ls" })], { timestamp: when(t2 + 1) }),
+      tx.assistant([tx.text("Done.")]),
+    ]);
+    w.claude.agents([claudeRecord(pid, startedAt, { cwd: w.claude.dir, sessionId: SID, name: "replay-stub" })]);
+
+    const chat = await w.h.ctx.newPage();
+    pages.push(chat);
+    await chat.setViewportSize({ width: 1100, height: 800 });
+    await chat.goto(`${CHAT}?agent=${encodeURIComponent(agentId)}`);
+    const snapChip = chat.locator('#log .tool-chip[data-key]', { hasText: "page_snapshot" });
+    await expect(snapChip.locator("a.tool-replay")).toBeVisible({ timeout: 20_000 });
+    await expect(chat.locator('#log .tool-chip', { hasText: "nav_goto" }).locator("a.tool-replay")).toBeVisible();
+    // Only TabAgent calls a recording covers get a link.
+    await expect(chat.locator('#log .tool-chip', { hasText: "Bash" }).locator("a.tool-replay")).toHaveCount(0);
+    await noHorizontalScroll(chat);
+
+    const [replay] = await Promise.all([w.h.ctx.waitForEvent("page", (pg) => pg.url().includes("/replay.html")), snapChip.locator("a.tool-replay").click()]);
+    pages.push(replay);
+    const seq = new URL(replay.url()).searchParams.get("step");
+    await expect(replay.locator("#steps .rp-step.current")).toHaveAttribute("data-seq", seq!);
+    await expect(replay.locator("#steps .rp-step.current .rp-title")).toHaveText("Snapshot");
+    await expect(replay.locator("#caption")).toContainText("Snapshot");
+  } finally {
+    for (const p of pages) await p.close().catch(() => {});
+    await client.close();
+    await w.h.sw.evaluate(async () => (globalThis as any).__tabagent.updateSettings({ recordSessions: false }));
+  }
+});

@@ -31,6 +31,7 @@ import {
 import { keepFocus } from "../pure/focusKeep";
 import { initialLive, liveReducer, liveStripHtml, liveWant, type LiveAction } from "../pure/liveView";
 import { esc } from "../pure/html";
+import { matchToolSteps, tabagentTool, type RecordingSteps, type StepLink } from "../pure/replayLinks";
 import { closedPicker, pickerButtonHtml, pickerListHtml, pickerReducer, sessionPickerView, type PickerAction, type PickerView } from "../pure/sessionPicker";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -60,6 +61,11 @@ let lastPickerBtnHtml = "";
 let lastPickerListHtml = "";
 const openKeys = new Set<string>();
 const rendered = new Map<string, { el: Element; html: string; item: ChatItem }>();
+/** #172: steps of this session's recordings (newest few), and which tool chip opens which step. */
+const recSteps = new Map<string, { stepCount: number; data: RecordingSteps }>();
+let replayLinks = new Map<string, StepLink>();
+/** Recordings whose steps are fetched for chip links. */
+const REPLAY_RECORDINGS = 5;
 
 const scroller = () => $("scroller");
 const input = () => $("input") as HTMLTextAreaElement;
@@ -83,9 +89,11 @@ function renderLog() {
   const log = $("log");
   const keep = new Set<string>();
   let prev: Element | null = null;
-  for (const item of chatItems(state.entries)) {
+  const items = chatItems(state.entries);
+  replayLinks = recSteps.size ? matchToolSteps(items.flatMap((i) => (i.kind === "tool" ? [{ key: i.key, name: i.name, ts: i.ts }] : [])), [...recSteps.values()].map((r) => r.data)) : new Map();
+  for (const item of items) {
     keep.add(item.key);
-    const html = chatItemHtml(item, openKeys.has(item.key));
+    const html = chatItemHtml(item, openKeys.has(item.key), replayLinks.get(item.key));
     let r = rendered.get(item.key);
     if (!r || r.html !== html) {
       const el = fromHtml(html);
@@ -405,6 +413,38 @@ async function refreshAgent() {
   }
   agentsLoaded = true;
   render({ newContent: false });
+  void refreshReplaySteps();
+}
+
+/**
+ * #172: the recorded steps of this agent's TabAgent session, so tool chips can open the Replay page at the
+ * step they became. Only when the transcript has TabAgent calls and the bridge can read recordings.
+ */
+let replayInFlight = false;
+async function refreshReplaySteps() {
+  const sessionId = agent?.tabagentSessionId;
+  if (!sessionId || replayInFlight || document.hidden) return;
+  if (!state.entries.some((e) => e.role === "tool" && e.tool && !e.tool.result && tabagentTool(e.tool.name))) return;
+  replayInFlight = true;
+  try {
+    const r = await send({ type: "ui.recordings_list", sessionId });
+    if (!r?.supported || !Array.isArray(r.recordings)) return;
+    let changed = false;
+    const want = (r.recordings as { recordingId: string; stepCount: number }[]).slice(0, REPLAY_RECORDINGS);
+    for (const id of [...recSteps.keys()]) if (!want.some((w) => w.recordingId === id)) changed = recSteps.delete(id) || changed;
+    for (const w of want) {
+      if (recSteps.get(w.recordingId)?.stepCount === w.stepCount) continue;
+      const got = await send({ type: "ui.recording_get", recordingId: w.recordingId });
+      if (!got?.ok || !Array.isArray(got.steps)) continue;
+      recSteps.set(w.recordingId, { stepCount: w.stepCount, data: { recordingId: w.recordingId, steps: got.steps } });
+      changed = true;
+    }
+    if (changed) render({ newContent: false });
+  } catch {
+    /* no links: the chips stay as they are */
+  } finally {
+    replayInFlight = false;
+  }
 }
 
 let statusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -597,7 +637,7 @@ $("log").addEventListener(
     if (d.open) openKeys.add(key);
     else openKeys.delete(key);
     const r = rendered.get(key);
-    if (r) r.html = chatItemHtml(r.item, d.open);
+    if (r) r.html = chatItemHtml(r.item, d.open, replayLinks.get(key));
   },
   true,
 );
