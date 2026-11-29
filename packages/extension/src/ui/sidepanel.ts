@@ -424,6 +424,11 @@ let recordingsNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 const RECORDINGS_POLL_MS = 4000;
 
 const recordingsSupported = () => !!state?.recording?.read;
+/** Live sessions that have a recording on disk: the only thing the Sessions rows take from this list. */
+const replayableKey = () => {
+  const has = new Set(recordings.map((r) => r.sessionId));
+  return ((state?.sessions ?? []) as SessionView[]).filter((s) => has.has(s.id)).map((s) => s.id).sort().join("\n");
+};
 
 function renderRecordings() {
   if (!state) return;
@@ -450,7 +455,7 @@ function recordingsNotice(text: string) {
 async function refreshRecordings() {
   if (!recordingsSupported() || document.hidden || recordingsInFlight) return;
   recordingsInFlight = true;
-  const before = JSON.stringify(recordings.map((r) => [r.recordingId, r.stepCount, r.active, r.bytes]));
+  const before = replayableKey();
   try {
     const r = await send({ type: "ui.recordings_list" });
     if (r?.supported === false) state.recording.read = false;
@@ -461,8 +466,8 @@ async function refreshRecordings() {
     recordingsInFlight = false;
   }
   renderRecordings();
-  const after = JSON.stringify(recordings.map((r) => [r.recordingId, r.stepCount, r.active, r.bytes]));
-  if (after !== before) renderSessions();
+  // Re-render the Sessions rows only when a Replay link appears or goes, not on every new step.
+  if (replayableKey() !== before) renderSessions();
 }
 
 setInterval(() => {
