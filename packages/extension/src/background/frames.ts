@@ -16,6 +16,8 @@ export interface OwnerMetrics {
   paddingTop: number;
   /** CSS scale applied to the iframe (transform), default 1. */
   scale?: number;
+  /** The iframe's transform is not one uniform scale (scaleX != scaleY, rotation, skew). */
+  nonUniform?: boolean;
 }
 
 export interface Offset {

@@ -78,7 +78,7 @@ describe("RecordingStore", () => {
     expect(a.frameSkipped).toBe("capture-failed");
     expect(a.frame).toBeUndefined();
     expect(b).toMatchObject({ url: "https://bank.example", notRecorded: "denylisted", frame: "frames/000002.jpg" });
-    expect(c).toMatchObject({ url: "https://shop.example/cart", notRecorded: "mask-failed" });
+    expect(c).toMatchObject({ url: "https://shop.example", notRecorded: "mask-failed" });
     expect(s.list()[0].maskFailed).toBe(true);
   });
 

@@ -97,7 +97,7 @@ export function createRecorder(deps: RecorderDeps) {
     if (!rate.take(c.tabId, deps.now())) return { frameSkipped: "rate" };
     try {
       const shot = await deps.capture(c.tabId, rawUrl);
-      if ("notRecorded" in shot) return { notRecorded: "mask-failed", frame: await deps.placeholder("mask-failed") };
+      if ("notRecorded" in shot) return { url: originOnly(rawUrl), notRecorded: "mask-failed", frame: await deps.placeholder("mask-failed") };
       // The tab may have moved on to a page that is never recorded while the command finished.
       const shown = shot.url ?? rawUrl;
       const late = notRecordedReason(shown, await deps.denylist().catch(() => []));

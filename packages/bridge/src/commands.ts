@@ -8,6 +8,7 @@ import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
 import { handoffTimeoutMs, validateWebhookUrl, writeHandoffConfig } from "./handoff/config";
+import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
@@ -148,7 +149,7 @@ export function tasksCommand(rest: string[], f: Flags, now = Date.now(), path = 
 // ---------------------------------------------------------------------------
 // #171: tabagent recordings
 // ---------------------------------------------------------------------------
-const RECORDINGS_USAGE = "Usage: tabagent recordings [list] [--session S] [--run R] [-n 20] [--json] | show <id> [--json] | delete <id> | prune [--dry-run] [--json]";
+const RECORDINGS_USAGE = "Usage: tabagent recordings [list] [--session S] [--run R] [-n 20] [--json] | show <id> [--json] | delete <id> | prune [--dry-run] [--json] | upload <id> [--force] [--json] | share <id> [--expires 1h..7d] [--json]";
 
 function size(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -160,7 +161,7 @@ function size(n: number): string {
 function recordingRow(r: RecordingInfo, now: number): string {
   const start = Date.parse(r.startedAt);
   const total = (r.endedAt ? Date.parse(r.endedAt) : now) - start;
-  return `${r.startedAt.replace("T", " ").slice(0, 19)}  ${dur(total).padStart(7)}  ${String(r.stepCount).padStart(4)} steps ${String(r.frameCount).padStart(4)} frames  ${size(r.bytes).padStart(9)}  ${(r.endedAt ? "" : "recording").padEnd(9)} ${r.maskFailed ? "MASK-FAILED " : ""}${r.sessionLabel}  ${r.recordingId}`;
+  return `${r.startedAt.replace("T", " ").slice(0, 19)}  ${dur(total).padStart(7)}  ${String(r.stepCount).padStart(4)} steps ${String(r.frameCount).padStart(4)} frames  ${size(r.bytes).padStart(9)}  ${(r.endedAt ? "" : "recording").padEnd(9)} ${r.maskFailed ? "MASK-FAILED " : ""}${r.sessionLabel}  ${r.recordingId}${r.upload ? (r.upload.state === "uploaded" ? `  ${r.upload.s3Uri}` : "  upload failed") : ""}`;
 }
 
 /**
@@ -313,6 +314,7 @@ export function handoffConfigCommand(key: string, value: string | undefined): Ou
 
 export function configCommand(rest: string[]): Out {
   if (rest[0]?.startsWith("handoff.")) return handoffConfigCommand(rest[0], rest[1]);
+  if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("replay.")) return replayConfigCommand(rest[0], rest[1]);
   const cfg = loadConfig();
   const [sub, a, b] = rest;
@@ -336,7 +338,7 @@ export function configCommand(rest: string[]): Out {
     saveConfig(cfg);
     return ok([`Implicit tasks now end after ${b} idle minute${b === "1" ? "" : "s"}. The running bridge picks this up on its next request.`]);
   }
-  return fail("Usage: tabagent config [show] | add-upload-dir <dir> | set port <n> | set task-idle <minutes>");
+  return fail("Usage: tabagent config [show] | add-upload-dir <dir> | set port <n> | set task-idle <minutes> | replay.s3[.<key> <value>]");
 }
 
 /** D30 CLI output for a tool response: screenshots are written to a file and the path printed. */
@@ -438,6 +440,9 @@ Usage:
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
   tabagent config replay.retentionDays <n> | replay.maxGB <n>   Recording retention (default 14 days / 2 GB)
+  tabagent config replay.s3.<key> <value>|off  S3 upload of recordings: bucket, prefix, profile, region, sse, kmsKeyId, auto
+  tabagent recordings upload <id> [--force]     Upload a recording to S3 with your AWS CLI (--force: past a masking refusal)
+  tabagent recordings share <id> [--expires 1h..7d]   Presigned links to an uploaded recording's replay.zip and manifest
   tabagent doctor                      Check sign-in prerequisites (Full Disk Access, op, bw)
   tabagent bitwarden enable|disable|login|unlock|lock|status
   tabagent <tool> --json '{...}' [--param value ...] [--session S] [--raw] [--out file.png]

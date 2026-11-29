@@ -17,6 +17,12 @@ the same version (see [docs/release.md](docs/release.md)).
   `data-tabagent-mask` are covered before the picture leaves the extension. Denylisted sites and
   password or mail pages are never recorded; URLs lose their query strings and fragments.
 - `tabagent recordings list | show | delete | prune` (with `--json`).
+- Upload a recording to your own S3 bucket with the AWS CLI (`tabagent recordings upload <id>`,
+  `tabagent config replay.s3.*`), and share it with presigned links for up to 7 days
+  (`tabagent recordings share <id>`). Every copy is server-side encrypted, nothing is ever made
+  public, TabAgent never touches AWS credentials, and recordings with stale or failed masking are
+  refused unless forced from the CLI. See [docs/replay-s3.md](docs/replay-s3.md)
+  ([#174](https://github.com/nolanmak/tabagent/issues/174)).
 
 ### Run ids and the replay player for dashboards (#176)
 
