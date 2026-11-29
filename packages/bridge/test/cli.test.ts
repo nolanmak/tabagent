@@ -131,6 +131,19 @@ describe.skipIf(!existsSync(CLI))("built CLI", { timeout: 30_000 }, () => {
     expect(unknown.stderr).toMatch(/Unknown command or tool/);
   });
 
+  it("RD12: a malformed TABAGENT_RUN_ID stops `tabagent mcp` and tool calls; a valid one is accepted by the bridge", async () => {
+    const bad = { ...env, TABAGENT_RUN_ID: "web turn/1" };
+    const tool = await run(process.execPath, [CLI, "nav.goto", "--json", '{"url":"http://x.test"}'], { env: bad }).catch((e) => e);
+    expect(tool.code).toBe(1);
+    expect(tool.stderr).toMatch(/^BAD_REQUEST: TABAGENT_RUN_ID: Run ids are/);
+    const mcp = await run(process.execPath, [CLI, "mcp"], { env: bad, timeout: 10_000 }).catch((e) => e);
+    expect(mcp.code).toBe(1);
+    expect(mcp.stderr).toMatch(/TABAGENT_RUN_ID/);
+    // A valid id passes validation and reaches the bridge (which answers NO_EXTENSION here, not BAD_REQUEST).
+    const ok = await run(process.execPath, [CLI, "nav.goto", "--json", '{"url":"http://x.test"}'], { env: { ...env, TABAGENT_RUN_ID: "web:1", TABAGENT_RUN_LABEL: "Café ☕" } }).catch((e) => e);
+    expect(ok.stderr).toMatch(/^NO_EXTENSION/);
+  });
+
   it("token create (--caps), list, revoke work against the live daemon", async () => {
     const { stdout: tok } = await run(process.execPath, [CLI, "token", "create", "--name", "ci", "--caps", "read", "--sites", "*.example.com"], { env });
     const token = tok.trim();

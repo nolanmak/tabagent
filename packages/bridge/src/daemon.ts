@@ -42,7 +42,9 @@ import {
   RecordingStartSchema,
   RecordingStepSchema,
   RecordingStopSchema,
+  runTagFromHeaders,
   type RecordMode,
+  type RunTag,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { ApprovalsBridge, approveStatus } from "./approvals";
@@ -190,6 +192,8 @@ export class Daemon {
   /** #171: masked step recordings streamed by the extension (RD1). */
   readonly recordings: RecordingStore;
   private recordMode: RecordMode = "off";
+  /** RD12: the run tag each session last carried (x-tabagent-run), keyed by SessionMeta.id. */
+  private runs = new Map<string, RunTag>();
   private wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private ext: ExtConn | null = null;
   private pending = new Map<string, Pending>();
@@ -297,9 +301,10 @@ export class Daemon {
       const start = RecordingStartSchema.safeParse(msg);
       if (start.success) {
         this.pruneRecordings();
-        // R5 hook: a run id the bridge knows for this session (TABAGENT_RUN_ID / x-tabagent-run) goes here.
+        // RD12: the run the caller tagged this session with (TABAGENT_RUN_ID / x-tabagent-run). It is fixed for
+        // the life of the recording; a session that switches runs gets the new one on its next recording.
         const m = this.recordings.start({ ...start.data, ...(start.data.runId ? {} : this.runIdFor(start.data.sessionId)) });
-        this.audit.event("recording.started", { recordingId: m.recordingId, session: m.sessionId, source: m.source }, { caller: "extension", session: m.sessionId });
+        this.audit.event("recording.started", { recordingId: m.recordingId, session: m.sessionId, source: m.source, ...(m.runId ? { runId: m.runId } : {}) }, { caller: "extension", session: m.sessionId });
         return true;
       }
       const step = RecordingStepSchema.safeParse(msg);
@@ -318,9 +323,16 @@ export class Daemon {
     return true;
   }
 
-  /** RD12 / R5: the run id of a session, once callers can tag one. None yet. */
-  private runIdFor(_sessionId: string): { runId?: string } {
-    return {};
+  /** RD12: the run tag of a session, if its caller sent one. */
+  runIdFor(sessionId: string): Partial<RunTag> {
+    const t = this.runs.get(sessionId);
+    return t ? { ...t } : {};
+  }
+
+  /** RD12: remember the run tag a request carries for its session (the latest one wins). */
+  private noteRun(sessionId: string, headers: IncomingMessage["headers"]) {
+    const r = runTagFromHeaders(headers);
+    if (r.ok && r.tag) this.runs.set(sessionId, r.tag);
   }
 
   /** RD7: delete recordings past the configured age or size (never one being written). */
@@ -758,6 +770,7 @@ export class Daemon {
   }
 
   endSession(sessionId: string) {
+    this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
     if (this.extensionConnected) this.sendTo(this.ext!.ws, { type: "session.closed", sessionId });
@@ -855,6 +868,9 @@ export class Daemon {
     if (!who) return this.err(res, "UNAUTHORIZED", "Missing or invalid bearer token", 401);
 
     if (path.startsWith("/v1/admin/")) return this.auth.onAdmin(req, res, who.kind === "secret", path, () => this.readBody(req));
+    // RD12: a malformed run id is refused, not dropped: the caller expects to find its recordings by it.
+    const run = runTagFromHeaders(req.headers);
+    if (!run.ok) return this.err(res, "BAD_REQUEST", `x-tabagent-run: ${run.error}`);
     if (path === "/mcp") return this.onMcp(req, res, who, url);
     if (path === INBOX_PATH && req.method === "GET") return this.onInbox(req, res, who, url);
 
@@ -1016,6 +1032,7 @@ export class Daemon {
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    this.noteRun(s.meta.id, req.headers);
     return s.meta;
   }
 
@@ -1056,6 +1073,7 @@ export class Daemon {
       await server.connect(transport);
       entry = { transport, meta };
     }
+    this.noteRun(entry.meta.id, req.headers);
     await entry.transport.handleRequest(req, res, body);
   }
 }

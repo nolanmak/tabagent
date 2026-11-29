@@ -18,6 +18,19 @@ the same version (see [docs/release.md](docs/release.md)).
   password or mail pages are never recorded; URLs lose their query strings and fragments.
 - `tabagent recordings list | show | delete | prune` (with `--json`).
 
+### Run ids and the replay player for dashboards (#176)
+
+- Tag an agent's work with a run id: `TABAGENT_RUN_ID` (and `TABAGENT_RUN_LABEL`) in the environment of
+  `tabagent mcp` or a CLI call, or the `x-tabagent-run` header on REST and `/mcp`. Recordings store it in
+  `manifest.json` and every step line; `tabagent recordings list --run <id> --json` finds them. Malformed run
+  ids are refused.
+- Breaking: `tabagent recordings list --json` now prints one JSON array (`id`, `runId`, `steps`, `upload`,
+  `formatVersion`, ...) instead of one object per line.
+- The recording format is a published contract: [docs/recording-format.md](docs/recording-format.md) with JSON
+  Schemas under `docs/schemas/`.
+- The npm package ships `dist/replay-player/replay-player.js`, a dependency-free player a dashboard can serve
+  to play a recording from presigned S3 URLs (`TabAgentReplay.mount(el, {...})`).
+
 ### Sign-in
 
 - A site can sign in without asking (`authAuto`): sign-ins and codes on that exact origin skip the

@@ -187,8 +187,8 @@ export class Harness {
     await this.setPolicies({ [this.A]: "full", [this.B]: "full" }, { paused: false, devAllowSensitive: true, ...extra });
   }
 
-  async mcp(opts: { profile?: string; label?: string; token?: string } = {}): Promise<Client> {
-    const env: Record<string, string> = { ...(process.env as Record<string, string>), TABAGENT_HOME: this.home };
+  async mcp(opts: { profile?: string; label?: string; token?: string; env?: Record<string, string> } = {}): Promise<Client> {
+    const env: Record<string, string> = { ...(process.env as Record<string, string>), TABAGENT_HOME: this.home, ...opts.env };
     if (opts.token) env.TABAGENT_TOKEN = opts.token;
     const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp", "--profile", opts.profile ?? "full", ...(opts.label ? ["--label", opts.label] : [])], env, stderr: "pipe" });
     const client = new Client({ name: opts.label ?? "e2e-agent", version: "1.0.0" });
