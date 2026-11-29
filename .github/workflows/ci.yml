@@ -1,5 +1,5 @@
 # CI gates (#25, roadmap #28 TDD rule 7): lint → typecheck → unit (coverage
-# floors) → build → e2e and tool-budget. Branch protection on main requires
+# floors) → build → e2e, security-suite and tool-budget. Branch protection on main requires
 # every job below.
 name: CI
 
@@ -109,6 +109,35 @@ jobs:
         if: failure()
         with:
           name: playwright-traces
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+
+  # #169: the deterministic phishing and prompt-injection suite (security/*.spec.ts). The live
+  # red-team (security/agent/, npm run security:agent) is opt-in and never runs here.
+  security-suite:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: npm }
+      - name: Socket Firewall in front of npm, npx and pnpm (github-ci-security)
+        if: runner.os == 'Linux'
+        run: bash .github/security/install-tools.sh sfw
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: packages/ }
+      - run: chmod +x packages/bridge/dist/cli.js
+      - run: npx playwright install --with-deps chromium
+      # Through the package script, not npx (see the e2e job).
+      - run: npm run security -- --trace retain-on-failure
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: security-traces
           path: |
             test-results/
             playwright-report/
