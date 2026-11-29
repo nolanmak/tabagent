@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nolanmak/tabagent/blob/main/docs/schemas/recording-manifest.schema.json",
+  "title": "TabAgent recording manifest.json",
+  "description": "One per recording directory. formatVersion 1. Readers must ignore fields they do not know (see docs/recording-format.md).",
+  "type": "object",
+  "required": ["formatVersion", "recordingId", "sessionId", "sessionLabel", "source", "startedAt", "tabs", "modes", "maskingVersion", "maskFailed", "stepCount", "frameCount", "bytes"],
+  "properties": {
+    "formatVersion": { "const": 1, "description": "Bumped only on a breaking change." },
+    "recordingId": { "type": "string", "pattern": "^r-[a-z0-9]{8,32}$" },
+    "sessionId": { "type": "string", "minLength": 1, "maxLength": 300, "description": "The TabAgent session the recording belongs to." },
+    "sessionLabel": { "type": "string", "maxLength": 200, "description": "Human label of the session (token name or MCP client name)." },
+    "source": { "enum": ["session", "setting", "config"], "description": "What turned recording on: the panel toggle for the session, the panel setting for all sessions, or `tabagent config replay.record always`." },
+    "runId": { "type": "string", "pattern": "^[A-Za-z0-9:_-]{1,128}$", "description": "The caller's run id (TABAGENT_RUN_ID or x-tabagent-run)." },
+    "runLabel": { "type": "string", "maxLength": 200, "description": "The caller's label for the run (free text). Only present with runId." },
+    "agent": { "type": "string", "description": "Reserved: the Send-to-agent linked agent." },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "endedAt": { "type": "string", "format": "date-time", "description": "Absent while the recording is still being written." },
+    "tabs": { "type": "array", "items": { "type": "integer" }, "description": "Chrome tab ids seen in the steps." },
+    "modes": { "type": "array", "minItems": 1, "items": { "enum": ["steps", "motion"] } },
+    "maskingVersion": { "type": "integer", "minimum": 1 },
+    "maskFailed": { "type": "boolean", "description": "Some step holds a mask-failed placeholder instead of a picture." },
+    "stepCount": { "type": "integer", "minimum": 0 },
+    "frameCount": { "type": "integer", "minimum": 0, "description": "Distinct files under frames/ (repeated pictures point at an earlier file)." },
+    "bytes": {
+      "type": "object",
+      "required": ["frames", "steps", "total"],
+      "properties": {
+        "frames": { "type": "integer", "minimum": 0 },
+        "steps": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

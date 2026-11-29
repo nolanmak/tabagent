@@ -127,7 +127,7 @@ describe("onRecordingReadMessage", () => {
   });
 
   it("summaryOf keeps run ids and end times", () => {
-    const s = summaryOf({ recordingId: "r-1", sessionId: "s", sessionLabel: "l", runId: "web:1", startedAt: "a", endedAt: "b", modes: ["steps"], stepCount: 1, frameCount: 0, maskFailed: true, bytes: 5, dir: "/x" }, ["r-1"]);
+    const s = summaryOf({ recordingId: "r-1", sessionId: "s", sessionLabel: "l", runId: "web:1", startedAt: "a", endedAt: "b", modes: ["steps"], stepCount: 1, frameCount: 0, maskFailed: true, bytes: 5, dir: "/x", formatVersion: 1, upload: null }, ["r-1"]);
     expect(s).toEqual({ recordingId: "r-1", sessionId: "s", sessionLabel: "l", runId: "web:1", startedAt: "a", endedAt: "b", modes: ["steps"], stepCount: 1, frameCount: 0, maskFailed: true, bytes: 5, active: true });
   });
 });

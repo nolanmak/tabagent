@@ -513,7 +513,7 @@ describe("with the recording store (#171)", () => {
       expect(existsSync(bucketFile("my-replays", `${key}/manifest.json`))).toBe(true);
       expect(existsSync(bucketFile("my-replays", `${key}/steps.jsonl`))).toBe(true);
       const list = recordingsCommand(["list"], parseFlags(["--json", "--run", "web:turn_5"]).f);
-      expect(JSON.parse(list.out[0])).toMatchObject({ recordingId, runId: "web:turn_5", upload: { state: "uploaded", s3Uri: `s3://my-replays/${key}/` } });
+      expect(JSON.parse(list.out[0])).toMatchObject([{ id: recordingId, runId: "web:turn_5", upload: { state: "uploaded", s3Uri: `s3://my-replays/${key}/` } }]);
       expect(recordingsCommand(["list"], {}).out[0]).toContain(`s3://my-replays/${key}/`);
       expect(readFileSync(join(home, "audit.jsonl"), "utf8")).toMatch(/"event":"recording.upload".*"caller":"auto"/);
       e.close();

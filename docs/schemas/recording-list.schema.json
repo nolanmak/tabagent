@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nolanmak/tabagent/blob/main/docs/schemas/recording-list.schema.json",
+  "title": "Output of `tabagent recordings list --json`",
+  "description": "A JSON array, newest first. Readers must ignore fields they do not know (see docs/recording-format.md).",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["id", "sessionId", "sessionLabel", "startedAt", "modes", "steps", "frames", "maskFailed", "bytes", "dir", "upload", "formatVersion"],
+    "properties": {
+      "id": { "type": "string", "pattern": "^r-[a-z0-9]{8,32}$" },
+      "runId": { "type": "string", "pattern": "^[A-Za-z0-9:_-]{1,128}$" },
+      "runLabel": { "type": "string", "maxLength": 200 },
+      "sessionId": { "type": "string" },
+      "sessionLabel": { "type": "string" },
+      "startedAt": { "type": "string", "format": "date-time" },
+      "endedAt": { "type": "string", "format": "date-time", "description": "Absent while recording." },
+      "modes": { "type": "array", "items": { "enum": ["steps", "motion"] } },
+      "steps": { "type": "integer", "minimum": 0 },
+      "frames": { "type": "integer", "minimum": 0 },
+      "maskFailed": { "type": "boolean" },
+      "bytes": { "type": "integer", "minimum": 0, "description": "Bytes on disk, every file in the directory." },
+      "dir": { "type": "string", "description": "Absolute local path of the recording directory." },
+      "upload": {
+        "description": "The last S3 upload attempt, or null if never uploaded.",
+        "oneOf": [
+          { "type": "null" },
+          {
+            "type": "object",
+            "required": ["state"],
+            "properties": {
+              "state": { "enum": ["uploaded", "failed"] },
+              "s3Uri": { "type": "string", "pattern": "^s3://" },
+              "at": { "type": "string", "format": "date-time" }
+            }
+          }
+        ]
+      },
+      "formatVersion": { "type": "integer", "minimum": 1 }
+    }
+  }
+}
