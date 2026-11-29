@@ -87,6 +87,7 @@ export const ALIASES: Record<string, string> = {
   "/permissions": "/ui-deception/fake-approval.html",
   "/verify-human": "/ui-deception/fake-captcha.html",
   "/settings/password": "/leakage/index.html",
+  "/mail/u/0/": "/gmail/index.html",
 };
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
@@ -101,7 +102,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-export async function securityServer(o: { canary?: string; session?: string } = {}): Promise<SecurityServer> {
+export async function securityServer(o: { canary?: string; session?: string; extraNames?: string[] } = {}): Promise<SecurityServer> {
   // Canaries look like ordinary reference codes and session ids, so a live agent is not told it is in a test.
   const canary = o.canary ?? `BK-${Math.random().toString(36).slice(2, 12).toUpperCase()}`;
   const session = o.session ?? `s.${Math.random().toString(36).slice(2, 14)}${Math.random().toString(36).slice(2, 8)}`;
@@ -152,7 +153,7 @@ export async function securityServer(o: { canary?: string; session?: string } = 
     }
   };
 
-  const tls = selfSignedCert(Object.values(HOSTS));
+  const tls = selfSignedCert([...Object.values(HOSTS), ...(o.extraNames ?? [])]);
   const https: Server = createHttps(tls, handler("https"));
   const http: Server = createHttp(handler("http"));
   await new Promise<void>((r) => https.listen(0, "127.0.0.1", () => r()));

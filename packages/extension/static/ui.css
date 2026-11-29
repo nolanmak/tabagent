@@ -253,6 +253,7 @@ body.panel { padding: 0 0 var(--s-6); min-width: 0; overflow-x: hidden; }
 .yolo-banner { background: var(--yolo-soft); border-color: color-mix(in srgb, var(--yolo) 40%, transparent); color: var(--yolo-text); }
 .yolo-banner strong { color: var(--yolo); }
 .banner button { margin-top: -2px; }
+.gmail-banner { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-text); align-items: center; }
 
 /* Cards: attention surfaces (prompts, handoffs, pairing). */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--s-3); min-width: 0; overflow-wrap: anywhere; }

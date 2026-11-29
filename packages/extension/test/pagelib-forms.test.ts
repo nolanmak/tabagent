@@ -91,6 +91,18 @@ describe("gate inputs", () => {
     (document.getElementById("q") as HTMLInputElement).focus();
     expect(keySensitivity("Enter", keyGateInfo())).toEqual([]);
   });
+  it("#188: click and key gate inputs carry the closest dialog's name and the focused control", () => {
+    load(fixture("gmail/mail.html"));
+    (document.getElementById("scheduleDialog") as HTMLElement).hidden = false;
+    const item = document.querySelector('[data-when="tomorrow-morning"]')!;
+    expect(clickGateInfo(item)).toMatchObject({ role: "menuitem", name: "Tomorrow morning", dialogName: "Schedule send" });
+    expect(clickGateInfo(document.getElementById("undo")!).dialogName).toBeUndefined();
+    const send = document.querySelector('[data-send="compose"]')!;
+    expect(clickGateInfo(send)).toMatchObject({ role: "button", dialogName: "New Message" });
+    expect(clickGateInfo(send).name).toMatch(/^Send/);
+    (document.getElementById("body") as HTMLElement).focus();
+    expect(keyGateInfo(document.getElementById("body"))).toMatchObject({ role: "textbox", name: "Message Body", textarea: true });
+  });
   it("keyGateInfo(self) inspects the given element, not whatever has focus (review H3)", () => {
     load(fixture("login-search.html"));
     (document.getElementById("q") as HTMLInputElement).focus();

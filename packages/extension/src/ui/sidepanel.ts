@@ -781,6 +781,9 @@ function renderSettings() {
   $("recordAlways").hidden = state.recording?.bridge !== "always";
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
+  // #188: shown for as long as Gmail is open to agents, with a Turn off button.
+  ($("allowGmail") as HTMLInputElement).checked = !!s.allowGmail;
+  $("gmailBanner").hidden = !s.allowGmail;
   renderYoloExpiry();
   if (document.activeElement !== $("denylist")) ($("denylist") as HTMLTextAreaElement).value = s.denylist.join("\n");
   renderSites();
@@ -1063,6 +1066,10 @@ const patch = (p: unknown) => send({ type: "ui.settings", patch: p }).then(refre
 const sites = () => structuredClone(state.settings.sites ?? {}) as Record<string, any>;
 for (const id of ["onSessionEnd", "beforeUnload"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLSelectElement).value }));
 for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals", "recordSessions"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
+// #188: only the panel (and the bridge CLI) opens Gmail to agents; the worker writes it through to the bridge.
+const setGmail = (allow: boolean) => send({ type: "ui.gmail", allow }).then(refresh);
+$("allowGmail").addEventListener("change", (e) => setGmail((e.target as HTMLInputElement).checked));
+$("gmailOff").addEventListener("click", () => setGmail(false));
 // #108: a one-time link to approve prompts from a phone (tailnet only). Clicking here is the presence proof.
 $("phoneLinkBtn").addEventListener("click", async () => {
   const out = $("phoneLink");

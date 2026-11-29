@@ -55,8 +55,20 @@ describe("settingsSnapshot (#105)", () => {
       forceLite: false,
       liteSites: ["*.lite.example"],
       authDenyHosts: AUTH_DENY_HOSTS,
+      allowGmail: false,
       vaultDenyHosts: VAULT_DENY_HOSTS,
     });
+  });
+
+  it("#188: reports allowGmail and drops only mail.google.com from vaultDenyHosts while it is on", () => {
+    const off = settingsSnapshot({ ...DEFAULTS });
+    expect(off.allowGmail).toBe(false);
+    expect(off.vaultDenyHosts).toContain("mail.google.com");
+    const on = settingsSnapshot({ ...DEFAULTS, allowGmail: true });
+    expect(SETTINGS_SNAPSHOT.strict().safeParse(on).success).toBe(true);
+    expect(on.allowGmail).toBe(true);
+    expect(on.vaultDenyHosts).not.toContain("mail.google.com");
+    expect(on.vaultDenyHosts).toEqual(expect.arrayContaining(["passwords.google.com", "myaccount.google.com", "*.1password.com", "*.bitwarden.com"]));
   });
 
   it("reports sign-in without asking (#131) only where the gate would honour it", () => {
@@ -86,7 +98,7 @@ describe("settingsSnapshot (#105)", () => {
     s.sites["https://app.example.com"].futureField = SECRET;
     s.futureSetting = SECRET;
     const snap = settingsSnapshot(s) as any;
-    expect(Object.keys(snap).sort()).toEqual(["authDenyHosts", "beforeUnload", "denylist", "devAllowSensitive", "forceLite", "liteSites", "onSessionEnd", "showOverlay", "sites", "vaultDenyHosts", "yolo"]);
+    expect(Object.keys(snap).sort()).toEqual(["allowGmail", "authDenyHosts", "beforeUnload", "denylist", "devAllowSensitive", "forceLite", "liteSites", "onSessionEnd", "showOverlay", "sites", "vaultDenyHosts", "yolo"]);
     expect(JSON.stringify(snap)).not.toContain("SHOULD-NEVER-LEAK");
   });
 

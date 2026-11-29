@@ -1,6 +1,6 @@
 /** Pure validation and application for user-approved per-site settings changes (#104). */
 import { TabAgentError } from "@tabagent/protocol";
-import { AUTH_DENY_HOSTS, authEnabled, hostMatches, isDenylisted, isHardDenied, isVaultDenied, type SiteEntry, type StoredPolicy } from "../background/policy";
+import { AUTH_DENY_HOSTS, authEnabled, hostMatches, isDenylisted, isHardDenied, isVaultDenied, GMAIL_HOST, vaultDenial, type SiteEntry, type StoredPolicy } from "../background/policy";
 import { AUTH_AUTO_WARNING } from "./siteLevel";
 
 /** `policy: "ask"` means "no stored policy", which is how the side panel represents ask. */
@@ -15,6 +15,8 @@ export interface SiteChangeState {
   denylist: readonly string[];
   /** Under YOLO, sign-in is on for every origin without an explicit choice (#110). */
   yolo?: boolean;
+  /** #188: with Gmail allowed, mail.google.com's site settings can be changed like any site's. */
+  allowGmail?: boolean;
 }
 
 const FIELDS: SiteField[] = ["auth", "policy", "lite", "authAuto"];
@@ -54,7 +56,12 @@ export function checkSiteChange(state: SiteChangeState, rawOrigin: string, chang
   if (changes.auth === false && changes.authAuto === true) throw new TabAgentError("BAD_REQUEST", "changes.authAuto needs sign-in on; it cannot be turned on together with changes.auth: false");
   const host = new URL(origin).hostname;
   if (isHardDenied(origin)) throw new TabAgentError("PERMISSION_DENIED", `TabAgent cannot act on ${host}, so its site settings cannot be changed`);
-  if (isVaultDenied(origin)) throw new TabAgentError("PERMISSION_DENIED", `TabAgent never lets agents open ${host} (saved passwords, account or mail); its site settings cannot be changed`);
+  if (isVaultDenied(origin, { allowGmail: !!state.allowGmail })) {
+    const d = vaultDenial(origin);
+    throw new TabAgentError("PERMISSION_DENIED", `${d.message}; its site settings cannot be changed`, d.hint);
+  }
+  // #188: an opened Gmail takes a policy and lite like any site, but sign-in is never automated there.
+  if (host === GMAIL_HOST && (changes.auth === true || changes.authAuto === true)) throw new TabAgentError("PERMISSION_DENIED", `TabAgent never signs in on ${host}; only its policy and lite mode can be changed`);
   if (AUTH_DENY_HOSTS.some((g) => hostMatches(g, host))) throw new TabAgentError("PERMISSION_DENIED", `TabAgent never signs in on ${host}; its site settings cannot be changed by an agent`, "The user can still change this site in the TabAgent side panel.");
   if (isDenylisted(origin, [...state.denylist])) {
     throw new TabAgentError("PERMISSION_DENIED", `${host} is on the TabAgent denylist; its site settings cannot be changed while it is blocked`, "Request a policy.denylist_change that removes it first, then request this site change again.");

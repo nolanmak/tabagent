@@ -41,6 +41,8 @@ import {
   type TaskOutcome,
   RECORDING_FEATURE,
   RECORDING_READ_FEATURE,
+  GMAIL_FEATURE,
+  GmailSetSchema,
   RecordingStartSchema,
   RecordingStepSchema,
   RecordingStopSchema,
@@ -68,6 +70,7 @@ import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
 import { recordModeOf, RecordingStore, retentionOf } from "./recordings";
+import { gmailAllowOf, saveGmailAllow } from "./gmail";
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
@@ -139,7 +142,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -207,6 +210,8 @@ export class Daemon {
   /** #189: names the user gave sessions; read by the panel, the recordings list and the Replay page. */
   readonly sessionNames: SessionNameStore;
   private recordMode: RecordMode = "off";
+  /** #188: config gmail.allow (null = not set). */
+  private gmailAllow: boolean | null = null;
   /** RD12: the run tag each session last carried (x-tabagent-run), keyed by SessionMeta.id. */
   private runs = new Map<string, RunTag>();
   /** #174: auto-uploads in flight (tests await them). */
@@ -234,6 +239,7 @@ export class Daemon {
     this.recordings = opts.recordings ?? new RecordingStore();
     this.sessionNames = opts.sessionNames ?? new SessionNameStore();
     this.recordMode = recordModeOf(cfg);
+    this.gmailAllow = gmailAllowOf(cfg);
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
     this.captcha = createCaptcha({ log: this.log, now: this.now, ...opts.captcha, inFlight: (id) => this.pending.get(id), audit: this.audit });
     this.port = cfg.port;
@@ -394,6 +400,28 @@ export class Daemon {
   /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
   private sendRecordingConfig() {
     if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode });
+  }
+
+  /** #188: tell a Gmail-capable extension the bridge's gmail.allow. */
+  private sendGmailConfig() {
+    if (this.extensionConnected && this.ext!.features.has(GMAIL_FEATURE)) this.sendTo(this.ext!.ws, { type: "gmail.config", allow: this.gmailAllow });
+  }
+
+  /**
+   * #188: the panel toggle (paired socket only). Saved as gmail.allow so the next connect agrees with
+   * the panel. Agent clients never reach this socket, so this is not a path for agents.
+   */
+  private onGmailSet(msg: unknown): boolean {
+    const r = GmailSetSchema.safeParse(msg);
+    if (!r.success) return false;
+    try {
+      this.cfg.gmail = saveGmailAllow(r.data.allow).gmail;
+      this.gmailAllow = r.data.allow;
+      this.cfgMtime = statSync(configPath()).mtimeMs;
+    } catch (e) {
+      this.log(`gmail.allow: ${(e as Error).message}`);
+    }
+    return true;
   }
 
   /** #158: tools the bridge answers itself (task.start / task.end). */
@@ -558,6 +586,7 @@ export class Daemon {
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, features: BRIDGE_FEATURES });
       this.sendRecordingConfig();
       this.sendSessionNames();
+      this.sendGmailConfig();
       return true;
     }
     if (hello.pairCode) {
@@ -578,6 +607,7 @@ export class Daemon {
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, secret: this.cfg.secret, features: BRIDGE_FEATURES });
       this.sendRecordingConfig();
       this.sendSessionNames();
+      this.sendGmailConfig();
       this.log(`Paired with extension ${extId}`);
       return true;
     }
@@ -660,6 +690,7 @@ export class Daemon {
     // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
     if (this.ext?.ws === ws && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
+    if (this.ext?.ws === ws && this.onGmailSet(msg)) return;
     // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
     // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
     if (this.ext?.ws === ws && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
@@ -871,6 +902,14 @@ export class Daemon {
       if (mode !== this.recordMode) {
         this.recordMode = mode;
         this.sendRecordingConfig();
+      }
+      // #188: `tabagent config gmail.allow on|off` reaches the extension without waiting for a request.
+      if (raw.gmail && typeof raw.gmail === "object") this.cfg.gmail = raw.gmail;
+      else delete this.cfg.gmail;
+      const gmail = gmailAllowOf(this.cfg);
+      if (gmail !== this.gmailAllow) {
+        this.gmailAllow = gmail;
+        this.sendGmailConfig();
       }
     } catch {
       /* keep current */
