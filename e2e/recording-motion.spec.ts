@@ -105,7 +105,13 @@ test("motion records typing, a DOM change, scroll and navigation; secrets, scrip
 test("the Replay page rebuilds the page at chosen steps in a sandboxed iframe; the mask shows; recorded scripts never run", async ({ h }) => {
   const steps = store(h).get(recordingId)!.steps;
   const seqOf = (tool: string, nth = 0) => steps.filter((s) => s.tool === tool)[nth].seq;
+  // With the defaults, opening a replay sends nothing to the recorded site (no images, styles or beacons).
+  const toSite: string[] = [];
+  const onRequest = (r: { url(): string }) => {
+    if (r.url().startsWith(h.A) || r.url().startsWith(h.B)) toSite.push(r.url());
+  };
   const p = await h.ctx.newPage();
+  p.on("request", onRequest);
   await p.setViewportSize({ width: 1200, height: 900 });
   const frame = p.frameLocator("#motionBox iframe");
 
@@ -117,6 +123,11 @@ test("the Replay page rebuilds the page at chosen steps in a sandboxed iframe; t
   await expect(frame.locator("#pw")).toHaveValue("•••");
   await expect(frame.locator("#secret")).toHaveText("•••");
   await expect(p.locator("#caption")).toContainText("motion");
+  await expect(p.locator("#resBox")).not.toBeChecked();
+  await expect(p.locator("#resRow")).toContainText("with your cookies");
+  expect(await p.locator("#motionBox iframe").getAttribute("srcdoc")).not.toContain("https:");
+  await sleep(1000);
+  expect(toSite).toEqual([]);
 
   // Later: the card is masked too, and the click added an item.
   await p.goto(`${REPLAY}?recording=${recordingId}&step=${seqOf("act.click")}`);
@@ -156,6 +167,16 @@ test("the Replay page rebuilds the page at chosen steps in a sandboxed iframe; t
   for (const s of inside.scripts) expect(s).toEqual({ type: "text/x-tabagent-inert", text: "" });
   expect(inside.handlers).toEqual([]);
   expect(inside.img).toBe(`${h.A}/missing.png`);
+  expect(toSite).toEqual([]);
+  // Turned on, the choice applies to this recording only, and the image now loads from the site.
+  await p.locator("#resBox").check();
+  await expect.poll(() => toSite.some((u) => u === `${h.A}/missing.png`), { timeout: 10_000 }).toBe(true);
+  expect(toSite.every((u) => !u.includes("?"))).toBe(true);
+  expect(await p.evaluate((id) => localStorage.getItem(`tabagent.replay.resources.${id}`), recordingId)).toBe("on");
+  expect(await p.evaluate(() => Object.keys(localStorage).filter((k) => k === "tabagent.replay.resources"))).toEqual([]);
+  await p.locator("#resBox").uncheck();
+  expect(await p.evaluate((id) => localStorage.getItem(`tabagent.replay.resources.${id}`), recordingId)).toBeNull();
+  p.off("request", onRequest);
   // The motion view can be switched to the pictures and back.
   await p.locator("#viewBtn").click();
   await expect(p.locator("#viewBtn")).toHaveText("Pictures");
@@ -204,9 +225,17 @@ test("the standalone player plays the motion of the same recording on a plain pa
     },
     { manifest, stepsText, chunks, start: clickSeq },
   );
+  const toSite: string[] = [];
+  p.on("request", (r) => {
+    if (r.url().startsWith(`${h.A}/missing`)) toSite.push(r.url());
+  });
   const frame = p.frameLocator("#r >> iframe");
   await expect(frame.locator("#list li")).toHaveText(["added item"], { timeout: 10_000 });
   await expect(frame.locator("#pw")).toHaveValue("•••");
+  // The player's default is resources off: the recorded image never loads.
+  expect(await p.locator("#r >> iframe").getAttribute("srcdoc")).not.toContain("https:");
+  await sleep(500);
+  expect(toSite).toEqual([]);
   await p.evaluate(() => (window as any).ctl.seek(0));
   await expect(frame.locator("#list li")).toHaveCount(0);
   expect(await p.evaluate(() => (window as any).__replayScriptRan)).toBeUndefined();

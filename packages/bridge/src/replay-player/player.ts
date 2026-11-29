@@ -77,7 +77,11 @@ export interface MountOptions {
    * next to manifestUrl). Or pass `lines` (parsed lines, or chunk texts) to skip fetching. `false` shows steps only.
    */
   motion?: false | { url?: (name: string) => string | null | undefined; lines?: MotionLine[] | string | string[] };
-  /** Let the rebuilt page load its images and styles from the recorded site (default true; query strings are never kept). */
+  /**
+   * Let the rebuilt page load its images, styles and fonts from the recorded site. Default false: a recorded
+   * page can plant URLs (beacons, path-only GET actions) that would fire, with the viewer's cookies, every time
+   * anyone watches. Turn it on only for a recording you trust.
+   */
   resources?: boolean;
   /** Step index to open at (default 0). */
   start?: number;
@@ -355,7 +359,7 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   let motionDoc: Document | null = null;
   let motionFrame: HTMLIFrameElement | null = null;
   if (tl) {
-    const { frame, ready } = createMotionFrame(doc, { resources: opts.resources !== false, title: "Recorded page (replay; scripts never run)" });
+    const { frame, ready } = createMotionFrame(doc, { resources: opts.resources === true, title: "Recorded page (replay; scripts never run)" });
     motionFrame = frame;
     motionBox.appendChild(frame);
     void ready.then((fr) => {

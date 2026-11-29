@@ -64,15 +64,18 @@ let motionFrame: HTMLIFrameElement | null = null;
 let motionDoc: Document | null = null;
 let motionFrameRes: boolean | null = null;
 let viewMotion = true;
-const RES_KEY = "tabagent.replay.resources";
-function readRes(): boolean {
+// Page images and styles are off by default: a recorded page can plant URLs (beacons, path-only GET actions)
+// that would fire with the viewer's cookies on every watch. The choice is remembered per recording only.
+const resKey = (id: string) => `tabagent.replay.resources.${id}`;
+function readRes(id: string): boolean {
+  if (!id) return false;
   try {
-    return localStorage.getItem(RES_KEY) !== "off";
+    return localStorage.getItem(resKey(id)) === "on";
   } catch {
-    return true;
+    return false;
   }
 }
-let resources = readRes();
+let resources = readRes(recordingId);
 
 async function loadMotion() {
   const m = recording?.motion;
@@ -352,6 +355,7 @@ async function resolveSession(): Promise<boolean> {
     return false;
   }
   recordingId = hit.recordingId;
+  resources = readRes(recordingId);
   history.replaceState(null, "", replayHref({ recordingId, ...(query.step ? { step: query.step } : {}) }));
   return true;
 }
@@ -413,7 +417,8 @@ $("viewBtn").addEventListener("click", () => {
 $("resBox").addEventListener("change", () => {
   resources = $<HTMLInputElement>("resBox").checked;
   try {
-    localStorage.setItem(RES_KEY, resources ? "on" : "off");
+    if (resources) localStorage.setItem(resKey(recordingId), "on");
+    else localStorage.removeItem(resKey(recordingId));
   } catch {
     /* private window */
   }

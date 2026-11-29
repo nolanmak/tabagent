@@ -225,7 +225,7 @@ Find the file in an installed package with `node -p "require.resolve('@nolmak/ta
 | `css` | Replace the bundled styles inside the shadow root. |
 | `fetch` | A `fetch` to use instead of the global one. |
 | `motion` | Motion playback, when the manifest has `motion`: `{ url: (name) => string }` gives the URL of a chunk, `name` being `motion/000001.jsonl.gz` (default: next to `manifestUrl`, like frames; pass this for presigned URLs). Or `{ lines }` with the chunk texts already fetched. `false` shows steps only. |
-| `resources` | Let the rebuilt page load its images, styles and fonts from the recorded site (default `true`; query strings were never recorded). `false` allows only inline styles and `data:` images. |
+| `resources` | Let the rebuilt page load its images, styles and fonts from the recorded site (default `false`: only inline styles and `data:` images). A recorded page can plant URLs (beacons, path-only GET actions) that would fire with the viewer's cookies on every watch, so turn it on only for recordings you trust; query strings were never recorded. |
 
 The controller has `seek(index)`, `next()`, `prev()`, `nextAction()`, `play()`, `pause()`, `setSpeed(1|2|4)`,
 `destroy()`, and the read-only `manifest`, `steps`, `index`, `playing`, `speed`. `TabAgentReplay.version` is the
@@ -245,8 +245,8 @@ iframe with `sandbox="allow-same-origin"` (no `allow-scripts`, so nothing in it 
 player build the DOM), not focusable or clickable, with `referrerpolicy="no-referrer"`, and a CSP meta in its srcdoc:
 `default-src 'none'; script-src 'none'; img-src data: https: http:; style-src 'unsafe-inline' https: http:;
 font-src data: https: http:; media-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none';
-connect-src 'none'; form-action 'none'; base-uri 'none'` (without the `https: http:` sources when `resources` is
-`false`). The player sanitises every attribute and text from the file again, with the same rules as the recorder,
+connect-src 'none'; form-action 'none'; base-uri 'none'`, where the `https: http:` sources are present only when
+`resources` is `true`. The player sanitises every attribute and text from the file again, with the same rules as the recorder,
 because a file is untrusted: a recorded `<script>` becomes an empty `<script type="text/x-tabagent-inert">`. Chunk
 names must match `motion/NNNNNN.jsonl.gz`. Fetching chunks needs the same CORS rule as `manifest.json`, and
 unpacking them needs `DecompressionStream` (every current browser).

@@ -157,7 +157,7 @@
     <label class="switch-row"><input type="checkbox" id="recordSessions" /> <span>Record agent sessions</span></label>
     <div id="recordMotionRow" hidden>
       <label class="switch-row"><input type="checkbox" id="recordMotion" /> <span>Steps + motion: also record the page itself, so the replay plays like a video</span></label>
-      <p class="muted small">Motion keeps the page's structure and text, not pictures. Values of password, card and code fields and of fields TabAgent filled are never kept, and page scripts are left out and can't run in the replay. Images and styles load from the site when you watch it.</p>
+      <p class="muted small">Motion keeps the page's structure and text, not pictures. Values of password, card and code fields and of fields TabAgent filled are never kept, and page scripts are left out and can't run in the replay. A replay loads nothing from the site unless you turn on its images and styles for that recording.</p>
     </div>
     <p class="muted small" id="recordAlways" hidden>The bridge records every session (<code>tabagent config replay.record always</code>); a session's Record button can still turn it off.</p>
   </div>

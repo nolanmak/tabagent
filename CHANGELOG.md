@@ -51,7 +51,9 @@ the same version (see [docs/release.md](docs/release.md)).
 - Caps: a page that changes too fast stops motion for that tab (the replay falls back to pictures with a
   notice), and a recording keeps at most 50 MB of motion (`tabagent config replay.motionMaxMB`).
 - The Replay page and the standalone player rebuild the page in a sandboxed iframe that can't run script,
-  synced to the step timeline (a Motion / Pictures toggle, step markers on the scrubber); motion is uploaded
+  synced to the step timeline (a Motion / Pictures toggle, step markers on the scrubber). Nothing loads from
+  the recorded site unless you turn on "Page images and styles" for that recording (it sends your cookies for
+  the site; the player's `resources` option is off by default too). Motion is uploaded
   and zipped with the rest of the recording. Format: [docs/recording-format.md](docs/recording-format.md)
   and `docs/schemas/recording-motion.schema.json`.
 
