@@ -217,6 +217,8 @@ function renderSteps() {
 }
 
 let shownIndex = -2;
+/** The motion note in the caption of the shown step: motion that loads later can add one (OT3 notice). */
+let shownNote = "";
 let frameToken = 0;
 let motionShown = false;
 async function showFrame() {
@@ -236,8 +238,9 @@ async function showFrame() {
     motionShown = false;
     shownIndex = -2;
   }
-  if (pb.index === shownIndex) return;
+  if (pb.index === shownIndex && mo.note === shownNote) return;
   shownIndex = pb.index;
+  shownNote = mo.note;
   const token = ++frameToken;
   const row = rows[pb.index];
   const view = frameFor(steps, pb.index);
