@@ -69,6 +69,12 @@ Real video (Chrome tab capture, which keeps a captured tab rendering) is a later
   - Refuse to upload a recording whose manifest masking version is older than the current one, or that contains any frame captured while masking failed (manifest flag), unless forced with `--force` in the CLI only. Agents can't force it: it's not a tool.
   - Refuse bucket names that aren't valid S3 names, and never make objects public: no `--acl public-read`, and a test asserts the argv.
   - Before the first upload to a bucket, run `aws s3api get-public-access-block` and warn if public access isn't blocked.
+- **RD12. Run correlation and the external-viewer contract (for Jarvis and other dashboards).**
+  - A caller can tag its work with a run id: `TABAGENT_RUN_ID` / `TABAGENT_RUN_LABEL` in the env of `tabagent mcp` or a CLI call, or the `x-tabagent-run` header on REST. Jarvis passes its turn ref, e.g. `web:<turn_id>`. The run id is stored in `manifest.json` and `steps.jsonl` and used in the S3 layout: `<prefix>/runs/<runId>/<recordingId>/` (`<prefix>/sessions/<sessionId>/…` when there's no run id). Run ids are validated to `[A-Za-z0-9:_-]{1,128}`.
+  - `tabagent recordings list --run <runId> --json` returns the run's recordings: id, started/ended, mode(s), local dir, S3 URI if uploaded, upload state. This is how an external dashboard finds them without TabAgent pushing anywhere.
+  - The recording format (RD4) is published as a versioned contract in `docs/recording-format.md`, with a JSON Schema for `manifest.json` and `steps.jsonl`. Breaking changes bump `formatVersion`.
+  - A dependency-free `replay-player.js` (the Replay page's player, steps and motion, sandboxed) ships in the npm package (`dist/replay-player/`), so a dashboard can play motion recordings by serving that one file. Steps can also be rendered by the dashboard itself from `steps.jsonl` and `frames/`.
+  - Recording for unattended machines: the user can set `replay.record = always` in the bridge config (`tabagent config replay.record always`), in addition to the panel toggle. Accepted risk: an agent with shell access as the same user could switch recording on. That only adds evidence the user controls, and upload stays a separate setting.
 - **RD11. Agents' access.**
   - Agents may *start* a recording only through the user's setting (RD2).
   - Agents can list and read their own session's step metadata with a read-level `recording.steps` tool (no frames, no DOM). It's optional and decided per child issue.
@@ -84,13 +90,16 @@ Real video (Chrome tab capture, which keeps a captured tab rendering) is a later
   - *Exit:* e2e: record a fixture with typing, scroll and navigation; replay reproduces DOM states at chosen timestamps; masked input values never appear in the motion files (grep test); a recorded `<script>` never runs in replay.
 - **R4. S3 upload.** RD9, RD10, CLI and Replay button.
   - *Exit:* unit tests with a stub `aws` on PATH (argv recorded: never public ACL, SSE always set, profile passed through); refusal paths; presign output parsed; e2e against the stub. One optional manual run against a real bucket, documented.
-- **R5 (later, optional). Real video via tab capture** (§10).
+- **R5. External-viewer contract.** RD12: run ids end to end, `recordings list --run --json`, `docs/recording-format.md` + JSON Schema, `dist/replay-player/` bundle, `replay.record always`.
+  - *Exit:* e2e: a run-tagged flow produces a recording listed under that run, with S3 keys under `runs/<runId>/`. Schema validation tests run against real outputs. The player bundle renders a fixture recording on a plain HTML page with no other assets.
+- **R6. Jarvis dashboard replays** (nolanmak/Jarvis): the turn view lists the turn's TabAgent recordings (`tabagent recordings list --run web:<turn_id> --json`), presigns them with the AWS CLI, and renders steps; motion plays via the vendored `replay-player.js`. No new npm or cargo dependency (Jarvis rule). Bucket and account ids stay out of Jarvis's public repo.
+- **R7 (later, optional). Real video via tab capture** (§10).
 
 ## Non-goals
 
 - Recording when TabAgent isn't driving the tab (no user-browsing capture).
 - Server-side processing, transcoding or a hosted viewer.
-- Uploading anywhere except the user's S3 through their AWS CLI.
+- Uploading anywhere except the user's S3 through their AWS CLI. (Dashboards like Jarvis read from that bucket; TabAgent never pushes to them.)
 - Recording audio.
 
 ## §10 Real video (deferred)
