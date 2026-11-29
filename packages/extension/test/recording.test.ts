@@ -1,7 +1,7 @@
 // #171 Session recording, extension side: who records (RD2/RD12), which pages are never recorded (RD3),
 // the 2-per-second cap (RD5), mask geometry (RD3), and the recorder that streams steps to the bridge.
 import { describe, expect, it } from "vitest";
-import { MASKING_VERSION, type NotRecordedReason } from "@tabagent/protocol";
+import { MASKING_VERSION, RECORDING_IDLE_DEFAULT_MS, type NotRecordedReason } from "@tabagent/protocol";
 import { createRecorder, type ActiveRecording, type CaptureResult, type RecorderDeps } from "../src/background/recorder";
 import { coverBoxes, FrameRate, MASK_PAD, notRecordedReason, placeholderText, planFrame, recordingWanted } from "../src/pure/recording";
 import { BADGE, badgeState } from "../src/background/badge";
@@ -179,7 +179,7 @@ describe("recorder", () => {
     await r.rec.afterCommand(r.cmd());
     expect(r.sent[0]).toEqual({ type: "recording.start", recordingId: "r-00000001", sessionId: "s1", label: "agent", startedAt: 10_000, source: "setting", maskingVersion: MASKING_VERSION });
     expect(r.sent[1]).toEqual({ type: "recording.step", recordingId: "r-00000001", ts: 10_000, tabId: 1, url: "https://shop.example/cart", tool: "act.click", outcome: "ok", ms: 12, frame: "/9j/FRAME", masks: 2 });
-    expect(r.saved()).toEqual({ s1: { recordingId: "r-00000001", startedAt: 10_000 } });
+    expect(r.saved()).toEqual({ s1: { recordingId: "r-00000001", startedAt: 10_000, lastAt: 10_000 } });
     r.tick(600);
     await r.rec.afterCommand(r.cmd({ tool: "page.text" }));
     expect(r.steps()[1]).toMatchObject({ tool: "page.text", frameSkipped: "read-only" });
@@ -323,6 +323,91 @@ describe("recorder", () => {
       },
     });
     await expect(r.rec.afterCommand(r.cmd())).resolves.toBeUndefined();
+  });
+});
+
+// #199 RD7: a recording closes after the idle window without a tool call; the session stays open.
+describe("recorder idle close", () => {
+  const stops = (r: ReturnType<typeof rig>) => r.sent.filter((m) => m.type === "recording.stop");
+  const starts = (r: ReturnType<typeof rig>) => r.sent.filter((m) => m.type === "recording.start");
+
+  it("closes a recording with no tool call for the idle window (reason idle); the next call starts a new one", async () => {
+    let idle = 120_000;
+    const r = rig({ idleMs: () => idle });
+    await r.rec.afterCommand(r.cmd());
+    r.tick(119_999);
+    expect(await r.rec.sweep()).toEqual([]);
+    r.tick(1);
+    expect(await r.rec.sweep()).toEqual(["s1"]);
+    expect(stops(r)).toEqual([{ type: "recording.stop", recordingId: "r-00000001", endedAt: 130_000, reason: "idle" }]);
+    expect(await r.rec.activeSessions()).toEqual([]);
+    expect(await r.rec.sweep()).toEqual([]);
+    r.tick(5);
+    await r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+    expect(starts(r).map((m) => m.recordingId)).toEqual(["r-00000001", "r-00000002"]);
+    // The window follows the bridge's setting.
+    idle = 60_000;
+    r.tick(60_000);
+    expect(await r.rec.sweep()).toEqual(["s1"]);
+  });
+
+  it("every tool call (read-only ones too) pushes the idle close back", async () => {
+    const r = rig({ idleMs: () => 1000 });
+    await r.rec.afterCommand(r.cmd());
+    for (let i = 0; i < 5; i++) {
+      r.tick(900);
+      await r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+      expect(await r.rec.sweep()).toEqual([]);
+    }
+    r.tick(1000);
+    expect(await r.rec.sweep()).toEqual(["s1"]);
+  });
+
+  it("a command still running holds the idle close off; its end restarts the window", async () => {
+    const r = rig({ idleMs: () => 1000 });
+    await r.rec.afterCommand(r.cmd());
+    r.rec.commandStarted("s1");
+    r.tick(5000);
+    expect(await r.rec.sweep()).toEqual([]);
+    r.rec.commandEnded("s1");
+    r.tick(999);
+    expect(await r.rec.sweep()).toEqual([]);
+    r.tick(1);
+    expect(await r.rec.sweep()).toEqual(["s1"]);
+  });
+
+  it("uses the 2-minute default when the bridge sent no window, and keeps the window across a worker restart", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    r.tick(60_000);
+    await r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+    expect(r.saved().s1).toMatchObject({ recordingId: "r-00000001", lastAt: 70_000 });
+    const sent: any[] = [];
+    const again = createRecorder({ ...rigDeps(r.saved(), sent), now: () => 70_000 + 119_000 });
+    expect(await again.sweep()).toEqual([]);
+    const later = createRecorder({ ...rigDeps(r.saved(), sent), now: () => 70_000 + RECORDING_IDLE_DEFAULT_MS });
+    expect(await later.sweep()).toEqual(["s1"]);
+    expect(sent.at(-1)).toMatchObject({ type: "recording.stop", recordingId: "r-00000001", reason: "idle" });
+  });
+
+  it("only idle sessions close; other sessions keep recording", async () => {
+    const r = rig({ idleMs: () => 1000 });
+    await r.rec.afterCommand(r.cmd());
+    r.tick(600);
+    await r.rec.afterCommand(r.cmd({ sessionId: "s2", tabId: 3 }));
+    r.tick(400);
+    expect(await r.rec.sweep()).toEqual(["s1"]);
+    expect(await r.rec.activeSessions()).toEqual(["s2"]);
+  });
+
+  it("stopSession with a reason (bridge recording.close on a run id change) puts it on recording.stop", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    r.tick(10);
+    await r.rec.stopSession("s1", "run-change");
+    expect(stops(r)).toEqual([{ type: "recording.stop", recordingId: "r-00000001", endedAt: 10_010, reason: "run-change" }]);
+    await r.rec.afterCommand(r.cmd());
+    expect(starts(r)).toHaveLength(2);
   });
 });
 

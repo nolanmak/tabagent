@@ -26,6 +26,28 @@ export const RECORDING_LIMITS = {
   label: 200,
 } as const;
 
+/**
+ * #199 RD7: a recording with no tool call for this long is closed (the session stays open; its next call
+ * starts a new recording). `tabagent config replay.idleCloseMinutes <1-60>`; the bridge sends it as
+ * recording.config idleCloseMs, and an extension on an older bridge uses the default.
+ */
+export const RECORDING_IDLE = {
+  defaultMinutes: 2,
+  minMinutes: 1,
+  maxMinutes: 60,
+  /** The wire value (ms) is bounded wider than the minutes setting so the test-only seconds override fits. */
+  minMs: 1000,
+  maxMs: 60 * 60_000,
+} as const;
+export const RECORDING_IDLE_DEFAULT_MS = RECORDING_IDLE.defaultMinutes * 60_000;
+
+/** #199: advertised by an extension that understands recording.close (a run id change seen by the bridge). */
+export const RECORDING_CLOSE_FEATURE = "recording.close";
+
+/** Why a recording closed while its session stayed open. */
+export const RECORDING_STOP_REASONS = ["idle", "run-change"] as const;
+export type RecordingStopReason = (typeof RECORDING_STOP_REASONS)[number];
+
 /** RD12: `tabagent config replay.record off|always`. */
 export const RECORD_MODES = ["off", "always"] as const;
 export type RecordMode = (typeof RECORD_MODES)[number];
@@ -183,6 +205,8 @@ export const RecordingStopSchema = z.object({
   type: z.literal("recording.stop"),
   recordingId: id,
   endedAt: z.number().int().nonnegative(),
+  /** #199: closed while the session stayed open (no tool call for the idle window, or a new run id). */
+  reason: z.enum(RECORDING_STOP_REASONS).optional(),
 });
 export type RecordingStop = z.infer<typeof RecordingStopSchema>;
 
@@ -192,8 +216,22 @@ export const RecordingConfigSchema = z.object({
   record: z.enum(RECORD_MODES),
   /** #173: the bridge config's replay.motion (record motion too, for unattended machines). */
   motion: z.boolean().optional(),
+  /** #199 RD7: close a recording after this long without a tool call (config replay.idleCloseMinutes). */
+  idleCloseMs: z.number().int().min(RECORDING_IDLE.minMs).max(RECORDING_IDLE.maxMs).optional(),
 });
 export type RecordingConfig = z.infer<typeof RecordingConfigSchema>;
+
+/**
+ * #199 RD12, bridge -> extension (RECORDING_CLOSE_FEATURE): close this session's recording now. Sent when a
+ * request carries a run id other than the one the session's open recording is tagged with, before that
+ * request's command, so the new run's first call starts a fresh recording.
+ */
+export const RecordingCloseSchema = z.object({
+  type: z.literal("recording.close"),
+  sessionId: z.string().min(1).max(300),
+  reason: z.enum(RECORDING_STOP_REASONS),
+});
+export type RecordingClose = z.infer<typeof RecordingCloseSchema>;
 
 // ---------------------------------------------------------------------------
 // On disk (RD4). Published as a contract in R5 (docs/recording-format.md); kept stable from formatVersion 1.

@@ -10,7 +10,7 @@ import { MASKING_VERSION, RECORDING_FORMAT_VERSION, type RecordingStart, type Re
 import { loadConfig, saveConfig } from "../src/config";
 import { configCommand, recordingsCommand, replayConfigCommand } from "../src/commands";
 import type { Daemon } from "../src/daemon";
-import { ACTIVE_GRACE_MS, newRecordingId, recordModeOf, RecordingStore, retentionOf, sessionDirName } from "../src/recordings";
+import { ACTIVE_GRACE_MS, idleCloseMsOf, newRecordingId, recordModeOf, RecordingStore, retentionOf, sessionDirName } from "../src/recordings";
 import { FakeExt, okEnvelope, pairedExt, rest, startDaemon, tempHome } from "./helpers";
 
 const DAY = 86_400_000;
@@ -347,6 +347,92 @@ describe("daemon wiring", () => {
     e.close();
   });
 
+  it("#199 RD12: a new run id on a session closes its open recording before the command; same run, no close", async () => {
+    const r = await startDaemon();
+    d = r.d;
+    const e = await pairedExt(r.d, undefined, ["recording", "recording.close"]);
+    const sessions: string[] = [];
+    e.onCommand = (m) => {
+      sessions.push(m.session.id);
+      return okEnvelope({ tabs: [] }, "tabs");
+    };
+    const H = { "x-tabagent-session": "jarvis", "x-tabagent-run": "web:turn-1" };
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, H);
+    const sid = sessions[0];
+    const first = start({ sessionId: sid, startedAt: Date.now() });
+    e.send(first);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(r.d.recordings.get(first.recordingId)!.manifest.runId).toBe("web:turn-1");
+
+    // Same run: nothing is closed.
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, H);
+    expect(e.msgs.some((m) => m.type === "recording.close")).toBe(false);
+
+    // The next run: recording.close reaches the extension before that run's command.
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { ...H, "x-tabagent-run": "web:turn-2" });
+    expect(await e.next("recording.close")).toMatchObject({ type: "recording.close", sessionId: sid, reason: "run-change" });
+    const close = e.msgs.findIndex((m) => m.type === "recording.close");
+    const cmds = e.msgs.map((m, i) => (m.type === "command" ? i : -1)).filter((i) => i >= 0);
+    expect(cmds.filter((i) => i > close)).toHaveLength(1);
+    // Asked once per recording, even while the extension has not stopped it yet.
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { ...H, "x-tabagent-run": "web:turn-3" });
+    expect(e.msgs.filter((m) => m.type === "recording.close")).toHaveLength(1);
+
+    // The extension closes it (reason audited) and the new run's recording is tagged with the new run id.
+    e.send({ type: "recording.stop", recordingId: first.recordingId, endedAt: first.startedAt + 1000, reason: "run-change" });
+    const second = start({ sessionId: sid, startedAt: Date.now() });
+    e.send(second);
+    await new Promise((res) => setTimeout(res, 100));
+    expect(r.d.recordings.get(first.recordingId)!.manifest.endedAt).toBeDefined();
+    expect(r.d.recordings.get(second.recordingId)!.manifest.runId).toBe("web:turn-3");
+    expect(readFileSync(join(r.home, "audit.jsonl"), "utf8")).toMatch(/"event":"recording.stopped".*"reason":"run-change"/);
+
+    // An untagged recording is closed when the session's first run id arrives.
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { "x-tabagent-session": "later" });
+    const later = sessions.at(-1)!;
+    e.send(start({ sessionId: later }));
+    await new Promise((res) => setTimeout(res, 100));
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { "x-tabagent-session": "later", "x-tabagent-run": "web:turn-9" });
+    expect(await e.next("recording.close", (m) => m.sessionId === later)).toMatchObject({ reason: "run-change" });
+    e.close();
+  });
+
+  it("#199: an extension without recording.close is never sent one", async () => {
+    const r = await startDaemon();
+    d = r.d;
+    const e = await pairedExt(r.d, undefined, ["recording"]);
+    const sessions: string[] = [];
+    e.onCommand = (m) => {
+      sessions.push(m.session.id);
+      return okEnvelope({ tabs: [] }, "tabs");
+    };
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { "x-tabagent-session": "s", "x-tabagent-run": "web:a" });
+    e.send(start({ sessionId: sessions[0] }));
+    await new Promise((res) => setTimeout(res, 100));
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { "x-tabagent-session": "s", "x-tabagent-run": "web:b" });
+    await new Promise((res) => setTimeout(res, 50));
+    expect(e.msgs.some((m) => m.type === "recording.close")).toBe(false);
+    e.close();
+  });
+
+  it("#199 RD7: recording.config carries the idle window (default 2 minutes) and pushes changes", async () => {
+    const r = await startDaemon();
+    d = r.d;
+    const e = await pairedExt(r.d, undefined, ["recording"]);
+    expect((await e.next("recording.config")).idleCloseMs).toBe(120_000);
+    const auth = { headers: { authorization: `Bearer ${r.cfg.secret}` } };
+    expect(replayConfigCommand("replay.idleCloseMinutes", "5").code).toBe(0);
+    await fetch(`${r.base}/v1/status`, auth);
+    expect((await e.next("recording.config")).idleCloseMs).toBe(300_000);
+    // The test-only seconds override (config file only).
+    const cfg = loadConfig();
+    cfg.replay = { ...cfg.replay, idleCloseSeconds: 3 };
+    saveConfig(cfg);
+    await fetch(`${r.base}/v1/status`, auth);
+    expect((await e.next("recording.config")).idleCloseMs).toBe(3000);
+    e.close();
+  });
+
   it("ignores malformed recording messages", async () => {
     const r = await startDaemon();
     d = r.d;
@@ -475,5 +561,29 @@ describe("tabagent recordings / config replay.*", () => {
       ["replay.unknown", "1"],
     ] as const)
       expect(replayConfigCommand(k, v).code).toBe(1);
+  });
+
+  it("#199 config replay.idleCloseMinutes <1-60>|default, and idleCloseMsOf", () => {
+    const home = tempHome();
+    const out = replayConfigCommand("replay.idleCloseMinutes", "10");
+    expect(out.code).toBe(0);
+    expect(out.out.join("\n")).toMatch(/Idle close: a recording closes after 10 minutes without a tool call/);
+    expect(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).replay).toEqual({ idleCloseMinutes: 10 });
+    expect(replayConfigCommand("replay.idleCloseMinutes", "default").out.join("\n")).toMatch(/after 2 minutes/);
+    expect(loadConfig().replay).toEqual({});
+    for (const v of ["0", "61", "1.5", "abc", undefined]) {
+      const bad = replayConfigCommand("replay.idleCloseMinutes", v);
+      expect(bad.code).toBe(1);
+      expect(bad.err.join("\n")).toContain("replay.idleCloseMinutes <1-60>|default");
+    }
+    // The setting the user can't type (seconds) is only for tests, and both are bounded.
+    expect(idleCloseMsOf({})).toBe(120_000);
+    expect(idleCloseMsOf({ replay: { idleCloseMinutes: 1 } })).toBe(60_000);
+    expect(idleCloseMsOf({ replay: { idleCloseMinutes: 60 } })).toBe(3_600_000);
+    expect(idleCloseMsOf({ replay: { idleCloseMinutes: 0 } })).toBe(120_000);
+    expect(idleCloseMsOf({ replay: { idleCloseMinutes: 61 } })).toBe(120_000);
+    expect(idleCloseMsOf({ replay: { idleCloseMinutes: 5, idleCloseSeconds: 3 } })).toBe(3000);
+    expect(idleCloseMsOf({ replay: { idleCloseSeconds: 0.5 } })).toBe(120_000);
+    expect(idleCloseMsOf({ replay: { idleCloseSeconds: 4000 } })).toBe(120_000);
   });
 });

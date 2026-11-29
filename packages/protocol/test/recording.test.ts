@@ -7,6 +7,8 @@ import {
   ExtToBridgeSchema,
   originOnly,
   RECORDING_ID,
+  RECORDING_IDLE,
+  RECORDING_IDLE_DEFAULT_MS,
   RecordingStepSchema,
   parseRunTag,
   RUN_ENV,
@@ -133,6 +135,20 @@ describe("wire messages", () => {
   it("bridge -> extension carries replay.record", () => {
     expect(BridgeToExtSchema.safeParse({ type: "recording.config", record: "always" }).success).toBe(true);
     expect(BridgeToExtSchema.safeParse({ type: "recording.config", record: "sometimes" }).success).toBe(false);
+  });
+  it("#199: recording.config idleCloseMs is bounded; recording.close and recording.stop carry a known reason", () => {
+    const cfg = (idleCloseMs: number) => BridgeToExtSchema.safeParse({ type: "recording.config", record: "off", idleCloseMs }).success;
+    expect(cfg(RECORDING_IDLE_DEFAULT_MS)).toBe(true);
+    expect(cfg(RECORDING_IDLE.minMs)).toBe(true);
+    expect(cfg(RECORDING_IDLE.maxMs)).toBe(true);
+    expect(cfg(999)).toBe(false);
+    expect(cfg(RECORDING_IDLE.maxMs + 1)).toBe(false);
+    expect(cfg(1500.5)).toBe(false);
+    expect(BridgeToExtSchema.safeParse({ type: "recording.close", sessionId: "rest:jarvis", reason: "run-change" }).success).toBe(true);
+    expect(BridgeToExtSchema.safeParse({ type: "recording.close", sessionId: "rest:jarvis", reason: "because" }).success).toBe(false);
+    expect(BridgeToExtSchema.safeParse({ type: "recording.close", sessionId: "", reason: "idle" }).success).toBe(false);
+    expect(ExtToBridgeSchema.safeParse({ type: "recording.stop", recordingId: "r-0123abcd", endedAt: 2, reason: "idle" }).success).toBe(true);
+    expect(ExtToBridgeSchema.safeParse({ type: "recording.stop", recordingId: "r-0123abcd", endedAt: 2, reason: "bored" }).success).toBe(false);
   });
 });
 

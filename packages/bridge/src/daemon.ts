@@ -41,7 +41,9 @@ import {
   type TaskOutcome,
   MOTION_FEATURE,
   RecordingMotionSchema,
+  RECORDING_CLOSE_FEATURE,
   RECORDING_FEATURE,
+  RECORDING_IDLE_DEFAULT_MS,
   RECORDING_READ_FEATURE,
   GMAIL_FEATURE,
   GmailSetSchema,
@@ -71,7 +73,7 @@ import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
-import { motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, retentionOf } from "./recordings";
+import { idleCloseMsOf, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, retentionOf } from "./recordings";
 import { gmailAllowOf, saveGmailAllow } from "./gmail";
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
@@ -214,6 +216,10 @@ export class Daemon {
   private recordMode: RecordMode = "off";
   /** #173: config replay.motion. */
   private motionMode = false;
+  /** #199 RD7: config replay.idleCloseMinutes, in ms (sent to the extension, which owns the timer). */
+  private idleCloseMs = RECORDING_IDLE_DEFAULT_MS;
+  /** #199 RD12: recordings already asked to close because their session moved to another run. */
+  private closeAsked = new Set<string>();
   /** #173: recordings whose motion cap was already audited. */
   private cappedNotified = new Set<string>();
   /** #188: config gmail.allow (null = not set). */
@@ -246,6 +252,7 @@ export class Daemon {
     this.sessionNames = opts.sessionNames ?? new SessionNameStore();
     this.recordMode = recordModeOf(cfg);
     this.motionMode = motionModeOf(cfg);
+    this.idleCloseMs = idleCloseMsOf(cfg);
     this.recordings.motionMaxBytes = motionMaxBytesOf(cfg);
     this.gmailAllow = gmailAllowOf(cfg);
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
@@ -361,7 +368,9 @@ export class Daemon {
       const stop = RecordingStopSchema.safeParse(msg);
       if (stop.success) {
         const m = this.recordings.stop(stop.data);
-        if (m) this.audit.event("recording.stopped", { recordingId: m.recordingId, session: m.sessionId, steps: m.stepCount, frames: m.frameCount, bytes: m.bytes.total, maskFailed: m.maskFailed }, { caller: "extension", session: m.sessionId });
+        this.closeAsked.delete(stop.data.recordingId);
+        // #199: reason idle / run-change = closed while the session stayed open.
+        if (m) this.audit.event("recording.stopped", { recordingId: m.recordingId, session: m.sessionId, steps: m.stepCount, frames: m.frameCount, bytes: m.bytes.total, maskFailed: m.maskFailed, ...(stop.data.reason ? { reason: stop.data.reason } : {}) }, { caller: "extension", session: m.sessionId });
         if (m) void this.autoUpload(m.recordingId);
       }
     } catch (e) {
@@ -379,7 +388,22 @@ export class Daemon {
   /** RD12: remember the run tag a request carries for its session (the latest one wins). */
   private noteRun(sessionId: string, headers: IncomingMessage["headers"]) {
     const r = runTagFromHeaders(headers);
-    if (r.ok && r.tag) this.runs.set(sessionId, r.tag);
+    if (!r.ok || !r.tag) return;
+    this.runs.set(sessionId, r.tag);
+    this.closeOtherRuns(sessionId, r.tag.runId);
+  }
+
+  /**
+   * #199 RD12: a session that moved to another run closes the recording of the previous one (or an untagged
+   * one) now, instead of when the session ends. Called before the request's command is forwarded, so the
+   * extension closes it first and the new run's first call starts a recording tagged with the new run id.
+   */
+  private closeOtherRuns(sessionId: string, runId: string) {
+    if (!this.extensionConnected || !this.ext!.features.has(RECORDING_CLOSE_FEATURE)) return;
+    const stale = this.recordings.openFor(sessionId).filter((o) => o.runId !== runId && !this.closeAsked.has(o.recordingId));
+    if (!stale.length) return;
+    for (const o of stale) this.closeAsked.add(o.recordingId);
+    this.sendTo(this.ext!.ws, { type: "recording.close", sessionId, reason: "run-change" });
   }
 
   /** #174 (RD9): replay.s3.auto uploads a recording when it ends. Never forced; refusals and failures are audited. */
@@ -420,7 +444,7 @@ export class Daemon {
 
   /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
   private sendRecordingConfig() {
-    if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode, motion: this.motionMode });
+    if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode, motion: this.motionMode, idleCloseMs: this.idleCloseMs });
   }
 
   /** #188: tell a Gmail-capable extension the bridge's gmail.allow. */
@@ -921,10 +945,12 @@ export class Daemon {
       this.cfg.replay = raw.replay && typeof raw.replay === "object" ? raw.replay : undefined;
       const mode = recordModeOf(this.cfg);
       const motion = motionModeOf(this.cfg);
+      const idle = idleCloseMsOf(this.cfg);
       this.recordings.motionMaxBytes = motionMaxBytesOf(this.cfg);
-      if (mode !== this.recordMode || motion !== this.motionMode) {
+      if (mode !== this.recordMode || motion !== this.motionMode || idle !== this.idleCloseMs) {
         this.recordMode = mode;
         this.motionMode = motion;
+        this.idleCloseMs = idle;
         this.sendRecordingConfig();
       }
       // #188: `tabagent config gmail.allow on|off` reaches the extension without waiting for a request.

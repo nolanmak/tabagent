@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { answerLabel, parseRunTag, PROFILES, TabAgentError, toolsForProfiles, type MirroredPrompt, type OutputResponse, type PromptAnswer, type SettingsSnapshot } from "@tabagent/protocol";
+import { answerLabel, parseRunTag, PROFILES, RECORDING_IDLE, TabAgentError, toolsForProfiles, type MirroredPrompt, type OutputResponse, type PromptAnswer, type SettingsSnapshot } from "@tabagent/protocol";
 import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
@@ -13,7 +13,7 @@ import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
-import { listEntry, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
+import { idleCloseMsOf, listEntry, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
 import { claudeSessionIdOf } from "./agents/remote";
 import { resolveSessionKey, SessionNameStore } from "./sessionNames";
 import { BRIDGE_VERSION } from "./version";
@@ -223,7 +223,7 @@ export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; 
   return fail(RECORDINGS_USAGE);
 }
 
-const REPLAY_USAGE = "Usage: tabagent config replay.record off|always | replay.motion off|on | replay.retentionDays <1-3650>|default | replay.maxGB <0.1-10000>|default | replay.motionMaxMB <1-10000>|default";
+const REPLAY_USAGE = "Usage: tabagent config replay.record off|always | replay.motion off|on | replay.retentionDays <1-3650>|default | replay.maxGB <0.1-10000>|default | replay.motionMaxMB <1-10000>|default | replay.idleCloseMinutes <1-60>|default";
 
 /** #171 RD7/RD12: `tabagent config replay.*`. The running bridge picks changes up within a few seconds. */
 export function replayConfigCommand(key: string, value: string | undefined): Out {
@@ -256,10 +256,19 @@ export function replayConfigCommand(key: string, value: string | undefined): Out
       if (!value || !Number.isFinite(n) || n < 0.1 || n > 10000) return fail(REPLAY_USAGE);
       replay.maxGB = n;
     }
+  } else if (key === "replay.idleCloseMinutes") {
+    if (value === "default") delete replay.idleCloseMinutes;
+    else {
+      const n = Number(value);
+      if (!value || !Number.isInteger(n) || n < RECORDING_IDLE.minMinutes || n > RECORDING_IDLE.maxMinutes) return fail(REPLAY_USAGE);
+      replay.idleCloseMinutes = n;
+    }
   } else return fail(REPLAY_USAGE);
   cfg.replay = replay;
   saveConfig(cfg);
   const r = retentionOf(cfg);
+  const idle = idleCloseMsOf(cfg);
+  const idleText = idle % 60_000 === 0 ? `${idle / 60_000} minute${idle === 60_000 ? "" : "s"}` : `${idle / 1000} seconds`;
   return ok([
     recordModeOf(cfg) === "always"
       ? "Recording: always. Every agent session is recorded (masked steps, saved under ~/.tabagent/recordings); the side panel shows a red dot while it records."
@@ -268,6 +277,7 @@ export function replayConfigCommand(key: string, value: string | undefined): Out
     motionModeOf(cfg)
       ? `Motion: on. Recordings also keep a masked DOM replay, at most ${size(motionMaxBytesOf(cfg))} each.`
       : `Motion: off unless "Steps + motion" is on in the side panel (at most ${size(motionMaxBytesOf(cfg))} per recording).`,
+    `Idle close: a recording closes after ${idleText} without a tool call (the session stays open; its next call starts a new recording).`,
   ]);
 }
 
@@ -503,6 +513,7 @@ Usage:
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
   tabagent config replay.motion off|on         Recordings also keep motion, a masked DOM replay (default off)
   tabagent config replay.motionMaxMB <n>       Motion kept per recording (default 50 MB)
+  tabagent config replay.idleCloseMinutes <n>  Close a recording after n minutes without a tool call (1-60, default 2)
   tabagent config replay.retentionDays <n> | replay.maxGB <n>   Recording retention (default 14 days / 2 GB)
   tabagent config replay.s3.<key> <value>|off  S3 upload of recordings: bucket, prefix, profile, region, sse, kmsKeyId, auto
   tabagent recordings upload <id> [--force]     Upload a recording to S3 with your AWS CLI (--force: past a masking refusal)

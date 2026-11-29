@@ -15,6 +15,8 @@ import {
   RECORD_MODES,
   RECORDING_FORMAT_VERSION,
   RECORDING_ID,
+  RECORDING_IDLE,
+  RECORDING_IDLE_DEFAULT_MS,
   RECORDING_LIMITS,
   originOnly,
   stripUrl,
@@ -59,6 +61,19 @@ export function motionMaxBytesOf(cfg: Pick<Config, "replay">): number {
 /** #173: config replay.motion ("on" records motion too, like the panel's Steps + motion). */
 export function motionModeOf(cfg: Pick<Config, "replay">): boolean {
   return cfg.replay?.motion === "on";
+}
+
+/**
+ * #199 RD7: how long a recording may go without a tool call before the extension closes it, in ms. Config
+ * replay.idleCloseMinutes (whole minutes, 1-60, default 2). replay.idleCloseSeconds (1-3600) is a
+ * test-only override that only a hand-edited config file sets. Out-of-range values fall back.
+ */
+export function idleCloseMsOf(cfg: Pick<Config, "replay">): number {
+  const s = Number(cfg.replay?.idleCloseSeconds);
+  if (Number.isFinite(s) && s >= RECORDING_IDLE.minMs / 1000 && s <= RECORDING_IDLE.maxMs / 1000) return Math.round(s * 1000);
+  const m = Number(cfg.replay?.idleCloseMinutes);
+  if (Number.isInteger(m) && m >= RECORDING_IDLE.minMinutes && m <= RECORDING_IDLE.maxMinutes) return m * 60_000;
+  return RECORDING_IDLE_DEFAULT_MS;
 }
 
 /** RD12: config replay.record; anything unknown is off. */
@@ -257,6 +272,13 @@ export class RecordingStore {
   /** Ids of recordings this process has open for writing. */
   active(): string[] {
     return [...this.open.keys()];
+  }
+
+  /** #199: the recordings of a session this process has open, with the run id each is tagged with. */
+  openFor(sessionId: string): { recordingId: string; runId?: string }[] {
+    const out: { recordingId: string; runId?: string }[] = [];
+    for (const [id, o] of this.open) if (o.manifest.sessionId === sessionId) out.push({ recordingId: id, ...(o.manifest.runId ? { runId: o.manifest.runId } : {}) });
+    return out;
   }
 
   start(m: RecordingStart): RecordingManifest {
