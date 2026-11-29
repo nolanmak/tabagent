@@ -275,15 +275,29 @@ test("OT3: a page that changes too fast stops motion with a notice; steps carry 
   await setRecording(h, true);
   const c = await h.mcp({ label: "motion-heavy" });
   await h.ok(c, "nav.goto", { url: `${h.A}/motion-heavy.html` });
-  await expect
-    .poll(
-      () => {
-        const r = recOf(h, "motion-heavy");
-        return r ? motionOf(r.dir).lines.some((l) => l.k === "x" && l.reason === "rate") : false;
-      },
-      { timeout: 20_000 },
-    )
-    .toBe(true);
+  const summary = () => {
+    const r = recOf(h, "motion-heavy");
+    if (!r) return "no recording yet";
+    const kinds: Record<string, number> = {};
+    for (const l of motionOf(r.dir).lines) {
+      const k = `${l.k}${l.reason ? `:${l.reason}` : ""}`;
+      kinds[k] = (kinds[k] ?? 0) + 1;
+    }
+    return `motion lines by kind ${JSON.stringify(kinds)}, manifest motion ${JSON.stringify(store(h).get(r.recordingId)?.manifest.motion)}`;
+  };
+  try {
+    await expect
+      .poll(
+        () => {
+          const r = recOf(h, "motion-heavy");
+          return r ? motionOf(r.dir).lines.some((l) => l.k === "x" && l.reason === "rate") : false;
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+  } catch (e) {
+    throw new Error(`motion never stopped for rate: ${summary()}`, { cause: e });
+  }
   const snap = await h.ok(c, "page.snapshot");
   await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Start"/) });
   await h.ok(c, "session.end");
