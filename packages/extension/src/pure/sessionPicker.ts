@@ -6,6 +6,7 @@ import { groupAgents, vendorShown, type AgentRowView, type ConnectionTone } from
 import { browserBadgeHtml } from "./liveView";
 import { esc } from "./html";
 import { icon } from "./icons";
+import { activeText } from "./sessionOrder";
 
 export interface SessionItem {
   id: string;
@@ -22,13 +23,16 @@ export interface SessionItem {
   browser?: AgentBrowser;
 }
 
-/** Every running session in the side panel's order (linked first, then newest; collapsed ones last). */
-export function sessionItems(views: AgentRowView[], currentId: string): SessionItem[] {
+/**
+ * Every running session in the side panel's order (#189: running first, then newest activity; collapsed ones
+ * last). With `now`, the meta ends with "active 2m ago" instead of the age.
+ */
+export function sessionItems(views: AgentRowView[], currentId: string, now?: number): SessionItem[] {
   const { main, other } = groupAgents(views);
   return [...main, ...other].map((v) => ({
     id: v.id,
     title: v.title,
-    meta: [...(vendorShown(v) ? [v.vendorLabel] : []), v.connection.label, v.age].join(" · "),
+    meta: [...(vendorShown(v) ? [v.vendorLabel] : []), v.connection.label, (now != null && activeText(v.activeAt, now)) || v.age].join(" · "),
     tone: v.connection.tone,
     busy: v.busy,
     current: v.id === currentId,
@@ -62,8 +66,8 @@ export interface PickerView {
   currentIndex: number;
 }
 
-export function sessionPickerView(views: AgentRowView[], currentId: string, fallback: string): PickerView {
-  const items = sessionItems(views, currentId);
+export function sessionPickerView(views: AgentRowView[], currentId: string, fallback: string, now?: number): PickerView {
+  const items = sessionItems(views, currentId, now);
   const currentIndex = items.findIndex((i) => i.current);
   const cur = items[currentIndex];
   return { label: cur?.title ?? fallback, tone: cur?.tone ?? null, busy: cur?.busy ?? false, items, currentIndex };

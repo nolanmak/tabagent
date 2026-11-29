@@ -54,6 +54,10 @@
 <section class="section" id="agentsBox" aria-labelledby="agentsHead" hidden>
   <div class="section-head"><h2 id="agentsHead">Agents</h2><span id="agentsCount" class="count"></span><span class="hint">Click to open a chat</span></div>
   <p id="agentNotice" class="small err" hidden></p>
+  <div class="row listsearch" id="agentFilterRow" hidden>
+    <span class="searchbox"><input id="agentFilter" type="search" placeholder="Filter agents" aria-label="Filter agents" autocomplete="off" spellcheck="false" /><button type="button" id="agentFilterClear" aria-label="Clear agent filter" title="Clear (Esc)" hidden>✕</button></span>
+    <span id="agentFilterCount" class="muted small filter-count" aria-live="polite"></span>
+  </div>
   <ul id="agents" class="agents" role="listbox" aria-label="Running agents"><li class="empty">Looking for agents…</li></ul>
   <p id="agentSources" class="muted small" hidden></p>
   <div id="composerPark" hidden>
@@ -72,6 +76,10 @@
 <details class="section" id="sessionsBox" data-section="sessions">
   <summary><h2>Sessions</h2><span id="sessionsCount" class="count"></span><span class="summary-meta" id="sessionsMeta"></span></summary>
   <div class="section-body">
+    <div class="row listsearch" id="sessionFilterRow" hidden>
+      <span class="searchbox"><input id="sessionFilter" type="search" placeholder="Filter sessions" aria-label="Filter sessions" autocomplete="off" spellcheck="false" /><button type="button" id="sessionFilterClear" aria-label="Clear session filter" title="Clear (Esc)" hidden>✕</button></span>
+      <span id="sessionFilterCount" class="muted small filter-count" aria-live="polite"></span>
+    </div>
     <ul id="sessions" class="list"><li class="empty-row">No sessions.</li></ul>
     <p id="sessionsNotice" class="muted small" role="status" hidden></p>
   </div>

@@ -18,17 +18,21 @@ import type { RecordingInfo, RecordingStore } from "./recordings";
 export interface RecordingReadDeps {
   store: RecordingStore;
   send(msg: unknown): void;
+  /** #189: the user's name for a session, if they renamed it. */
+  nameOf?(s: { id: string; label: string }): string | undefined;
   /** Audit a deletion (id and session only, never content). */
   audited?(event: string, data: Record<string, unknown>, session?: string): void;
 }
 
 const REPLY: Record<string, string> = { "recording.list": "recording.listed", "recording.get": "recording.got", "recording.frame": "recording.framed", "recording.delete": "recording.deleted" };
 
-export function summaryOf(r: RecordingInfo, active: readonly string[]): RecordingSummary {
+export function summaryOf(r: RecordingInfo, active: readonly string[], nameOf?: RecordingReadDeps["nameOf"]): RecordingSummary {
+  const sessionName = nameOf?.({ id: r.sessionId, label: r.sessionLabel });
   return {
     recordingId: r.recordingId,
     sessionId: r.sessionId,
     sessionLabel: r.sessionLabel,
+    ...(sessionName ? { sessionName } : {}),
     ...(r.runId ? { runId: r.runId } : {}),
     startedAt: r.startedAt,
     ...(r.endedAt ? { endedAt: r.endedAt } : {}),
@@ -57,7 +61,7 @@ export function onRecordingReadMessage(msg: unknown, d: RecordingReadDeps): bool
       const m = RecordingListSchema.safeParse(msg);
       if (!m.success) return fail("BAD_REQUEST"), true;
       const list = d.store.list().filter((r) => !m.data.sessionId || r.sessionId === m.data.sessionId);
-      d.send({ type: "recording.listed", id: m.data.id, recordings: list.map((r) => summaryOf(r, active)) });
+      d.send({ type: "recording.listed", id: m.data.id, recordings: list.map((r) => summaryOf(r, active, d.nameOf)) });
       return true;
     }
     if (t === "recording.get") {
@@ -73,7 +77,7 @@ export function onRecordingReadMessage(msg: unknown, d: RecordingReadDeps): bool
         if (line.frame && !RECORDING_FRAME_PATH.test(line.frame)) delete line.frame;
         return [line];
       });
-      d.send({ type: "recording.got", id: m.data.id, ok: true, recording: summaryOf(r.info, active), steps });
+      d.send({ type: "recording.got", id: m.data.id, ok: true, recording: summaryOf(r.info, active, d.nameOf), steps });
       return true;
     }
     if (t === "recording.frame") {

@@ -49,6 +49,7 @@ import {
   runTagFromHeaders,
   type RecordMode,
   type RunTag,
+  SESSION_NAMES_FEATURE,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { ApprovalsBridge, approveStatus } from "./approvals";
@@ -71,6 +72,7 @@ import { Pairing } from "./pairing";
 import { recordModeOf, RecordingStore, retentionOf } from "./recordings";
 import { gmailAllowOf, saveGmailAllow } from "./gmail";
 import { onRecordingReadMessage } from "./recordingsRead";
+import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
 import { authenticate, bearerOf, principalMeta, type Principal } from "./tokens";
 import { BRIDGE_VERSION } from "./version";
@@ -135,10 +137,12 @@ export interface DaemonOpts {
   taskIdleMs?: number;
   /** #171: where recordings are written (default ~/.tabagent/recordings). */
   recordings?: RecordingStore;
+  /** #189: the user's session names (default ~/.tabagent/session-names.json). */
+  sessionNames?: SessionNameStore;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, GMAIL_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -203,6 +207,8 @@ export class Daemon {
   readonly tasks: TaskTracker;
   /** #171: masked step recordings streamed by the extension (RD1). */
   readonly recordings: RecordingStore;
+  /** #189: names the user gave sessions; read by the panel, the recordings list and the Replay page. */
+  readonly sessionNames: SessionNameStore;
   private recordMode: RecordMode = "off";
   /** #188: config gmail.allow (null = not set). */
   private gmailAllow: boolean | null = null;
@@ -231,6 +237,7 @@ export class Daemon {
     this.audit = opts.audit ?? new AuditWriter(auditPath(), { now: () => new Date(this.now()) });
     this.tasks = this.initTasks();
     this.recordings = opts.recordings ?? new RecordingStore();
+    this.sessionNames = opts.sessionNames ?? new SessionNameStore();
     this.recordMode = recordModeOf(cfg);
     this.gmailAllow = gmailAllowOf(cfg);
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
@@ -240,6 +247,7 @@ export class Daemon {
       now: this.now,
       audit: this.audit,
       sendToExt: (m) => this.ext && this.sendTo(this.ext.ws, m),
+      nameOf: (key) => this.sessionNames.get(key),
       ...opts.agents,
     });
     this.handoff = new HandoffBridge({
@@ -379,6 +387,16 @@ export class Daemon {
     }
   }
 
+  /** #189: every session name, to an extension that applies them (after welcome and on each change). */
+  sendSessionNames() {
+    if (this.extensionConnected && this.ext!.features.has(SESSION_NAMES_FEATURE)) this.sendTo(this.ext!.ws, { type: "session.names", names: this.sessionNames.all() });
+  }
+
+  /** #189: `tabagent sessions rename` writes the file; pick the change up and tell the panel. */
+  private refreshSessionNames() {
+    if (this.sessionNames.load()) this.sendSessionNames();
+  }
+
   /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
   private sendRecordingConfig() {
     if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode });
@@ -471,6 +489,7 @@ export class Daemon {
     this.timers.push(setInterval(() => this.tasks.sweep(), 15_000));
     // #171: replay.record changes reach the extension without waiting for an HTTP call; retention runs hourly.
     this.timers.push(setInterval(() => this.refreshConfig(), 5_000));
+    this.timers.push(setInterval(() => this.refreshSessionNames(), 2_000));
     this.timers.push(setInterval(() => this.pruneRecordings(), 60 * 60_000));
     this.pruneRecordings();
     for (const t of this.timers) t.unref();
@@ -566,6 +585,7 @@ export class Daemon {
       this.attachExt(ws, extId, hello.extensionVersion, hello.features);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, features: BRIDGE_FEATURES });
       this.sendRecordingConfig();
+      this.sendSessionNames();
       this.sendGmailConfig();
       return true;
     }
@@ -586,6 +606,7 @@ export class Daemon {
       this.attachExt(ws, extId, hello.extensionVersion, hello.features);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, secret: this.cfg.secret, features: BRIDGE_FEATURES });
       this.sendRecordingConfig();
+      this.sendSessionNames();
       this.sendGmailConfig();
       this.log(`Paired with extension ${extId}`);
       return true;
@@ -671,7 +692,9 @@ export class Daemon {
     if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
     if (this.ext?.ws === ws && this.onGmailSet(msg)) return;
     // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
-    if (this.ext?.ws === ws && onRecordingReadMessage(msg, { store: this.recordings, send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
+    // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
+    if (this.ext?.ws === ws && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
+    if (this.ext?.ws === ws && onRecordingReadMessage(msg, { store: this.recordings, nameOf: (s) => this.sessionNames.forSession(s), send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });

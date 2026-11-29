@@ -1,7 +1,9 @@
 // Side panel Sessions list (#133): each session's tabs and the click-to-view row, as plain data in and
 // escaped HTML out. The worker builds the view (it has the tab titles); sidepanel.ts renders and wires it.
+import { sessionNameKey } from "@tabagent/protocol";
 import { esc } from "./html";
 import { replayHref } from "./replay";
+import { activeText, renameButtonHtml, renameInputHtml } from "./sessionOrder";
 
 /** Longest tab title shown in a session's tab list, ellipsis included. */
 export const TITLE_MAX = 60;
@@ -33,6 +35,17 @@ export interface SessionView extends SessionSummary {
   viewTabId?: number;
   /** #171: this session is being recorded (red dot, and the toggle shows pressed). */
   recording?: boolean;
+  /** #189: the stable key a rename is stored under. */
+  nameKey: string;
+  /** #189: the name the user gave it, when renamed. Shown instead of `label`. */
+  name?: string;
+  /** #189: a command of this session is running right now. */
+  running?: boolean;
+}
+
+/** #189: what the row calls the session: the user's name, else the client label. */
+export function sessionName(s: Pick<SessionView, "name" | "label">): string {
+  return s.name || s.label;
 }
 
 export function truncateTitle(title: string, max = TITLE_MAX): string {
@@ -47,21 +60,36 @@ export function sessionTabs(s: { tabIds: number[]; active?: number }, titles: Re
   return ordered.map((tabId) => ({ tabId, title: titles[tabId]?.trim() || `Tab ${tabId}`, active: tabId === active }));
 }
 
-export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false): SessionView {
+export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false, extra: { names?: Record<string, string>; running?: boolean } = {}): SessionView {
   const tabList = sessionTabs(s, titles);
-  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording };
+  const nameKey = sessionNameKey(s);
+  const name = extra.names?.[nameKey];
+  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording, nameKey, ...(name ? { name } : {}), ...(extra.running ? { running: true } : {}) };
+}
+
+/** #189: options for one row: the activity line's clock, and the rename editor's value when this row is being renamed. */
+export interface SessionRowOpts {
+  now?: number;
+  /** Latest activity (the worker's lastUsed, or a newer feed entry). */
+  activeAt?: number;
+  /** This row's name is being edited; the input holds this value. */
+  editing?: string;
 }
 
 /** `replayable` (#172): the session has a recording on disk, so the row links to its replay even after recording stopped. */
-export function sessionRowHtml(s: SessionView, replayable = false): string {
+export function sessionRowHtml(s: SessionView, replayable = false, o: SessionRowOpts = {}): string {
   const n = s.tabList.length;
+  const shown = sessionName(s);
   const rec = s.recording ? `<span class="rec-dot" role="img" aria-label="Recording" title="Recording this session"></span>` : "";
-  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span><b class="session-label">${esc(s.label)}</b>${rec} <span class="muted small">${n} tab${n === 1 ? "" : "s"} · ${esc(s.cap)}</span></span>`;
-  const recBtn = `<button type="button" class="ghost sm rec-toggle${s.recording ? " on" : ""}" data-record="${esc(s.id)}" aria-pressed="${s.recording ? "true" : "false"}" title="${s.recording ? "Stop recording this session" : "Record this session (masked steps, kept on this computer)"}" aria-label="${s.recording ? "Stop recording" : "Record"} session ${esc(s.label)}">${s.recording ? "Recording" : "Record"}</button>`;
-  const replay = s.recording || replayable ? `<a class="rec-replay" href="${esc(replayHref({ sessionId: s.id }))}" target="_blank" rel="noopener" data-replay-session="${esc(s.id)}" title="Open the replay of this session's newest recording" aria-label="Replay session ${esc(s.label)}">Replay</a>` : "";
-  const head =
-    s.viewTabId != null
-      ? `<button type="button" class="session-view" data-view-tab="${Number(s.viewTabId)}" title="View this session's tab" aria-label="View tab of session ${esc(s.label)}">${summary}</button>`
+  const active = o.now != null ? activeText(o.activeAt ?? s.lastUsed, o.now) : "";
+  const meta = [`${n} tab${n === 1 ? "" : "s"}`, s.cap, ...(s.name && s.name !== s.label ? [s.label] : []), ...(active ? [active] : [])].map(esc).join(" · ");
+  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span class="session-text"><b class="session-label" data-rename-name="${esc(s.nameKey)}" title="${esc(shown)}">${esc(shown)}</b>${rec} <span class="muted small session-meta">${meta}</span></span>`;
+  const recBtn = `<button type="button" class="ghost sm rec-toggle${s.recording ? " on" : ""}" data-record="${esc(s.id)}" aria-pressed="${s.recording ? "true" : "false"}" title="${s.recording ? "Stop recording this session" : "Record this session (masked steps, kept on this computer)"}" aria-label="${s.recording ? "Stop recording" : "Record"} session ${esc(shown)}">${s.recording ? "Recording" : "Record"}</button>`;
+  const replay = s.recording || replayable ? `<a class="rec-replay" href="${esc(replayHref({ sessionId: s.id }))}" target="_blank" rel="noopener" data-replay-session="${esc(s.id)}" title="Open the replay of this session's newest recording" aria-label="Replay session ${esc(shown)}">Replay</a>` : "";
+  const head = o.editing !== undefined
+    ? `<span class="session-summary editing"><span class="dot g-${esc(s.color)}" aria-hidden="true"></span>${renameInputHtml(s.nameKey, o.editing, s.label)}</span>`
+    : s.viewTabId != null
+      ? `<button type="button" class="session-view" data-view-tab="${Number(s.viewTabId)}" title="View this session's tab" aria-label="View tab of session ${esc(shown)}">${summary}</button>`
       : `<span class="session-summary">${summary}</span>`;
   const tabs =
     n > 1
@@ -69,7 +97,8 @@ export function sessionRowHtml(s: SessionView, replayable = false): string {
           .map((t) => `<li><button type="button" class="session-tab${t.active ? " active" : ""}" data-view-tab="${Number(t.tabId)}" title="${esc(truncateTitle(t.title, 300))}"${t.active ? ' aria-current="true"' : ""}>${esc(truncateTitle(t.title))}</button></li>`)
           .join("")}</ul>`
       : "";
-  return `<li class="session" data-session="${esc(s.id)}"><div class="session-head">${head}${replay}${recBtn}<button type="button" class="ghost sm" data-end="${esc(s.id)}" aria-label="End session ${esc(s.label)}">End</button></div>${tabs}</li>`;
+  const pencil = o.editing !== undefined ? "" : renameButtonHtml(s.nameKey, shown);
+  return `<li class="session${s.running ? " running" : ""}" data-session="${esc(s.id)}"><div class="session-head">${head}${pencil}${replay}${recBtn}<button type="button" class="ghost sm" data-end="${esc(s.id)}" aria-label="End session ${esc(shown)}">End</button></div>${tabs}</li>`;
 }
 
 /** Why ui.focusTab must not focus this tab, or null when a TabAgent session owns it. */

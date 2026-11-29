@@ -268,11 +268,20 @@ describe("Recordings list (panel)", () => {
   const a2 = summary({ recordingId: "r-a2000000", sessionId: "A", sessionLabel: "alpha", startedAt: "2026-11-03T10:00:00Z", bytes: 2000 });
   const b1 = summary({ recordingId: "r-b1000000", sessionId: "B", sessionLabel: "", startedAt: "2026-11-02T10:00:00Z", bytes: 500, active: true, endedAt: undefined });
 
-  it("groups by session, sessions by newest recording, newest first", () => {
+  it("groups by session, sessions by latest recording end (#189: one still recording first), newest first", () => {
     const g = groupRecordings([a1, b1, a2]);
-    expect(g.map((x) => x.sessionId)).toEqual(["A", "B"]);
-    expect(g[0].recordings.map((r) => r.recordingId)).toEqual(["r-a2000000", "r-a1000000"]);
-    expect(g[1].label).toBe("B");
+    expect(g.map((x) => x.sessionId)).toEqual(["B", "A"]);
+    expect(g[1].recordings.map((r) => r.recordingId)).toEqual(["r-a2000000", "r-a1000000"]);
+    expect(g[0].label).toBe("B");
+  });
+
+  it("#189: ordered by when recordings ended, and a renamed session shows its name", () => {
+    const longRun = summary({ recordingId: "r-c1000000", sessionId: "C", sessionLabel: "client", sessionName: "Taxes", startedAt: "2026-11-01T09:00:00Z", endedAt: "2026-11-04T09:00:00Z" });
+    const short = summary({ recordingId: "r-d1000000", sessionId: "D", sessionLabel: "delta", startedAt: "2026-11-03T09:00:00Z", endedAt: "2026-11-03T09:05:00Z" });
+    const g = groupRecordings([short, longRun]);
+    expect(g.map((x) => x.sessionId)).toEqual(["C", "D"]);
+    expect(g[0].label).toBe("Taxes");
+    expect(recordingsHtml([short, longRun], Date.parse("2026-11-05T00:00:00Z"))).toContain(">Taxes<");
   });
 
   it("summary: count and total size, or Recording while one records", () => {

@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingConfigSchema, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingConfigSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
@@ -10,6 +10,7 @@ import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { agentHistory, agentSendRequest, agentsSupported, listAgents, onAgentsBridgeMessage, rewatchAgents, sendToAgent, setAgentsSender, setAgentStatusListener, watchAgent, watchedAgents as watchedAgentsList } from "./bridgeAgents";
 import { onFilesResolved, rejectAllFiles, setFilesSender } from "./bridgeFiles";
 import { labelTask, listTasks, onTasksBridgeMessage, setTasksChangedListener, setTasksSender, tasksSupported } from "./bridgeTasks";
+import { __resetSessionNames, onSessionNamesBridgeMessage, onSessionNamesChanged, renameSession, sessionNames, sessionNamesSupported, setSessionNamesSender } from "./bridgeSessionNames";
 import { deleteRecording, getRecording, listRecordings, onRecordingsBridgeMessage, recordingFrame, recordingsReadSupported, recordingsUploadSupported, setRecordingsSender, uploadRecording } from "./bridgeRecordings";
 import { menuItemsBuilt, onMenuClick, rebuildMenus, wireContextMenu, type CurrentAgents } from "./contextMenu";
 import { agentRowView, chatPageUrl } from "../pure/agents";
@@ -30,7 +31,7 @@ import { mirrorMessage, onBridgeAnswer } from "../pure/promptMirror";
 import { isPanelSender } from "../pure/uiSender";
 import { createRouter } from "./router";
 import { attachTarget, sessionHandlers } from "./sessionTools";
-import { endAllHandoffs, endHandoff, endSession, getSession, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, type Session } from "./sessions";
+import { endAllHandoffs, endHandoff, endSession, getSession, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, setSessionViewLookups, type Session } from "./sessions";
 import { createRecorder, type ActiveRecording } from "./recorder";
 import { captureMaskedFrame, placeholderFrame } from "./recordCapture";
 import { recordingWanted } from "../pure/recording";
@@ -40,7 +41,7 @@ import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, GMAIL_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Bridge connection (D4, D5, D11)
@@ -79,6 +80,7 @@ setAgentsSender((m) => bridge.send(m));
 setTasksSender((m) => bridge.send(m));
 // #172: the Replay page and the panel's Recordings list read recordings over the paired socket only.
 setRecordingsSender((m) => bridge.send(m));
+setSessionNamesSender((m) => bridge.send(m));
 // #158: the panel re-lists tasks when the bridge says one changed.
 setTasksChangedListener(() => broadcast({ type: "tasks.changed" }));
 // AD7: later delivery states go to the side panel feed, keyed by requestId.
@@ -105,6 +107,7 @@ function onBridgeMessage(msg: any) {
   if (onAgentsBridgeMessage(msg)) return;
   if (onTasksBridgeMessage(msg)) return;
   if (onRecordingsBridgeMessage(msg)) return;
+  if (onSessionNamesBridgeMessage(msg)) return;
   switch (msg?.type) {
     case "command":
       router.handle(msg).then((env) => bridge.send(env));
@@ -297,6 +300,9 @@ function recordingFor(sessionId: string) {
   return recordingWanted({ override: recordOverrides[sessionId], global: recordGlobal, bridge: recordBridge });
 }
 setRecordingLookup((id) => recordingFor(id).on);
+// #189: renamed sessions and running commands show in the panel's Sessions rows.
+setSessionViewLookups({ names: () => sessionNames(), running: (id) => (activity.running[id]?.length ?? 0) > 0 });
+onSessionNamesChanged(() => refreshSessionsView());
 
 function recordingChanged() {
   refreshBadge();
@@ -703,12 +709,19 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (!req.ok) return req.reply;
         if (!agentsSupported(FEATURES, bridge.bridgeFeatures()))
           return { type: "agent.sent", requestId: req.msg.requestId, route: "none", state: "failed", code: "NO_EXTENSION", detail: "The bridge does not support Send to agent; update @nolmak/tabagent" };
+        // #189: a message sent to an agent is activity; its row moves up.
+        sentAt[req.msg.agentId] = Date.now();
         return sendToAgent(req.msg);
       }
       case "ui.agent_history": {
         // #151: transcript pages for the chat page; only over the paired socket (AD2), never logged.
         if (!agentsSupported(FEATURES, bridge.bridgeFeatures())) return { type: "agent.history.result", requestId: "", agentId: String(msg.agentId ?? ""), ok: false, entries: [], hasMore: false, code: "NO_EXTENSION", detail: "The bridge does not support Send to agent; update @nolmak/tabagent" };
         return agentHistory({ agentId: msg.agentId, before: msg.before, limit: msg.limit });
+      }
+      case "ui.session_rename": {
+        // #189: only the user renames, from an extension page (gate above); no tool reaches this.
+        if (!sessionNamesSupported(bridge.bridgeFeatures())) return { ok: false, error: "The bridge does not support renaming sessions; update @nolmak/tabagent" };
+        return renameSession(msg.key, typeof msg.name === "string" ? msg.name : null).catch((e) => ({ ok: false, error: String((e as Error)?.message ?? e) }));
       }
       case "ui.agent_open_chat":
         return openChatTab(String(msg.agentId ?? ""));
@@ -820,6 +833,8 @@ chrome.runtime.onConnect.addListener((port) => {
 // storage, logs or the audit.
 // ---------------------------------------------------------------------------
 let activity = initialActivity;
+/** #189: when an extension page last sent each agent a message (activity for ordering). */
+const sentAt: Record<string, number> = {};
 
 async function withBrowser(agents: Agent[]): Promise<Agent[]> {
   await restoreSessions();
@@ -835,7 +850,7 @@ async function withBrowser(agents: Agent[]): Promise<Agent[]> {
         if (t) tabs[id] = { title: t.title, url: t.pendingUrl || t.url };
       }),
   );
-  return enrichAgents(agents, { sessions, tabs, activity }, Date.now());
+  return enrichAgents(agents, { sessions, tabs, activity, sentAt }, Date.now());
 }
 
 const screencasts = createScreencasts({
@@ -938,5 +953,11 @@ chrome.runtime.onInstalled.addListener(() => bridge.connect());
   advanceClock: (ms: number) => setSettingsClockOffset(ms),
   activeRecordings: () => recorder.activeSessions(),
   recordingFor: (id: string) => recordingFor(id).on,
+  sessionNames: () => sessionNames(),
+  /** #189 e2e: drop the worker's copy of the names, so only the bridge can bring them back. */
+  forgetSessionNames: () => {
+    __resetSessionNames();
+    refreshSessionsView();
+  },
 };
 export type { Status };

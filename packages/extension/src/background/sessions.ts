@@ -98,7 +98,30 @@ export async function sessionsView(): Promise<SessionView[]> {
       );
     }),
   );
-  return list.map((s) => sessionView(s, titles, recordingOf(s.id)));
+  const names = namesOf();
+  return list.map((s) => sessionView(s, titles, recordingOf(s.id), { names, running: runningOf(s.id) }));
+}
+
+/** #189: the user's session names (from the bridge) and whether a session has a command running (index.ts owns both). */
+let namesOf: () => Record<string, string> = () => ({});
+let runningOf: (sessionId: string) => boolean = () => false;
+export function setSessionViewLookups(o: { names?: () => Record<string, string>; running?: (sessionId: string) => boolean }) {
+  if (o.names) namesOf = o.names;
+  if (o.running) runningOf = o.running;
+}
+
+/** #189: activity reorders the panel's lists; re-send the view at most this often while a session is busy. */
+export const ACTIVITY_BROADCAST_MS = 2_000;
+let activityTimer: ReturnType<typeof setTimeout> | null = null;
+let lastActivityBroadcast = 0;
+function activityBroadcast() {
+  if (activityTimer) return;
+  const wait = Math.max(0, lastActivityBroadcast + ACTIVITY_BROADCAST_MS - Date.now());
+  activityTimer = setTimeout(() => {
+    activityTimer = null;
+    lastActivityBroadcast = Date.now();
+    broadcastSessions();
+  }, wait);
 }
 
 /** #171: whether a session is being recorded (index.ts owns the recording state). */
@@ -166,6 +189,8 @@ export async function getSession(meta: SessionMeta): Promise<Session> {
   } else {
     s.meta = meta;
     s.lastUsed = Date.now();
+    // #189: a tool call is activity: the panel moves this session up (throttled).
+    activityBroadcast();
   }
   return s;
 }

@@ -147,6 +147,8 @@ export class TitleReader {
   readonly projectsDir: string;
   private paths = new Map<string, string>();
   private titlesByPath = new Map<string, { size: number; mtimeMs: number; titles: TranscriptTitles }>();
+  /** #189: the transcript's mtime at the last titles() read, per session: the session's latest activity. */
+  private mtimes = new Map<string, number>();
 
   constructor(o: { projectsDir?: string } = {}) {
     this.projectsDir = o.projectsDir ?? defaultClaudeProjectsDir();
@@ -168,6 +170,8 @@ export class TitleReader {
     } catch {
       return {};
     }
+    if (this.mtimes.size >= CACHE_MAX) this.mtimes.clear();
+    this.mtimes.set(key, Math.round(st.mtimeMs));
     const hit = this.titlesByPath.get(path);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.titles;
     const tail = readTail(path, TITLE_TAIL_BYTES);
@@ -175,5 +179,10 @@ export class TitleReader {
     if (this.titlesByPath.size >= CACHE_MAX) this.titlesByPath.clear();
     this.titlesByPath.set(path, { size: st.size, mtimeMs: st.mtimeMs, titles });
     return titles;
+  }
+
+  /** #189: when the transcript was last written, as of the last titles() call for this session. */
+  lastWrite(cwd: string, sessionId: string | undefined): number | undefined {
+    return validSessionId(sessionId) ? this.mtimes.get(`${sessionId}\n${cwd}`) : undefined;
   }
 }
