@@ -10,13 +10,13 @@
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { TabAgentError } from "@tabagent/protocol";
+import { MASKING_VERSION, TabAgentError } from "@tabagent/protocol";
 import type { Runner } from "../setup";
 import { validateBucket, type S3Config } from "./s3-config";
 import { listFiles, writeZip } from "./zip";
 
 /** Bump with the extension's masking rules (RD3). A recording masked by an older version is not uploaded. */
-export const CURRENT_MASKING_VERSION = 1;
+export const CURRENT_MASKING_VERSION = MASKING_VERSION;
 export const UPLOAD_STATE_FILE = "upload.json";
 export const MANIFEST_FILE = "manifest.json";
 export const ZIP_FILE = "replay.zip";

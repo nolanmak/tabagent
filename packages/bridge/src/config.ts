@@ -26,6 +26,17 @@ export interface Config {
   maxReadBytes: number;
   /** #158: minutes of idle time that end an implicit task (default 5). */
   taskIdleMin?: number;
+  /** #171 session recording (docs/specs/session-replay.md RD7, RD12). */
+  replay?: ReplayConfig;
+}
+
+export interface ReplayConfig {
+  /** RD12: "always" records every agent session (unattended machines); default off. */
+  record?: "off" | "always";
+  /** RD7: keep recordings this many days (default 14). */
+  retentionDays?: number;
+  /** RD7: keep at most this many GB of recordings (default 2). */
+  maxGB?: number;
 }
 
 /** #158: the implicit-task idle gap in ms; a missing or bad value falls back to 5 min. */

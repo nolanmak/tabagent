@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseFlags } from "../src/args";
-import { configCommand } from "../src/commands";
+import { configCommand, recordingsCommand } from "../src/commands";
+import { newRecordingId } from "../src/recordings";
 import {
   checkPublicAccess,
   CURRENT_MASKING_VERSION,
@@ -27,7 +28,7 @@ import { findRecordingDir, recordingsS3Command } from "../src/recordings/s3-cli"
 import { normalisePrefix, readS3Config, S3_DEFAULTS, setS3Key, validateBucket, validateKmsKeyId, validateProfile, validateRegion, type S3Config } from "../src/recordings/s3-config";
 import { crc32, listFiles, writeZip } from "../src/recordings/zip";
 import { execRunner } from "../src/setup";
-import { getTool, toolsForProfiles } from "@tabagent/protocol";
+import { getTool, MASKING_VERSION, toolsForProfiles } from "@tabagent/protocol";
 import { EXT_ID, FakeExt, pairedExt, startDaemon } from "./helpers";
 
 const STUB = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "aws-stub.cjs");
@@ -487,6 +488,53 @@ describe("recording.upload on the extension socket (Replay page button)", () => 
       const e = new FakeExt(d.port, EXT_ID);
       const welcome = await e.hello({ pairCode: d.pairCode, features: [] });
       expect(welcome.features).toContain("recording.upload");
+      e.close();
+    } finally {
+      await d.stop();
+    }
+  });
+});
+
+describe("with the recording store (#171)", () => {
+  it("replay.s3.auto uploads a recording when the extension stops it, and list --json reports the upload", async () => {
+    const { d } = await startDaemon({}, home);
+    try {
+      configCommand(["replay.s3.bucket", "my-replays"]);
+      configCommand(["replay.s3.auto", "on"]);
+      const e = await pairedExt(d, undefined, ["files.resolve", "recording"]);
+      const recordingId = newRecordingId();
+      const startedAt = Date.parse("2026-11-28T10:00:00Z");
+      e.send({ type: "recording.start", recordingId, sessionId: "mcp:local:42-abc", label: "agent", startedAt, source: "session", runId: "web:turn_5", maskingVersion: MASKING_VERSION });
+      e.send({ type: "recording.step", recordingId, ts: startedAt + 10, tabId: 1, url: "https://a.test/x?token=1", tool: "nav.goto", outcome: "ok", ms: 5 });
+      e.send({ type: "recording.stop", recordingId, endedAt: startedAt + 5000 });
+      await expect.poll(() => d.uploads.size, { timeout: 5000 }).toBeGreaterThan(0);
+      await Promise.all([...d.uploads]);
+      const key = `tabagent/runs/web:turn_5/${recordingId}`;
+      expect(existsSync(bucketFile("my-replays", `${key}/manifest.json`))).toBe(true);
+      expect(existsSync(bucketFile("my-replays", `${key}/steps.jsonl`))).toBe(true);
+      const list = recordingsCommand(["list"], parseFlags(["--json", "--run", "web:turn_5"]).f);
+      expect(JSON.parse(list.out[0])).toMatchObject({ recordingId, runId: "web:turn_5", upload: { state: "uploaded", s3Uri: `s3://my-replays/${key}/` } });
+      expect(recordingsCommand(["list"], {}).out[0]).toContain(`s3://my-replays/${key}/`);
+      expect(readFileSync(join(home, "audit.jsonl"), "utf8")).toMatch(/"event":"recording.upload".*"caller":"auto"/);
+      e.close();
+    } finally {
+      await d.stop();
+    }
+  });
+
+  it("does nothing on stop when auto is off", async () => {
+    const { d } = await startDaemon({}, home);
+    try {
+      configCommand(["replay.s3.bucket", "my-replays"]);
+      const e = await pairedExt(d, undefined, ["files.resolve", "recording"]);
+      const recordingId = newRecordingId();
+      e.send({ type: "recording.start", recordingId, sessionId: "s", label: "agent", startedAt: Date.now(), source: "session", maskingVersion: MASKING_VERSION });
+      e.send({ type: "recording.stop", recordingId, endedAt: Date.now() });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(d.uploads.size).toBe(0);
+      expect(calls()).toEqual([]);
+      await d.autoUpload(recordingId);
+      expect(calls()).toEqual([]);
       e.close();
     } finally {
       await d.stop();

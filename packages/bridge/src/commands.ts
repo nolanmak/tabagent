@@ -12,6 +12,7 @@ import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
+import { recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
 import { BRIDGE_VERSION } from "./version";
 
 export interface Out {
@@ -145,6 +146,100 @@ export function tasksCommand(rest: string[], f: Flags, now = Date.now(), path = 
   );
 }
 
+// ---------------------------------------------------------------------------
+// #171: tabagent recordings
+// ---------------------------------------------------------------------------
+const RECORDINGS_USAGE = "Usage: tabagent recordings [list] [--session S] [--run R] [-n 20] [--json] | show <id> [--json] | delete <id> | prune [--dry-run] [--json] | upload <id> [--force] [--json] | share <id> [--expires 1h..7d] [--json]";
+
+function size(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function recordingRow(r: RecordingInfo, now: number): string {
+  const start = Date.parse(r.startedAt);
+  const total = (r.endedAt ? Date.parse(r.endedAt) : now) - start;
+  return `${r.startedAt.replace("T", " ").slice(0, 19)}  ${dur(total).padStart(7)}  ${String(r.stepCount).padStart(4)} steps ${String(r.frameCount).padStart(4)} frames  ${size(r.bytes).padStart(9)}  ${(r.endedAt ? "" : "recording").padEnd(9)} ${r.maskFailed ? "MASK-FAILED " : ""}${r.sessionLabel}  ${r.recordingId}${r.upload ? (r.upload.state === "uploaded" ? `  ${r.upload.s3Uri}` : "  upload failed") : ""}`;
+}
+
+/**
+ * Session recordings on this machine (RD7, RD12). Local-owner CLI only: agents get no tool that lists,
+ * reads or deletes them (RD11).
+ */
+export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; now?: number } = {}): Out {
+  const store = new RecordingStore(o.root ?? recordingsDir(), () => o.now ?? Date.now());
+  const now = o.now ?? Date.now();
+  const sub = rest[0] ?? "list";
+  if (sub === "list") {
+    const n = Number(f.n ?? 20);
+    let list = store.list();
+    if (typeof f.session === "string") list = list.filter((r) => r.sessionId === f.session);
+    if (typeof f.run === "string") list = list.filter((r) => r.runId === f.run);
+    list = list.slice(0, Number.isInteger(n) && n > 0 ? n : 20);
+    if (f.json) return ok(list.map((r) => JSON.stringify(r)));
+    if (!list.length) return ok(["No recordings. Turn recording on for a session in the TabAgent side panel (Sessions), or for all sessions in Settings."]);
+    return ok(list.map((r) => recordingRow(r, now)));
+  }
+  if (sub === "show") {
+    const r = rest[1] ? store.get(rest[1]) : null;
+    if (!r) return fail(rest[1] ? `No recording ${rest[1]}` : "Usage: tabagent recordings show <id> [--json]");
+    if (f.json) return ok([JSON.stringify({ ...r.info, manifest: r.manifest, steps: r.steps })]);
+    return ok([
+      recordingRow(r.info, now),
+      `dir: ${r.info.dir}`,
+      ...r.steps.map((s) => `  #${String(s.seq).padEnd(4)} +${dur(s.ts - Date.parse(r.manifest.startedAt)).padEnd(7)} ${(s.action ? `${s.tool}(${s.action})` : s.tool).padEnd(18)} ${s.outcome.padEnd(6)} ${s.frame ?? (s.notRecorded ? `not recorded: ${s.notRecorded}` : s.frameSkipped ? `no frame: ${s.frameSkipped}` : "")}  ${s.url}`),
+    ]);
+  }
+  if (sub === "delete") {
+    if (!rest[1]) return fail("Usage: tabagent recordings delete <id>");
+    return store.delete(rest[1]) ? ok([`Deleted ${rest[1]}.`]) : fail(`No recording ${rest[1]}`);
+  }
+  if (sub === "prune") {
+    const r = store.prune(retentionOf(loadConfig()), { dryRun: !!f["dry-run"] });
+    if (f.json) return ok([JSON.stringify({ dryRun: !!f["dry-run"], deleted: r.deleted.map((x) => x.recordingId), freedBytes: r.freedBytes, totalBytes: r.totalBytes })]);
+    const verb = f["dry-run"] ? "Would delete" : "Deleted";
+    return ok([...r.deleted.map((x) => `${verb} ${x.recordingId}  ${x.startedAt}  ${size(x.bytes)}`), `${verb} ${r.deleted.length} recording${r.deleted.length === 1 ? "" : "s"} (${size(r.freedBytes)}); ${size(r.totalBytes)} kept.`]);
+  }
+  return fail(RECORDINGS_USAGE);
+}
+
+const REPLAY_USAGE = "Usage: tabagent config replay.record off|always | replay.retentionDays <1-3650>|default | replay.maxGB <0.1-10000>|default";
+
+/** #171 RD7/RD12: `tabagent config replay.*`. The running bridge picks changes up within a few seconds. */
+export function replayConfigCommand(key: string, value: string | undefined): Out {
+  const cfg = loadConfig();
+  const replay = { ...(cfg.replay ?? {}) };
+  if (key === "replay.record") {
+    if (value !== "off" && value !== "always") return fail(REPLAY_USAGE);
+    replay.record = value;
+  } else if (key === "replay.retentionDays") {
+    if (value === "default") delete replay.retentionDays;
+    else {
+      const n = Number(value);
+      if (!value || !Number.isInteger(n) || n < 1 || n > 3650) return fail(REPLAY_USAGE);
+      replay.retentionDays = n;
+    }
+  } else if (key === "replay.maxGB") {
+    if (value === "default") delete replay.maxGB;
+    else {
+      const n = Number(value);
+      if (!value || !Number.isFinite(n) || n < 0.1 || n > 10000) return fail(REPLAY_USAGE);
+      replay.maxGB = n;
+    }
+  } else return fail(REPLAY_USAGE);
+  cfg.replay = replay;
+  saveConfig(cfg);
+  const r = retentionOf(cfg);
+  return ok([
+    recordModeOf(cfg) === "always"
+      ? "Recording: always. Every agent session is recorded (masked steps, saved under ~/.tabagent/recordings); the side panel shows a red dot while it records."
+      : "Recording: off unless turned on in the TabAgent side panel.",
+    `Retention: ${r.maxAgeMs / 86_400_000} days or ${size(r.maxBytes)}, whichever comes first.`,
+  ]);
+}
+
 export function skillCommand(rest: string[], f: Flags, src: string): Out {
   const sub = rest[0];
   if (sub === "print") return ok([readFileSync(src, "utf8")]);
@@ -212,6 +307,7 @@ export function handoffConfigCommand(key: string, value: string | undefined): Ou
 export function configCommand(rest: string[]): Out {
   if (rest[0]?.startsWith("handoff.")) return handoffConfigCommand(rest[0], rest[1]);
   if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
+  if (rest[0]?.startsWith("replay.")) return replayConfigCommand(rest[0], rest[1]);
   const cfg = loadConfig();
   const [sub, a, b] = rest;
   if (sub === "show" || !sub) {
@@ -318,6 +414,8 @@ Usage:
   tabagent audit tail [-n 50] [--follow]
   tabagent tasks [--since 7d] [-n 20] [--json]   Timed tasks from the audit log (--json: one task per line)
   tabagent tasks show <taskId> [--json]          One task's calls with durations and waits
+  tabagent recordings [list] [--session S] [--run R] [--json] | show <id> [--json] | delete <id> | prune [--dry-run]
+                                       Session recordings (masked steps; turned on in the side panel)
   tabagent settings show [--json]      Denylist, site policies, YOLO and preferences (never secrets)
   tabagent kill                        Stop every agent now (resume only from the side panel)
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
@@ -331,6 +429,8 @@ Usage:
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
   tabagent config handoff.webhook <url>|off    POST a notice with the link when a handoff starts
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
+  tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
+  tabagent config replay.retentionDays <n> | replay.maxGB <n>   Recording retention (default 14 days / 2 GB)
   tabagent config replay.s3.<key> <value>|off  S3 upload of recordings: bucket, prefix, profile, region, sse, kmsKeyId, auto
   tabagent recordings upload <id> [--force]     Upload a recording to S3 with your AWS CLI (--force: past a masking refusal)
   tabagent recordings share <id> [--expires 1h..7d]   Presigned links to an uploaded recording's replay.zip and manifest

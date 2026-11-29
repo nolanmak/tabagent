@@ -22,12 +22,14 @@ build has a fixed extension ID; the Web Store build (`TABAGENT_STORE_BUILD=1`) d
 | `npm run build` | extension then bridge | build |
 | `npm run test:release` | tests against the build: `--version`, MV3 manifest, permission justifications, example configs, `npm pack` install | build |
 | `npm run e2e` | Playwright with the real extension, bridge and an MCP client | e2e |
+| `npm run security` | phishing and prompt-injection fixtures against the real extension ([security/](security/README.md)) | security-suite |
+| `npm run security:agent -- --dry-run` | live red-team with a real agent; opt-in, spends tokens without `--dry-run`, never in CI | |
 | `npm run tool-budget` | MCP `tools/list` size per profile (core ≤ 2000, full ≤ 8000 tokens) | tool-budget |
 | `npm run docs:gen` | regenerate the tool reference and lite-mode matrix from the registry | |
 | `npm run check-versions` | npm and extension versions agree | build |
 | `npm run bench -- --dry-run` | benchmark with a scripted fake agent | (in `npm test`) |
 
-CI order: lint → typecheck → unit → build → e2e and tool-budget. Branch protection on `main`
+CI order: lint → typecheck → unit → build → e2e, security-suite and tool-budget. Branch protection on `main`
 requires all of them.
 
 ## How we build: test-first
@@ -48,7 +50,8 @@ Read the roadmap (#28) and [docs/DESIGN.md](docs/DESIGN.md) first. The rules:
    pure-module list is in `vitest.config.ts` (`EXTENSION_PURE`); put a new pure module under
    `packages/extension/src/pure/` or add it to the list. Adapters are not counted.
 8. **Security properties are tests, not prose**: each D18 gate has a test for the gated path and
-   each bypass path.
+   each bypass path. A new control, or a new way for a page to attack one, gets a case in
+   [security/](security/README.md); a control that does not hold is a `test.fail` linked to its issue.
 
 ## Adding a tool
 

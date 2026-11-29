@@ -402,6 +402,13 @@ button.session-tab { display: block; width: 100%; font-size: var(--text-sm); col
 button.session-tab:hover { color: var(--fg); background: var(--surface-2); }
 button.session-tab.active { color: var(--fg); font-weight: 500; }
 .session-label { font-weight: 550; }
+/* #171: a session being recorded. */
+.rec-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--danger); vertical-align: middle; animation: rec-pulse 1.6s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+button.rec-toggle { flex: none; }
+button.rec-toggle.on { color: var(--danger-text); }
+button.rec-toggle.on:hover { color: var(--danger-text); background: var(--danger-soft); }
 
 /* Activity feed */
 .feed { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; font-size: var(--text-xs); }

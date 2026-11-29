@@ -23,8 +23,8 @@ const alias = { "@tabagent/protocol": `${root}packages/protocol/src/index.ts` };
 export const EXTENSION_PURE = [
   "packages/extension/src/**/pure/**/*.ts",
   // DOM extractors unit-tested under happy-dom
-  "packages/extension/src/pagelib/{forms,extract}.ts",
-  "packages/extension/src/background/{snapshot,keys,refs,autowait,router,authTaint,bridgeAgents,bridgeTasks,diff,collapse,frames,screenshot-plan,dialogs,policy,sensitive,redact,wait,find,form,lite,screencast}.ts",
+  "packages/extension/src/pagelib/{forms,extract,recordMask}.ts",
+  "packages/extension/src/background/{snapshot,keys,refs,autowait,router,authTaint,bridgeAgents,bridgeTasks,diff,collapse,frames,screenshot-plan,dialogs,policy,sensitive,redact,wait,find,form,lite,screencast,recorder}.ts",
 ];
 
 export default defineConfig({
@@ -36,7 +36,7 @@ export default defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["packages/*/test/**/*.test.ts", "bench/test/**/*.test.ts", "scripts/test/**/*.test.ts", "test/unit/**/*.test.ts"],
+          include: ["packages/*/test/**/*.test.ts", "bench/test/**/*.test.ts", "scripts/test/**/*.test.ts", "test/unit/**/*.test.ts", "security/agent/test/**/*.test.ts"],
         },
       },
       {

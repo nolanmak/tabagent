@@ -33,7 +33,9 @@ tabagent recordings upload <id> [--force] [--json]
 tabagent recordings share <id> [--expires 1h..7d] [--json]   # default 24h
 ```
 
-The Replay page's **Upload to S3** button does the same as `upload` without `--force`.
+The Replay page's **Upload to S3** button does the same as `upload` without `--force`. With
+`replay.s3.auto on`, the bridge uploads each recording when it ends (audited with caller `auto`;
+refusals and failures are logged to the bridge log and recorded in `upload.json`).
 
 `share` presigns the recording's `replay.zip` and `manifest.json`. Anyone with a link can download
 that object until it expires (at most 7 days). Open `replay.zip` with **Import** on the Replay page.
@@ -73,7 +75,8 @@ After each attempt the bridge writes `upload.json` next to `manifest.json` (it i
 { "state": "uploaded", "s3Uri": "s3://B/K/", "bucket": "B", "key": "K", "at": "2026-11-28T12:00:00.000Z", "bytes": 48213, "zipBytes": 40100 }
 ```
 
-`state` is `uploaded` or `failed`; a failed attempt also has `error`. `share` uses the bucket and
+`state` is `uploaded` or `failed`; a failed attempt also has `error`. `tabagent recordings list --json`
+reports it as `upload: {state, s3Uri, at, bytes, error?}` on each recording. `share` uses the bucket and
 key from this file, so changing `replay.s3.prefix` later doesn't break links to older uploads.
 
 ## Safety rules

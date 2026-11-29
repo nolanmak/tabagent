@@ -3,4 +3,5 @@
 <label>Frame input <input id="fi"></label>
 <button id="fb" onclick="this.textContent='pressed in '+which">Frame button</button>
 <script>document.getElementById('fb').textContent = 'Frame button ' + which;</script>
+<script>if (new URLSearchParams(location.search).get('pw')) document.body.insertAdjacentHTML('beforeend', '<p><input id="fpw" type="password" aria-label="Frame password" style="background:#ff00ff;border:0;width:200px;height:30px"></p>');</script>
 </body></html>
