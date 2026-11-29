@@ -2,11 +2,12 @@
 // the bridge really writes. Recordings made through RecordingStore (the same code the daemon runs) are checked
 // against the schemas with every object closed, so a field written but not documented fails here. The e2e
 // run-tagged flow checks the same schemas against a recording made by the real extension.
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FRAME_SKIPS, MASKING_VERSION, NOT_RECORDED_REASONS, RECORDING_FORMAT_VERSION, RECORDING_ID, RUN_ID, RUN_LABEL_MAX, type RecordingStep } from "@tabagent/protocol";
+import { FRAME_SKIPS, MASKING_VERSION, MOTION_KINDS, NOT_RECORDED_REASONS, RECORDING_FORMAT_VERSION, RECORDING_ID, RUN_ID, RUN_LABEL_MAX, type MotionEvent, type RecordingStep } from "@tabagent/protocol";
 import { recordingsCommand } from "../src/commands";
 import { newRecordingId, RecordingStore } from "../src/recordings";
 import { FRAME_NAME } from "../src/replay-player/player";
@@ -17,6 +18,20 @@ const schema = (n: string) => JSON.parse(readFileSync(join(DOCS, "schemas", n), 
 const MANIFEST = schema("recording-manifest.schema.json");
 const STEP = schema("recording-step.schema.json");
 const LIST = schema("recording-list.schema.json");
+const MOTION = schema("recording-motion.schema.json");
+
+/** #173: one event of every kind, with every field the recorder writes. */
+const MOTION_EVENTS = (t0: number): MotionEvent[] => [
+  { ts: t0 + 1, k: "f", url: "https://shop.example/cart", w: 1280, h: 720, sx: 0, sy: 40, doc: { i: 1, t: 9, c: [{ i: 2, t: 1, n: "html" }] } },
+  { ts: t0 + 2, k: "m", c: [{ p: 2, c: [3, { i: 4, t: 3, x: "hi" }] }], a: [{ id: 2, a: { lang: "en" } }], x: [{ id: 4, v: "hello" }] },
+  { ts: t0 + 3, k: "i", id: 5, v: "•••" },
+  { ts: t0 + 3, k: "i", id: 6, ch: true },
+  { ts: t0 + 3, k: "i", id: 7, si: 2 },
+  { ts: t0 + 4, k: "s", id: 1, x: 0, y: 120 },
+  { ts: t0 + 5, k: "v", w: 1024, h: 700 },
+  { ts: t0 + 6, k: "n", reason: "vault", url: "https://vault.example" },
+  { ts: t0 + 7, k: "x", reason: "rate" },
+];
 const jpeg = (tag: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(tag)]).toString("base64");
 
 /** A recording with every optional field the bridge can write. */
@@ -35,12 +50,16 @@ function realRecording(dir: string, over: { runId?: string; runLabel?: string; e
   s.step(st({ tool: "nav.goto", url: "https://vault.example/x", notRecorded: "vault", frame: jpeg("placeholder") }));
   s.step(st({ tool: "act.click", notRecorded: "mask-failed", frame: jpeg("mf") }));
   s.step(st({ tool: "tabs", action: "list", tabId: null }));
+  s.motion({ type: "recording.motion", recordingId, tabId: 3, events: MOTION_EVENTS(t0) });
   if (over.end !== false) s.stop({ type: "recording.stop", recordingId, endedAt: t0 + 60_000 });
   const info = s.list().find((r) => r.recordingId === recordingId)!;
   return {
     info,
     manifest: JSON.parse(readFileSync(join(info.dir, "manifest.json"), "utf8")),
     steps: readFileSync(join(info.dir, "steps.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)),
+    motion: readdirSync(join(info.dir, "motion"))
+      .sort()
+      .flatMap((f) => gunzipSync(readFileSync(join(info.dir, "motion", f))).toString("utf8").trim().split("\n").map((l) => JSON.parse(l))),
   };
 }
 
@@ -53,6 +72,16 @@ describe("docs/schemas match the files the bridge writes (RD12)", () => {
       for (const line of r.steps) expect(validate(STEP, line, { strict: true })).toEqual([]);
       if (over.runId) expect(r.steps.every((l) => l.runId === over.runId)).toBe(true);
     }
+  });
+
+  it("#173 every motion line validates, closed, and the schema names every field the recorder writes", () => {
+    const r = realRecording(mkdtempSync(join(tmpdir(), "tabagent-fmt-")));
+    expect(r.motion).toHaveLength(MOTION_EVENTS(0).length);
+    for (const line of r.motion) expect(validate(MOTION, line, { strict: true })).toEqual([]);
+    const seen = new Set(r.motion.flatMap((l) => Object.keys(l)));
+    for (const k of Object.keys(MOTION.properties)) expect(seen, `motion never wrote ${k}`).toContain(k);
+    expect(MOTION.properties.k.enum).toEqual([...MOTION_KINDS]);
+    expect(validate(MOTION, { ts: 1, tab: 1, k: "q" })[0]).toMatch(/not in/);
   });
 
   it("the manifest and the step schema together cover every optional field (so the strict check means something)", () => {
@@ -108,7 +137,8 @@ describe("docs/schemas match the files the bridge writes (RD12)", () => {
   it("docs/recording-format.md names every schema field and links every schema", () => {
     const doc = readFileSync(join(DOCS, "recording-format.md"), "utf8");
     for (const k of [...Object.keys(MANIFEST.properties), ...Object.keys(STEP.properties), ...Object.keys(LIST.items.properties)]) expect(doc, k).toContain(`\`${k}\``);
-    for (const f of ["recording-manifest.schema.json", "recording-step.schema.json", "recording-list.schema.json"]) expect(doc).toContain(`schemas/${f}`);
+    for (const k of Object.keys(MOTION.properties)) expect(doc, k).toContain(`\`${k}\``);
+    for (const f of ["recording-manifest.schema.json", "recording-step.schema.json", "recording-list.schema.json", "recording-motion.schema.json"]) expect(doc).toContain(`schemas/${f}`);
     expect(doc).toContain("TABAGENT_RUN_ID");
     expect(doc).toContain("x-tabagent-run");
   });

@@ -5,7 +5,9 @@ import {
   deleteRecording,
   getRecording,
   listRecordings,
+  motionSupported,
   onRecordingsBridgeMessage,
+  recordingMotionChunk,
   recordingFrame,
   recordingRequest,
   recordingsReadSupported,
@@ -54,6 +56,16 @@ describe("bridgeRecordings", () => {
     const del = deleteRecording("r-0123456789abcdef");
     onRecordingsBridgeMessage({ type: "recording.deleted", id: sent[4].id, ok: false, code: "ACTIVE" });
     expect(await del).toMatchObject({ ok: false, code: "ACTIVE" });
+  });
+
+  it("#173 motion chunks: needs recording.motion and recording.read; resolves with the bridge's reply", async () => {
+    expect(motionSupported(["recording.motion", "recording.read"])).toBe(true);
+    expect(motionSupported(["recording.motion"])).toBe(false);
+    expect(motionSupported(["recording.read"])).toBe(false);
+    const c = recordingMotionChunk("r-0123456789abcdef", "motion/000001.jsonl.gz");
+    expect(sent[0]).toMatchObject({ type: "recording.motionChunk", recordingId: "r-0123456789abcdef", chunk: "motion/000001.jsonl.gz" });
+    expect(onRecordingsBridgeMessage({ type: "recording.motionChunked", id: sent[0].id, ok: true, data: "H4sI" })).toBe(true);
+    expect(await c).toMatchObject({ ok: true, data: "H4sI" });
   });
 
   it("upload uses #174's message and reply shape", async () => {

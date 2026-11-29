@@ -8,6 +8,8 @@ export type Status = "unpaired" | "connecting" | "connected" | "disconnected" | 
 
 export interface WsLike {
   readyState: number;
+  /** Bytes queued but not yet sent (#173 backpressure). */
+  bufferedAmount?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
   onopen: ((ev?: unknown) => void) | null;
@@ -251,5 +253,7 @@ export function createBridgeClient(d: BridgeClientDeps) {
     lastError: () => lastError,
     connected: () => status === "connected",
     bridgeFeatures: () => (welcomed ? [...bridgeFeatures] : []),
+    /** #173: bytes waiting in the socket; motion skips a drain while this is high. */
+    buffered: () => (ws && ws.readyState === OPEN ? Number(ws.bufferedAmount ?? 0) : 0),
   };
 }

@@ -1,0 +1,26 @@
+<!doctype html><html><head><title>Motion fixture</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #fff; }
+  label, input, button { display: block; margin: 8px 16px; }
+  .tall { height: 3000px; background: linear-gradient(#fff, #e0f2fe); }
+</style></head><body>
+<h1 id="h">Motion fixture</h1>
+<label for="pw">Password</label><input id="pw" type="password" name="password">
+<label for="card">Card number</label><input id="card" autocomplete="cc-number" name="cc">
+<label for="note">Note</label><input id="note" name="note">
+<div id="secret" data-tabagent-mask>account SECRETTEXT-1234</div>
+<button id="add" type="button" onclick="const li = document.createElement('li'); li.textContent = 'added item'; document.getElementById('list').appendChild(li)">Add item</button>
+<ul id="list"></ul>
+<img id="img" src="/missing.png?sig=SIGNED-QUERY" alt="" width="10" height="10">
+<a id="next" href="motion-2.html">Next page</a>
+<div class="tall"></div>
+<script>
+  // Runs on the real page. In a replay it would announce itself: it must never run there (RD8).
+  window.__marker = "INLINE-SCRIPT-MARKER";
+  if (location.protocol === "about:") {
+    try { parent.__replayScriptRan = true; } catch (e) {}
+    document.title = "SCRIPT RAN IN REPLAY";
+  }
+</script>
+<img id="probe" src="data:," alt="" onerror="if (location.protocol === 'about:') { try { parent.__replayScriptRan = true; } catch (e) {} }">
+</body></html>

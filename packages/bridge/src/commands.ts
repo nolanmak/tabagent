@@ -13,7 +13,7 @@ import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
 import { auditFiles, taskLogFromFiles } from "./tasks";
-import { listEntry, recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
+import { listEntry, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, recordingsDir, retentionOf, type RecordingInfo } from "./recordings";
 import { claudeSessionIdOf } from "./agents/remote";
 import { resolveSessionKey, SessionNameStore } from "./sessionNames";
 import { BRIDGE_VERSION } from "./version";
@@ -223,7 +223,7 @@ export function recordingsCommand(rest: string[], f: Flags, o: { root?: string; 
   return fail(RECORDINGS_USAGE);
 }
 
-const REPLAY_USAGE = "Usage: tabagent config replay.record off|always | replay.retentionDays <1-3650>|default | replay.maxGB <0.1-10000>|default";
+const REPLAY_USAGE = "Usage: tabagent config replay.record off|always | replay.motion off|on | replay.retentionDays <1-3650>|default | replay.maxGB <0.1-10000>|default | replay.motionMaxMB <1-10000>|default";
 
 /** #171 RD7/RD12: `tabagent config replay.*`. The running bridge picks changes up within a few seconds. */
 export function replayConfigCommand(key: string, value: string | undefined): Out {
@@ -232,6 +232,16 @@ export function replayConfigCommand(key: string, value: string | undefined): Out
   if (key === "replay.record") {
     if (value !== "off" && value !== "always") return fail(REPLAY_USAGE);
     replay.record = value;
+  } else if (key === "replay.motion") {
+    if (value !== "off" && value !== "on") return fail(REPLAY_USAGE);
+    replay.motion = value;
+  } else if (key === "replay.motionMaxMB") {
+    if (value === "default") delete replay.motionMaxMB;
+    else {
+      const n = Number(value);
+      if (!value || !Number.isFinite(n) || n < 1 || n > 10000) return fail(REPLAY_USAGE);
+      replay.motionMaxMB = n;
+    }
   } else if (key === "replay.retentionDays") {
     if (value === "default") delete replay.retentionDays;
     else {
@@ -255,6 +265,9 @@ export function replayConfigCommand(key: string, value: string | undefined): Out
       ? "Recording: always. Every agent session is recorded (masked steps, saved under ~/.tabagent/recordings); the side panel shows a red dot while it records."
       : "Recording: off unless turned on in the TabAgent side panel.",
     `Retention: ${r.maxAgeMs / 86_400_000} days or ${size(r.maxBytes)}, whichever comes first.`,
+    motionModeOf(cfg)
+      ? `Motion: on. Recordings also keep a masked DOM replay, at most ${size(motionMaxBytesOf(cfg))} each.`
+      : `Motion: off unless "Steps + motion" is on in the side panel (at most ${size(motionMaxBytesOf(cfg))} per recording).`,
   ]);
 }
 
@@ -488,6 +501,8 @@ Usage:
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
   tabagent config gmail.allow on|off   Let agents use Gmail: read, write, reply (default off; every send still asks)
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
+  tabagent config replay.motion off|on         Recordings also keep motion, a masked DOM replay (default off)
+  tabagent config replay.motionMaxMB <n>       Motion kept per recording (default 50 MB)
   tabagent config replay.retentionDays <n> | replay.maxGB <n>   Recording retention (default 14 days / 2 GB)
   tabagent config replay.s3.<key> <value>|off  S3 upload of recordings: bucket, prefix, profile, region, sse, kmsKeyId, auto
   tabagent recordings upload <id> [--force]     Upload a recording to S3 with your AWS CLI (--force: past a masking refusal)

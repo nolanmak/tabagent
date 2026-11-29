@@ -767,6 +767,10 @@ button.rp-step.current { background: var(--surface); box-shadow: var(--shadow-sm
 .rp-frame { margin: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .rp-frame img { display: block; max-width: 100%; max-height: calc(100vh - 230px); object-fit: contain; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); transition: opacity var(--dur) var(--ease); }
 .rp-frame.stale img { opacity: .55; }
+/* #173 motion: the recorded page, rebuilt in a sandboxed iframe and scaled to fit */
+.rp-motion { position: relative; overflow: hidden; max-width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.rp-motion iframe { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; border: 0; }
+.rp-res { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap; }
 .rp-placeholder { width: min(100%, 640px); aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; padding: var(--s-4); text-align: center; color: var(--muted); font-size: var(--text-sm); border: 1px dashed var(--border-strong); border-radius: var(--radius); background: repeating-linear-gradient(135deg, var(--surface-2) 0 10px, var(--bg) 10px 20px); }
 .rp-caption { max-width: 100%; text-align: center; font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
 .rp-controls { flex: none; padding: 8px var(--s-6) 10px; border-top: 1px solid var(--border); background: var(--surface); min-width: 0; }

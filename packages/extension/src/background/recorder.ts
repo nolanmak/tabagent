@@ -163,6 +163,11 @@ export function createRecorder(deps: RecorderDeps) {
       return Object.keys(await state());
     },
 
+    /** #173: the recording each session is writing now (motion streams into it). */
+    async active(): Promise<Record<string, ActiveRecording>> {
+      return { ...(await state()) };
+    },
+
     forgetTab(tabId: number) {
       rate.forget(tabId);
     },

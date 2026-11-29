@@ -39,6 +39,8 @@ import {
   TasksLabelSchema,
   TasksListSchema,
   type TaskOutcome,
+  MOTION_FEATURE,
+  RecordingMotionSchema,
   RECORDING_FEATURE,
   RECORDING_READ_FEATURE,
   GMAIL_FEATURE,
@@ -69,7 +71,7 @@ import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
-import { recordModeOf, RecordingStore, retentionOf } from "./recordings";
+import { motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, retentionOf } from "./recordings";
 import { gmailAllowOf, saveGmailAllow } from "./gmail";
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
@@ -142,7 +144,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -210,6 +212,10 @@ export class Daemon {
   /** #189: names the user gave sessions; read by the panel, the recordings list and the Replay page. */
   readonly sessionNames: SessionNameStore;
   private recordMode: RecordMode = "off";
+  /** #173: config replay.motion. */
+  private motionMode = false;
+  /** #173: recordings whose motion cap was already audited. */
+  private cappedNotified = new Set<string>();
   /** #188: config gmail.allow (null = not set). */
   private gmailAllow: boolean | null = null;
   /** RD12: the run tag each session last carried (x-tabagent-run), keyed by SessionMeta.id. */
@@ -239,6 +245,8 @@ export class Daemon {
     this.recordings = opts.recordings ?? new RecordingStore();
     this.sessionNames = opts.sessionNames ?? new SessionNameStore();
     this.recordMode = recordModeOf(cfg);
+    this.motionMode = motionModeOf(cfg);
+    this.recordings.motionMaxBytes = motionMaxBytesOf(cfg);
     this.gmailAllow = gmailAllowOf(cfg);
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
     this.captcha = createCaptcha({ log: this.log, now: this.now, ...opts.captcha, inFlight: (id) => this.pending.get(id), audit: this.audit });
@@ -321,7 +329,7 @@ export class Daemon {
   /** #171: recording.start / step / stop from the paired extension. Frames arrive already masked (RD3). */
   private onRecordingMessage(msg: unknown): boolean {
     const t = (msg as { type?: unknown })?.type;
-    if (t !== "recording.start" && t !== "recording.step" && t !== "recording.stop") return false;
+    if (t !== "recording.start" && t !== "recording.step" && t !== "recording.stop" && t !== "recording.motion") return false;
     try {
       const start = RecordingStartSchema.safeParse(msg);
       if (start.success) {
@@ -335,6 +343,19 @@ export class Daemon {
       const step = RecordingStepSchema.safeParse(msg);
       if (step.success) {
         this.recordings.step(step.data);
+        return true;
+      }
+      // #173: a batch of motion events, masked in the tab. Past the recording's cap the extension is told to stop.
+      const motion = RecordingMotionSchema.safeParse(msg);
+      if (motion.success) {
+        const r = this.recordings.motion(motion.data);
+        if (r.capped && this.ext) {
+          if (!this.cappedNotified.has(motion.data.recordingId)) {
+            this.cappedNotified.add(motion.data.recordingId);
+            this.audit.event("recording.motion_capped", { recordingId: motion.data.recordingId, maxBytes: this.recordings.motionMaxBytes }, { caller: "bridge" });
+          }
+          this.sendTo(this.ext.ws, { type: "recording.motionCapped", recordingId: motion.data.recordingId, reason: "size" });
+        }
         return true;
       }
       const stop = RecordingStopSchema.safeParse(msg);
@@ -399,7 +420,7 @@ export class Daemon {
 
   /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
   private sendRecordingConfig() {
-    if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode });
+    if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode, motion: this.motionMode });
   }
 
   /** #188: tell a Gmail-capable extension the bridge's gmail.allow. */
@@ -899,8 +920,11 @@ export class Daemon {
       this.cfg.taskIdleMin = raw.taskIdleMin;
       this.cfg.replay = raw.replay && typeof raw.replay === "object" ? raw.replay : undefined;
       const mode = recordModeOf(this.cfg);
-      if (mode !== this.recordMode) {
+      const motion = motionModeOf(this.cfg);
+      this.recordings.motionMaxBytes = motionMaxBytesOf(this.cfg);
+      if (mode !== this.recordMode || motion !== this.motionMode) {
         this.recordMode = mode;
+        this.motionMode = motion;
         this.sendRecordingConfig();
       }
       // #188: `tabagent config gmail.allow on|off` reaches the extension without waiting for a request.

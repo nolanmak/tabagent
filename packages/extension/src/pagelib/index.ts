@@ -9,6 +9,7 @@ import { extractLinks, extractSchema, extractTable, markdown, nextControl, stora
 
 import { authApi, isAuthMasked } from "./auth";
 import { recordMaskRects } from "./recordMask";
+import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
 import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
@@ -1125,6 +1126,22 @@ async function callLite(_self: unknown, name: string, id: number | null, docId: 
   return { value: r.value, ids: r.elements.map((e) => (e ? liteId(e) : -1)), docId: DOC_ID };
 }
 
+// #173 Motion recording: one recorder per document (this world goes away with the document).
+let motion: MotionRecorder | null = null;
+function motionStart() {
+  motion ??= createMotionRecorder({ doc: document, filled: isAuthMasked });
+  return { events: motion.start(), url: location.href };
+}
+function motionDrain() {
+  if (!motion) return { running: false, url: location.href };
+  return { running: true, events: motion.drain(), url: location.href };
+}
+function motionStop() {
+  motion?.stop();
+  motion = null;
+  return true;
+}
+
 const api = {
   ...authApi, // M6 auth (pagelib/auth.ts)
   ...captchaApi, // #61 CAPTCHA (pagelib/captcha.ts)
@@ -1188,6 +1205,10 @@ const api = {
   hideOverlay,
   // #171 recording masks (read-only)
   recordMaskRects: (_self: unknown, ...extra: El[]) => recordMaskRects(document, isAuthMasked, extra),
+  // #173 motion recording (read-only observers in this isolated world)
+  motionStart,
+  motionDrain,
+  motionStop,
   // lite mode
   syntheticDragTo,
   syntheticClick,

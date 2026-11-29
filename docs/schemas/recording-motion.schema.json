@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nolanmak/tabagent/blob/main/docs/schemas/recording-motion.schema.json",
+  "title": "TabAgent motion/NNNNNN.jsonl.gz line",
+  "description": "One line of a gunzipped motion chunk (formatVersion 1). `k` says which fields are present; see docs/recording-format.md. Readers must ignore fields and kinds they do not know.",
+  "type": "object",
+  "required": [
+    "ts",
+    "tab",
+    "k"
+  ],
+  "properties": {
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Epoch ms in the recorded tab."
+    },
+    "tab": {
+      "type": "integer",
+      "description": "Chrome tab id (the same as steps.jsonl tabId)."
+    },
+    "k": {
+      "enum": [
+        "f",
+        "m",
+        "i",
+        "s",
+        "v",
+        "n",
+        "x"
+      ],
+      "description": "f full snapshot, m mutations, i input value, s scroll, v viewport, n not recorded, x motion stopped."
+    },
+    "url": {
+      "type": "string",
+      "description": "f: page URL, origin + path. n: origin only."
+    },
+    "w": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "f, v: viewport width in CSS px."
+    },
+    "h": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "f, v: viewport height in CSS px."
+    },
+    "sx": {
+      "type": "integer",
+      "description": "f: window scroll x."
+    },
+    "sy": {
+      "type": "integer",
+      "description": "f: window scroll y."
+    },
+    "doc": {
+      "type": "object",
+      "description": "f: the document as a node tree (see Nodes in docs/recording-format.md)."
+    },
+    "c": {
+      "type": "array",
+      "description": "m: new child lists, {p, c: [node id or new node, ...]}."
+    },
+    "a": {
+      "type": "array",
+      "description": "m: replaced attribute sets, {id, a: {name: value}}."
+    },
+    "x": {
+      "type": [
+        "array",
+        "integer"
+      ],
+      "description": "m: new text, {id, v}. s: scroll x."
+    },
+    "y": {
+      "type": "integer",
+      "description": "s: scroll y."
+    },
+    "id": {
+      "type": "integer",
+      "description": "i, s: the node."
+    },
+    "v": {
+      "type": "string",
+      "description": "i: the field's value (masked fields: •••)."
+    },
+    "ch": {
+      "type": "boolean",
+      "description": "i: checked."
+    },
+    "si": {
+      "type": "integer",
+      "description": "i: selectedIndex."
+    },
+    "reason": {
+      "type": "string",
+      "description": "n: denylisted, vault or hard-denied. x: rate, size or error."
+    }
+  }
+}

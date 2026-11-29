@@ -45,13 +45,16 @@ test.afterAll(async ({ h }) => {
 
 test("recording off (the default): an agent flow writes nothing", async ({ h }) => {
   await h.trustFixtures();
+  // Specs in one worker share a harness and its TABAGENT_HOME: recordings of earlier specs may be there already.
+  const before = store(h).list().map((r) => r.recordingId);
   const c = await h.mcp({ label: "rec-off" });
   await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?off=1` });
   const snap = await h.ok(c, "page.snapshot");
   await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Change background"/) });
   await h.ok(c, "session.end");
   await sleep(300);
-  expect(store(h).list()).toEqual([]);
+  expect(recordingsOf(h, "rec-off")).toEqual([]);
+  expect(store(h).list().map((r) => r.recordingId)).toEqual(before);
   await c.close();
 });
 

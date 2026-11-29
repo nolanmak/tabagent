@@ -541,3 +541,20 @@ describe("with the recording store (#171)", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+describe("#173 motion travels with the recording", () => {
+  it("motion/*.jsonl.gz is uploaded with the folder and is inside replay.zip", async () => {
+    const dir = recording({ id: "rec-m", manifest: { modes: ["steps", "motion"], motion: { chunks: 2, events: 3, bytes: 20 } } });
+    mkdirSync(join(dir, "motion"));
+    writeFileSync(join(dir, "motion", "000001.jsonl.gz"), Buffer.from([0x1f, 0x8b, 1, 2]));
+    writeFileSync(join(dir, "motion", "000002.jsonl.gz"), Buffer.from([0x1f, 0x8b, 3, 4]));
+    const r = await uploadRecording(dir, { cfg: cfg(), caller: "cli" }, deps());
+    const key = "tabagent/sessions/s-1/rec-m";
+    for (const f of ["motion/000001.jsonl.gz", "motion/000002.jsonl.gz"]) expect(existsSync(bucketFile("my-replays", `${key}/${f}`)), f).toBe(true);
+    const zip = unzip(readFileSync(bucketFile("my-replays", `${key}/replay.zip`)));
+    expect([...zip.keys()]).toEqual(["frames/000001.jpg", "manifest.json", "motion/000001.jsonl.gz", "motion/000002.jsonl.gz", "steps.jsonl"]);
+    expect(zip.get("motion/000002.jsonl.gz")).toEqual(Buffer.from([0x1f, 0x8b, 3, 4]));
+    expect(r.bytes).toBeGreaterThan(0);
+  });
+});

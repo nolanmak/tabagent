@@ -51,6 +51,7 @@ const PROTECTED: Record<string, { code: "PERMISSION_DENIED"; hint: string }> = {
   port: { code: "PERMISSION_DENIED", hint: "The port is set when pairing (`tabagent config set port`)." },
   outsideApprovals: { code: "PERMISSION_DENIED", hint: "Answering prompts from Touch ID or the phone page is turned on or off only by the user, in the TabAgent side panel." },
   recordSessions: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
+  recordMotion: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
   allowGmail: { code: "PERMISSION_DENIED", hint: GMAIL_HINT },
   gmail: { code: "PERMISSION_DENIED", hint: GMAIL_HINT },
   "gmail.allow": { code: "PERMISSION_DENIED", hint: GMAIL_HINT },

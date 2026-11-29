@@ -44,6 +44,8 @@ export interface StoredShape {
   outsideApprovals: boolean;
   /** #171 RD2: record every agent session (masked steps to the bridge). Panel-only, off by default. */
   recordSessions: boolean;
+  /** #173 RD6: recordings also keep motion (a masked DOM recording). Panel-only, off by default. */
+  recordMotion: boolean;
   /**
    * #188: mail.google.com is open to agents. Set only by the panel toggle or the bridge config
    * (`tabagent config gmail.allow on|off`), never by an agent tool. Off by default.
@@ -66,6 +68,7 @@ export const DEFAULTS: StoredShape = {
   liteSites: [],
   outsideApprovals: false,
   recordSessions: false,
+  recordMotion: false,
   allowGmail: false,
 };
 
@@ -132,12 +135,13 @@ export function migrateSettings(raw: Record<string, unknown> | undefined | null)
     liteSites: Array.isArray(r.liteSites) ? r.liteSites.filter((x: unknown) => typeof x === "string") : [],
     outsideApprovals: r.outsideApprovals === true,
     recordSessions: r.recordSessions === true,
+    recordMotion: r.recordMotion === true,
     allowGmail: r.allowGmail === true,
   };
 }
 
 /** Settings whose change is written to the bridge audit log (review M1). */
-const AUDITED = ["devAllowSensitive", "yolo", "outsideApprovals", "recordSessions"] as const;
+const AUDITED = ["devAllowSensitive", "yolo", "outsideApprovals", "recordSessions", "recordMotion"] as const;
 
 export type SettingsAuditEvent = { event: "settings.changed" | "policy.gmail_change"; data: Record<string, boolean | string> };
 

@@ -592,6 +592,39 @@ export class CdpTab {
     }
   }
 
+  /**
+   * #173: call a pagelib function that returns plain data, by value, in an object group of its own, so a
+   * motion drain running next to an agent's pagelib call never releases that call's objects.
+   */
+  async pagelibValue(frameKey: string, name: string, args: unknown[], attempt = 0): Promise<unknown> {
+    const [sid] = splitKey(frameKey);
+    try {
+      const ctx = await this.isolatedContext(frameKey);
+      const r = await this.send<any>(
+        "Runtime.callFunctionOn",
+        {
+          functionDeclaration: "async function(__n, __a){ return (await globalThis.__ta.invoke(null, __n, __a)).value; }",
+          executionContextId: ctx,
+          arguments: [{ value: name }, { value: args }],
+          returnByValue: true,
+          awaitPromise: true,
+          objectGroup: "ta-value",
+        },
+        sid,
+      );
+      if (r.exceptionDetails) throw new Error(String(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text).split("\n")[0]);
+      return r.result?.value;
+    } catch (e) {
+      const msg = String((e as Error).message ?? e);
+      if (attempt < 2 && /Cannot find context|context with specified id|Execution context was destroyed|Inspected target navigated|No frame with given id|Cannot find execution context/i.test(msg)) {
+        this.contexts.delete(frameKey);
+        await sleep(100);
+        return this.pagelibValue(frameKey, name, args, attempt + 1);
+      }
+      throw e;
+    }
+  }
+
   /** Evaluate in the main world of the top frame. */
   async evalMain(expression: string, awaitPromise = true): Promise<any> {
     this.assertNoDialog();

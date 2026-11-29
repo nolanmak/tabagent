@@ -15,12 +15,18 @@
 // Safety: everything from the recording is untrusted. Text is set with textContent only (never HTML), frame
 // names must match frames/NNNNNN.jpg before frameUrl ever sees them, and a frame URL must be http(s), blob:
 // or a data:image URL, shown in an <img> (which cannot run script). The UI lives in a shadow root, so host
-// styles and the player's styles don't leak into each other. Motion recordings (R3) will play in a sandboxed
-// iframe with scripts disabled; the `motion` option is reserved for that and is ignored until then.
+// styles and the player's styles don't leak into each other.
+//
+// #173 motion: a recording whose manifest has `motion` is rebuilt, step by step and smoothly between steps
+// while playing, inside an iframe sandboxed without allow-scripts whose srcdoc carries a CSP meta with no
+// script, no connections and no frames (protocol/motion-replay.ts). Every attribute and text from the file
+// is sanitised again before it is set; chunk names must match motion/NNNNNN.jsonl.gz.
+import { createMotionFrame, fitScale, motionChunkText, MotionTimeline } from "../../../protocol/src/motion-replay";
+import { MOTION_CHUNK_PATH, motionChunkName, motionMoment, parseMotionText, type MotionLine } from "../../../protocol/src/motion";
 
 /** Highest manifest formatVersion this player understands (docs/recording-format.md). */
 export const PLAYER_FORMAT_VERSION = 1;
-export const PLAYER_VERSION = "1.0.0";
+export const PLAYER_VERSION = "1.1.0";
 
 /** Same rule as the bridge writes (RD4): frames/ plus a six-digit step number. */
 export const FRAME_NAME = /^frames\/\d{6}\.jpg$/;
@@ -66,8 +72,17 @@ export interface MountOptions {
   stepsUrl?: string;
   /** URL of a frame, given its relative name ("frames/000001.jpg"). Default: resolved next to manifestUrl. */
   frameUrl?: (name: string) => string | null | undefined;
-  /** Reserved for motion playback (R3): the URL of motion/<tabId>.jsonl.gz. Ignored by this version. */
-  motion?: { url: (tabId: number) => string };
+  /**
+   * Motion playback (#173). `url(name)` gives the URL of a chunk, name being "motion/000001.jsonl.gz" (default:
+   * next to manifestUrl). Or pass `lines` (parsed lines, or chunk texts) to skip fetching. `false` shows steps only.
+   */
+  motion?: false | { url?: (name: string) => string | null | undefined; lines?: MotionLine[] | string | string[] };
+  /**
+   * Let the rebuilt page load its images, styles and fonts from the recorded site. Default false: a recorded
+   * page can plant URLs (beacons, path-only GET actions) that would fire, with the viewer's cookies, every time
+   * anyone watches. Turn it on only for a recording you trust.
+   */
+  resources?: boolean;
   /** Step index to open at (default 0). */
   start?: number;
   /** Render into a shadow root (default true). With false, style the classes yourself (replay-player.css). */
@@ -132,6 +147,54 @@ export function safeFrameUrl(name: string | undefined, frameUrl: (n: string) => 
   } catch {
     return null;
   }
+}
+
+/** A motion chunk URL the player will fetch, or null. Only motion/NNNNNN.jsonl.gz names, http(s), blob or data URLs. */
+export function safeChunkUrl(name: string, url: (n: string) => string | null | undefined): string | null {
+  if (!MOTION_CHUNK_PATH.test(name)) return null;
+  let u: string | null | undefined;
+  try {
+    u = url(name);
+  } catch {
+    return null;
+  }
+  if (typeof u !== "string" || !u) return null;
+  if (/^data:/i.test(u)) return u;
+  try {
+    const p = new URL(u, globalThis.location?.href);
+    return p.protocol === "https:" || p.protocol === "http:" || p.protocol === "blob:" ? p.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The motion chunk count a manifest says it has (0 for none or nonsense). */
+export function motionChunks(m: ReplayManifest): number {
+  const c = (m.motion as { chunks?: unknown } | undefined)?.chunks;
+  return typeof c === "number" && Number.isInteger(c) && c > 0 && c < 100_000 ? c : 0;
+}
+
+/** Load a recording's motion lines from opts.motion (or next to the manifest). */
+export async function loadMotion(f: typeof fetch | undefined, manifest: ReplayManifest, opts: MountOptions): Promise<MotionLine[]> {
+  const mo = opts.motion;
+  if (mo === false) return [];
+  if (mo?.lines != null) {
+    const l = mo.lines;
+    if (typeof l === "string") return parseMotionText(l);
+    return l.flatMap((x) => (typeof x === "string" ? parseMotionText(x) : x && typeof x === "object" ? [x as MotionLine] : []));
+  }
+  const n = motionChunks(manifest);
+  if (!n || !f) return [];
+  const url = mo?.url ?? frameUrlNextTo(opts.manifestUrl);
+  const out: MotionLine[] = [];
+  for (let i = 1; i <= n; i++) {
+    const u = safeChunkUrl(motionChunkName(i), url);
+    if (!u) throw new Error(`no URL for ${motionChunkName(i)}`);
+    const r = await f(u, { credentials: "omit", referrerPolicy: "no-referrer" });
+    if (!r.ok) throw new Error(`HTTP ${r.status} for ${motionChunkName(i)}`);
+    out.push(...parseMotionText(await motionChunkText(new Uint8Array(await r.arrayBuffer()))));
+  }
+  return out;
 }
 
 /** Default frameUrl: the frame next to manifest.json. */
@@ -234,6 +297,8 @@ export async function mount(el: HTMLElement, opts: MountOptions): Promise<Replay
 
   let manifest: ReplayManifest;
   let steps: ReplayStep[];
+  let motion: MotionLine[] = [];
+  let motionError = "";
   try {
     const f = opts.fetch ?? globalThis.fetch?.bind(globalThis);
     const m = opts.manifest ?? (opts.manifestUrl && f ? await loadJson(f, opts.manifestUrl) : null);
@@ -242,16 +307,27 @@ export async function mount(el: HTMLElement, opts: MountOptions): Promise<Replay
     const s = opts.steps ?? (opts.stepsUrl && f ? await loadText(f, opts.stepsUrl) : null);
     if (s == null) throw new Error("No steps (pass steps or stepsUrl)");
     steps = parseSteps(s);
+    try {
+      motion = await loadMotion(f, manifest, opts);
+    } catch (e) {
+      motionError = (e as Error).message;
+    }
   } catch (e) {
     status.textContent = `Could not load the recording: ${(e as Error).message}`;
     status.classList.add("tar-error");
     throw e;
   }
   wrap.removeChild(status);
-  return render(doc, wrap, manifest, steps, opts);
+  return render(doc, wrap, manifest, steps, opts, motion, motionError);
 }
 
-function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, steps: ReplayStep[], opts: MountOptions): ReplayController {
+/** Which tab the motion view follows at step i: the step's own tab, else the closest earlier step's. */
+export function motionTab(steps: ReplayStep[], i: number): number | null {
+  for (let j = Math.min(i, steps.length - 1); j >= 0; j--) if (typeof steps[j].tabId === "number") return steps[j].tabId;
+  return null;
+}
+
+function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, steps: ReplayStep[], opts: MountOptions, motionLines: MotionLine[] = [], motionError = ""): ReplayController {
   const frameUrl = opts.frameUrl ?? frameUrlNextTo(opts.manifestUrl);
   const started = Date.parse(manifest.startedAt);
 
@@ -263,7 +339,9 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   const notes: string[] = [];
   if (typeof manifest.formatVersion === "number" && manifest.formatVersion > PLAYER_FORMAT_VERSION) notes.push(`This recording uses format ${manifest.formatVersion}; this player knows ${PLAYER_FORMAT_VERSION}. Some details may be missing.`);
   if (manifest.maskFailed) notes.push("Masking failed for at least one step; those steps show a placeholder.");
-  if (manifest.modes?.includes("motion")) notes.push("This recording also has motion; this player shows its steps.");
+  const tl = motionLines.length ? new MotionTimeline(motionLines) : null;
+  if (tl) tl.resources = opts.resources === true;
+  if (manifest.modes?.includes("motion") && !tl) notes.push(motionError ? `Motion could not be loaded (${motionError}); showing steps.` : "This recording has motion, but none was loaded; showing steps.");
   for (const n of notes) wrap.appendChild(h(doc, "div", "tar-note", n));
 
   const body = h(doc, "div", "tar-body");
@@ -276,7 +354,43 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   img.decoding = "async";
   const empty = h(doc, "div", "tar-empty");
   const caption = h(doc, "div", "tar-caption");
-  stage.append(img, empty, caption);
+  const motionBox = h(doc, "div", "tar-motion");
+  motionBox.hidden = true;
+  stage.append(img, motionBox, empty, caption);
+  let motionDoc: Document | null = null;
+  let motionFrame: HTMLIFrameElement | null = null;
+  if (tl) {
+    const { frame, ready } = createMotionFrame(doc, { resources: opts.resources === true, title: "Recorded page (replay; scripts never run)" });
+    motionFrame = frame;
+    motionBox.appendChild(frame);
+    void ready.then((fr) => {
+      motionDoc = fr.contentDocument;
+      if (index >= 0 && !destroyed) {
+        const i = index;
+        index = -1;
+        show(i);
+      }
+    });
+  }
+
+  /** Show the recorded page at `ts` (step i's tab); false when the frame should show instead. */
+  function showMotion(i: number, ts: number): boolean {
+    if (!tl || !motionDoc || !motionFrame) return false;
+    const next = steps[i + 1];
+    const v = tl.seek(motionDoc, motionTab(steps, i), ts, next ? motionMoment(next.ts, steps[i + 2]?.ts) : Number.POSITIVE_INFINITY);
+    if (v.kind !== "dom") {
+      motionBox.hidden = true;
+      return false;
+    }
+    const k = fitScale(v.w, v.h, stage.clientWidth || 640, 480);
+    motionBox.style.width = `${Math.round(v.w * k)}px`;
+    motionBox.style.height = `${Math.round(v.h * k)}px`;
+    motionFrame.style.width = `${v.w}px`;
+    motionFrame.style.height = `${v.h}px`;
+    motionFrame.style.transform = `scale(${k})`;
+    motionBox.hidden = false;
+    return true;
+  }
   body.append(list, stage);
   wrap.appendChild(body);
 
@@ -339,7 +453,10 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
     items.forEach((li, k) => k !== n && li.removeAttribute("aria-current"));
     const fi = s.notRecorded ? n : frameIndexFor(steps, n);
     const src = fi >= 0 ? safeFrameUrl(steps[fi].frame, frameUrl) : null;
-    if (src) {
+    if (showMotion(n, motionMoment(s.ts, steps[n + 1]?.ts))) {
+      img.hidden = true;
+      empty.hidden = true;
+    } else if (src) {
       if (img.getAttribute("src") !== src) img.src = src;
       img.hidden = false;
       img.classList.toggle("tar-stale", fi !== n);
@@ -357,14 +474,33 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
     if (changed) opts.onStep?.(n, s);
   }
 
+  let raf = 0;
   function tick() {
     if (!playing || destroyed) return;
     if (index >= steps.length - 1) return ctl.pause();
+    const delay = playDelay(steps, index, speed);
+    // With motion, the recorded page plays through the real gap between the two steps, squeezed into the delay.
+    if (tl && motionDoc && typeof requestAnimationFrame === "function") {
+      const from = index;
+      const a = motionMoment(steps[from].ts, steps[from + 1].ts);
+      const b = motionMoment(steps[from + 1].ts, steps[from + 2]?.ts);
+      const t0 = performance.now();
+      const frame = (now: number) => {
+        raf = 0;
+        if (!playing || destroyed || index !== from) return;
+        const f = Math.min(1, (now - t0) / delay);
+        if (f < 1) {
+          showMotion(from, a + (b - a) * f);
+          raf = requestAnimationFrame(frame);
+        }
+      };
+      raf = requestAnimationFrame(frame);
+    }
     timer = setTimeout(() => {
       if (!playing || destroyed) return;
       show(index + 1);
       tick();
-    }, playDelay(steps, index, speed));
+    }, delay);
   }
 
   const ctl: ReplayController = {
@@ -401,6 +537,8 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
     pause() {
       playing = false;
       clearTimeout(timer);
+      if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = 0;
       playB.textContent = "▶";
       playB.title = "Play";
       playB.setAttribute("aria-label", "Play");
@@ -410,6 +548,8 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
       speedB.textContent = `${speed}×`;
       if (playing) {
         clearTimeout(timer);
+        if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+        raf = 0;
         tick();
       }
     },

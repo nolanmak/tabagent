@@ -50,7 +50,10 @@
 .tar-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--tar-stage); }
 .tar-frame { display: block; max-width: 100%; max-height: 480px; object-fit: contain; margin: 0 auto; }
 .tar-frame.tar-stale { opacity: 0.55; }
-.tar-frame[hidden], .tar-empty[hidden] { display: none; }
+.tar-frame[hidden], .tar-empty[hidden], .tar-motion[hidden] { display: none; }
+/* #173 motion: the recorded page in a sandboxed iframe (no scripts), scaled to fit */
+.tar-motion { position: relative; overflow: hidden; max-width: 100%; margin: 0 auto; background: #fff; }
+.tar-motion iframe { position: absolute; left: 0; top: 0; transform-origin: 0 0; border: 0; pointer-events: none; }
 .tar-empty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--tar-muted); padding: 24px; text-align: center; }
 .tar-caption { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; border-top: 1px solid var(--tar-line); background: var(--tar-bg); }
 .tar-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--tar-line); }

@@ -46,6 +46,25 @@ the same version (see [docs/release.md](docs/release.md)).
 - The Replay page has an **Upload to S3** button when the bridge supports it (#174): it shows the S3 URI,
   or the refusal and its hint (a masking refusal can only be forced from the CLI).
 
+### Motion recording (#173)
+
+- "Steps + motion" in Settings (or `tabagent config replay.motion on`) also records the page itself, so a
+  replay plays like a video: a full snapshot, then DOM changes, typed values, scrolling and resizes every
+  250 ms, in `motion/NNNNNN.jsonl.gz` next to the steps. Our own recorder, no new dependency. Agents can't turn
+  it on.
+- Masked in the tab before anything is sent: values of password, card and code fields and of fields TabAgent
+  filled are `•••` (and stay masked if a page reveals them), `data-tabagent-mask` content is `•••`, hidden
+  inputs keep no value, page scripts and inline handlers are left out, and resource URLs lose their query
+  strings. Denylisted, vault and mail pages get a "not recorded" marker only.
+- Caps: a page that changes too fast stops motion for that tab (the replay falls back to pictures with a
+  notice), and a recording keeps at most 50 MB of motion (`tabagent config replay.motionMaxMB`).
+- The Replay page and the standalone player rebuild the page in a sandboxed iframe that can't run script,
+  synced to the step timeline (a Motion / Pictures toggle, step markers on the scrubber). Nothing loads from
+  the recorded site unless you turn on "Page images and styles" for that recording (it sends your cookies for
+  the site; the player's `resources` option is off by default too). Motion is uploaded
+  and zipped with the rest of the recording. Format: [docs/recording-format.md](docs/recording-format.md)
+  and `docs/schemas/recording-motion.schema.json`.
+
 ### Run ids and the replay player for dashboards (#176)
 
 - Tag an agent's work with a run id: `TABAGENT_RUN_ID` (and `TABAGENT_RUN_LABEL`) in the environment of

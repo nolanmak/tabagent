@@ -1,0 +1,13 @@
+<!doctype html><html><head><title>Heavy motion fixture</title></head><body>
+<h1>A page that never stops changing</h1>
+<button id="go" type="button">Start</button>
+<div id="box"></div>
+<script>
+  // OT3: tens of thousands of DOM changes a second, for as long as the page is open.
+  const box = document.getElementById("box");
+  setInterval(() => {
+    for (let i = 0; i < 1500; i++) box.appendChild(document.createElement("i"));
+    box.textContent = "";
+  }, 10);
+</script>
+</body></html>

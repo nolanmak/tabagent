@@ -687,6 +687,12 @@ export class CdpDriver implements Driver {
         }
       } catch {
         failed = true;
+      } finally {
+        // A full DOM.getDocument makes Chrome push every later DOM change of the page to the worker as an
+        // event. A page that changes all the time then floods the debugger channel, and every other command
+        // (motion drains, snapshots) queues behind the flood. Fetching the document again at depth 0 drops
+        // those bindings; nothing here keeps a DOM nodeId (masks use backendNodeIds).
+        await this.tab.send("DOM.getDocument", { depth: 0 }, sid || undefined).catch(() => {});
       }
     }
     for (const n of extraMain) {
@@ -699,6 +705,16 @@ export class CdpDriver implements Driver {
     }
     if (!viewport.w || !viewport.h) failed = true;
     return { boxes, viewport, failed };
+  }
+
+  /**
+   * #173: call the motion recorder in the top frame's pagelib world (motionStart / motionDrain / motionStop).
+   * Only on a tab the debugger is already attached to: motion never attaches it.
+   */
+  async motion(name: "motionStart" | "motionDrain" | "motionStop"): Promise<unknown> {
+    if (!this.tab.attached) throw new Error("not attached");
+    this.tab.assertNoDialog();
+    return this.tab.pagelibValue(this.tab.mainKey(), name, []);
   }
 
   /** #171: a PNG of the viewport for the recorder. It is masked in the worker before it goes anywhere. */

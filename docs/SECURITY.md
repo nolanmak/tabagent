@@ -193,6 +193,26 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
   `~/.tabagent/recordings/<session>/<recordingId>/` (directories 0700, files 0600). Retention is 14 days
   or 2 GB, whichever comes first (`replay.retentionDays`, `replay.maxGB`). Only the local CLI lists,
   shows, deletes or prunes recordings (`tabagent recordings`); agents get no tool for them.
+- **Motion (opt-in, #173).** "Steps + motion" (or `tabagent config replay.motion on`) also records the page
+  itself as DOM events, from a recorder in TabAgent's isolated world of the top frame, only in tabs of a recording
+  session whose debugger TabAgent already holds. Masking happens there, before anything is sent: the same fields
+  frames mask never have their value recorded (`•••`), a masked element keeps only layout attributes and its
+  text is `•••`, a field masked once stays masked (a show-password toggle reveals nothing), and hidden and file
+  inputs record no value. Script content, inline handlers, script URLs, `<base>`, `<meta http-equiv>`, iframe,
+  canvas and video content, and the query string of every resource URL are left out. Never-recorded pages get a
+  marker with their origin and nothing else; the document each batch came from is checked again before it is
+  sent. Motion caps itself per tab (a page changing too fast, OT3) and per recording (50 MB by default,
+  `replay.motionMaxMB`); agents can't turn it on (`settings.change` refuses `recordMotion`).
+- **Replays can't run the page.** Motion plays inside an iframe sandboxed without `allow-scripts`, whose
+  srcdoc carries a CSP with `script-src 'none'`, `connect-src 'none'`, `frame-src 'none'`, `form-action
+  'none'` and `base-uri 'none'`; the iframe can't be clicked or focused, and the player sanitises every attribute
+  and text from the file again. By default a replay loads nothing over the network: the player removes every
+  network URL from the rebuilt page (attributes, inline styles, `<style>` text) and the CSP allows only inline
+  styles and `data:` images. "Page images and styles" in the Replay page turns on loading images, styles and fonts from the
+  recorded site (without query strings, with no referrer) for that one recording; it sends your cookies for
+  that site, and a hostile page could have planted URLs (beacons, path-only GET actions) that fire on every
+  watch, so turn it on only for recordings you trust. The standalone player's `resources` option is false by
+  default for the same reason.
 - **Live view is different.** The chat page's live view (#164) streams a screencast to the chat page only:
   its frames never go to the bridge, storage, logs or the audit, and it is not masked because nothing is
   kept. Recording is a separate path with its own consent, and its pictures are masked because they are
@@ -200,7 +220,7 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 
 **What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
 (an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
-`data-tabagent-mask`. Canvas and video content is not inspected. A field that a script moves away and back between the two box reads around a capture can show unmasked in that frame. Use the denylist for sites
+`data-tabagent-mask`; the same goes for text in motion recordings. Canvas and video content is not inspected. A field that a script moves away and back between the two box reads around a capture can show unmasked in that frame. Use the denylist for sites
 you never want in a recording.
 
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)
