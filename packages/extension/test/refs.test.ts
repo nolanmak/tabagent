@@ -47,6 +47,23 @@ describe("RefTable (D22)", () => {
     expect(code(() => t.resolve(a, 1))).toBe("REF_STALE");
   });
 
+  it("#186: an empty or blank ref is BAD_REQUEST with a snapshot hint, not REF_STALE", async () => {
+    const t = new RefTable(memoryStore());
+    await t.init();
+    t.mint(T(1));
+    for (const r of ["", "  "]) {
+      let err: TabAgentError | undefined;
+      try {
+        t.resolve(r, 1);
+      } catch (e) {
+        err = e as TabAgentError;
+      }
+      expect(err?.code).toBe("BAD_REQUEST");
+      expect(err?.hint).toContain("page.snapshot");
+    }
+    expect(code(() => t.resolve("l3", 1))).toBe("REF_STALE");
+  });
+
   it("one counter across tabs; a ref used with another tabId is REF_STALE", async () => {
     const t = new RefTable(memoryStore());
     await t.init();

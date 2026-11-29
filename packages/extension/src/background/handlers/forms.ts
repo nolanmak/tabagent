@@ -200,13 +200,13 @@ export const formHandlers: Record<string, Handler> = {
   },
 
   async "form.blockers"(c) {
-    return onTab(c, "read", async (t) => (await t.drv.call("formBlockers", [], c.p.ref ? { ref: c.p.ref } : {})) as BlockersReport);
+    return onTab(c, "read", async (t) => (await t.drv.call("formBlockers", [], c.p.ref !== undefined ? { ref: c.p.ref } : {})) as BlockersReport);
   },
 
   async "form.submit"(c) {
     let formRef: string | undefined;
     const res = await act(c, "act", async (t) => {
-      const v = (await t.drv.call("submitInfo", [], c.p.ref ? { ref: c.p.ref } : {})) as any;
+      const v = (await t.drv.call("submitInfo", [], c.p.ref !== undefined ? { ref: c.p.ref } : {})) as any;
       if (v?.error) severalForms(v);
       if (!v) throw new TabAgentError("NOT_FOUND", "No form found", "Pass ref of the form or a field inside it.");
       formRef = v.ref;

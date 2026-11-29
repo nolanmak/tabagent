@@ -2,7 +2,7 @@
 // nothing outside cdp.ts / driver.ts calls chrome.debugger. Decisions live in
 // the pure modules (snapshot, refs, autowait, frames, screenshot-plan, wait);
 // this file wires them to CDP.
-import { TabAgentError } from "@tabagent/protocol";
+import { REF_HINT, TabAgentError } from "@tabagent/protocol";
 import { autoWait, type Observation } from "./autowait";
 import { CdpTab, getCdpTab, sleep, type FrameInfo } from "./cdp";
 import { staleRef, taErr } from "./errors";
@@ -280,7 +280,7 @@ export class CdpDriver implements Driver {
       }
     }
     let root: { frameKey: string; backendNodeId: number } | undefined;
-    if (o.root) {
+    if (o.root !== undefined) {
       const t = await this.resolveRef(o.root);
       root = { frameKey: t.frameKey, backendNodeId: t.backendNodeId };
     }
@@ -304,7 +304,7 @@ export class CdpDriver implements Driver {
       const v = this.toRefs(frameKey, r.value, r.nodes) as { matches: Parameters<typeof toMatches>[0] };
       per.push(toMatches(v.matches));
     };
-    if (spec.root) {
+    if (spec.root !== undefined) {
       const t = await this.resolveRef(spec.root);
       await run(t.frameKey, t.backendNodeId);
     } else {
@@ -325,7 +325,7 @@ export class CdpDriver implements Driver {
     await this.tab.ensure();
     let frameKey = o.frameKey ?? this.tab.mainKey();
     let self: number | undefined;
-    if (o.ref) {
+    if (o.ref !== undefined) {
       const t = await this.resolveRef(o.ref);
       frameKey = t.frameKey;
       self = t.backendNodeId;
@@ -713,11 +713,11 @@ export class CdpDriver implements Driver {
   async screenshot(o: ScreenshotOpts): Promise<Screenshot> {
     await this.tab.ensure();
     this.tab.assertNoDialog();
-    const target: Target = o.target ?? (o.ref ? "ref" : "viewport");
+    const target: Target = o.target ?? (o.ref !== undefined ? "ref" : "viewport");
     const format = o.format ?? "png";
     let box: { x: number; y: number; w: number; h: number } | undefined;
     if (target === "ref") {
-      if (!o.ref) throw taErr("BAD_REQUEST", "target=ref needs ref");
+      if (o.ref === undefined) throw taErr("BAD_REQUEST", "target=ref needs ref", REF_HINT);
       const t = await this.resolveRef(o.ref);
       await this.call("scrollIntoView", [], { ref: o.ref });
       box = await this.boxOf(t);

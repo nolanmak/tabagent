@@ -16,7 +16,7 @@ async function table(t: TabCtx, ref?: string, index?: number) {
 
 export const extractHandlers: Record<string, Handler> = {
   async "page.text"(c) {
-    return onTab(c, "read", async (t) => t.drv.call("text", [c.p.maxChars], c.p.ref ? { ref: c.p.ref } : {}));
+    return onTab(c, "read", async (t) => t.drv.call("text", [c.p.maxChars], c.p.ref !== undefined ? { ref: c.p.ref } : {}));
   },
 
   async "page.markdown"(c) {
@@ -33,7 +33,7 @@ export const extractHandlers: Record<string, Handler> = {
   },
 
   async "extract.links"(c) {
-    return onTab(c, "read", async (t) => t.drv.call("extractLinks", [c.p.filter, c.p.limit ?? 500], c.p.root ? { ref: c.p.root } : {}));
+    return onTab(c, "read", async (t) => t.drv.call("extractLinks", [c.p.filter, c.p.limit ?? 500], c.p.root !== undefined ? { ref: c.p.root } : {}));
   },
 
   async "extract.schema"(c) {
