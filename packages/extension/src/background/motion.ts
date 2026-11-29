@@ -187,7 +187,10 @@ export function createMotionLoop(d: MotionDeps) {
     tick,
     /** Something about recording changed: make sure the loop runs (it stops itself when nothing records). */
     kick() {
-      if (timer == null) timer = d.setInterval(() => void tick(), L.batchMs);
+      if (timer != null) return;
+      timer = d.setInterval(() => void tick(), L.batchMs);
+      // A recording that just started gets its first snapshot now, not a drain period later.
+      void tick();
     },
     /** The bridge capped this recording: stop draining its tabs. */
     capped(recordingId: string) {

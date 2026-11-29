@@ -195,11 +195,14 @@ describe("createMotionLoop", () => {
     expect(h.loop.state(1)).toBeUndefined();
   });
 
-  it("kick() runs the loop every 250 ms until nothing records", async () => {
+  it("kick() snapshots at once, then runs the loop every 250 ms until nothing records", async () => {
     const h = harness();
     h.loop.kick();
     h.loop.kick();
     expect(h.loop.running).toBe(true);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(h.sent[0].events[0].k).toBe("f");
+    await new Promise((r) => setTimeout(r, 0));
     h.state.targets = [];
     await h.loop.tick();
     expect(h.loop.running).toBe(false);

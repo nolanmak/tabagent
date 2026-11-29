@@ -371,7 +371,8 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   /** Show the recorded page at `ts` (step i's tab); false when the frame should show instead. */
   function showMotion(i: number, ts: number): boolean {
     if (!tl || !motionDoc || !motionFrame) return false;
-    const v = tl.seek(motionDoc, motionTab(steps, i), ts, steps[i + 1]?.ts ?? Number.POSITIVE_INFINITY);
+    const next = steps[i + 1];
+    const v = tl.seek(motionDoc, motionTab(steps, i), ts, next ? motionMoment(next.ts, steps[i + 2]?.ts) : Number.POSITIVE_INFINITY);
     if (v.kind !== "dom") {
       motionBox.hidden = true;
       return false;

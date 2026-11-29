@@ -28,7 +28,7 @@ import {
   type ReplayStep,
   type StepRow,
 } from "../pure/replay";
-import { base64Bytes, createMotionFrame, fitScale, motionChunkName, motionChunkText, MotionTimeline, parseMotionText, type RecordingSummary } from "@tabagent/protocol";
+import { base64Bytes, createMotionFrame, fitScale, motionChunkName, motionChunkText, motionMoment, MotionTimeline, parseMotionText, type RecordingSummary } from "@tabagent/protocol";
 import { motionNote, motionTabAt, realTimeAt } from "../pure/replay";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -128,7 +128,8 @@ function renderMotion(): { shown: boolean; note: string } {
     box.hidden = true;
     return { shown: false, note: "" };
   }
-  const v = motionTl!.seek(motionDoc, motionTabAt(steps, pb.index), realTimeAt(steps, ctx.tl, pb.t), steps[pb.index + 1]?.ts ?? Number.POSITIVE_INFINITY);
+  const next = steps[pb.index + 1];
+  const v = motionTl!.seek(motionDoc, motionTabAt(steps, pb.index), realTimeAt(steps, ctx.tl, pb.t), next ? motionMoment(next.ts, steps[pb.index + 2]?.ts) : Number.POSITIVE_INFINITY);
   if (v.kind !== "dom") {
     box.hidden = true;
     return { shown: false, note: v.kind === "none" ? "" : motionNote(v.kind, v.reason) };

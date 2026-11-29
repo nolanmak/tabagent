@@ -66,17 +66,17 @@ test("motion records typing, a DOM change, scroll and navigation; secrets, scrip
   const c = await h.mcp({ label: "motion-e2e" });
   await h.ok(c, "nav.goto", { url: `${h.A}/motion.html?token=SECRET-TOKEN#frag` });
   const snap = await h.ok(c, "page.snapshot");
-  await sleep(600);
+  await sleep(1000);
   await h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Note"/), text: "hello motion" });
-  await sleep(600);
+  await sleep(1000);
   await h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Password"/), text: "hunter2-motion" });
-  await sleep(600);
+  await sleep(1000);
   await h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Card number"/), text: "4242424242424242" });
-  await sleep(600);
+  await sleep(1000);
   await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Add item"/) });
-  await sleep(600);
+  await sleep(1000);
   await h.ok(c, "act.scroll", { dy: 700 });
-  await sleep(600);
+  await sleep(1000);
   await h.ok(c, "nav.goto", { url: `${h.A}/motion-2.html?again=SECRET-TOKEN` });
   await sleep(900);
   await h.ok(c, "session.end");
@@ -123,9 +123,9 @@ test("the Replay page rebuilds the page at chosen steps in a sandboxed iframe; t
   await expect(frame.locator("#card")).toHaveValue("•••");
   await expect(frame.locator("#list li")).toHaveText(["added item"]);
 
-  // Back to the first step: nothing typed yet, no item.
-  await p.keyboard.press("Home");
-  await expect(current(p)).toHaveAttribute("data-seq", "1");
+  // Back before any typing (the snapshot step): nothing typed yet, no item.
+  await p.goto(`${REPLAY}?recording=${recordingId}&step=${seqOf("page.snapshot")}`);
+  await expect(current(p)).toHaveAttribute("data-seq", String(seqOf("page.snapshot")));
   await expect(frame.locator("#h")).toHaveText("Motion fixture");
   await expect(frame.locator("#note")).toHaveValue("");
   await expect(frame.locator("#list li")).toHaveCount(0);

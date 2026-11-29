@@ -111,12 +111,12 @@ describe("text, page URLs, chunks, CSP", () => {
     expect(cleanText("y".repeat(MOTION_LIMITS.maxText + 5)).length).toBe(MOTION_LIMITS.maxText);
   });
 
-  it("motionMoment: a step shows the page up to 400 ms after it, never past halfway to the next", () => {
-    expect(motionMoment(1000, 5000)).toBe(1400);
+  it("motionMoment: a step shows the page up to 700 ms after it, never past halfway to the next", () => {
+    expect(motionMoment(1000, 5000)).toBe(1700);
     expect(motionMoment(1000, 1200)).toBe(1100);
-    expect(motionMoment(1000)).toBe(1400);
+    expect(motionMoment(1000)).toBe(1700);
     expect(motionMoment(1000, 900)).toBe(1000);
-    expect(motionMoment(1000, Number.POSITIVE_INFINITY)).toBe(1400);
+    expect(motionMoment(1000, Number.POSITIVE_INFINITY)).toBe(1700);
   });
 
   it("motionPageUrl keeps origin and path only", () => {

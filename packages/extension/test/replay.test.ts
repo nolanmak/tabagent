@@ -375,12 +375,12 @@ describe("motion timing", () => {
     const steps = [st(1, 10_000), st(2, 70_000), st(3, 70_100)];
     const tl = timeline(steps);
     expect(tl.offsets).toEqual([0, GAP_MAX_MS, GAP_MAX_MS + GAP_MIN_MS]);
-    // A step shows the page 400 ms after it, never past halfway to the next step.
-    expect(realTimeAt(steps, tl, 0)).toBe(10_400);
-    expect(realTimeAt(steps, tl, GAP_MAX_MS / 2)).toBe(40_225);
+    // A step shows the page 700 ms after it, never past halfway to the next step.
+    expect(realTimeAt(steps, tl, 0)).toBe(10_700);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS / 2)).toBe(40_375);
     expect(realTimeAt(steps, tl, GAP_MAX_MS)).toBe(70_050);
-    expect(realTimeAt(steps, tl, GAP_MAX_MS + GAP_MIN_MS)).toBe(70_500);
-    expect(realTimeAt(steps, tl, GAP_MAX_MS + GAP_MIN_MS + 500)).toBe(71_000);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS + GAP_MIN_MS)).toBe(70_800);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS + GAP_MIN_MS + 500)).toBe(71_300);
     expect(realTimeAt([], timeline([]), 5)).toBe(0);
     expect(realTimeAt([st(1, 5), st(2, 5)], { offsets: [0, 0], duration: 1 }, 0)).toBe(5);
   });

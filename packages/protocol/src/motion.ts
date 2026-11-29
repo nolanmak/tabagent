@@ -47,10 +47,10 @@ export const MOTION_LIMITS = {
 
 /**
  * The recorded moment that shows "the page after step i": a step line is written when the call returns,
- * and its last DOM changes reach the file with the next drain, so a step shows the page up to 400 ms later
- * (never past halfway to the next step).
+ * and its last DOM changes (or, after a navigation, the new page's snapshot) reach the file with one of the
+ * next drains, so a step shows the page up to 700 ms later (never past halfway to the next step).
  */
-export const MOTION_SETTLE_MS = 400;
+export const MOTION_SETTLE_MS = 700;
 export function motionMoment(stepTs: number, nextTs?: number | null): number {
   const room = nextTs != null && Number.isFinite(nextTs) ? Math.max(0, (nextTs - stepTs) / 2) : MOTION_SETTLE_MS;
   return Math.round(stepTs + Math.min(MOTION_SETTLE_MS, room));
