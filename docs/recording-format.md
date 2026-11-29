@@ -28,10 +28,17 @@ A run id ties recordings to the caller's unit of work (a chat turn, a CI job). J
   needs no encoding. The label is stored only when there is a run id, and it is never used in paths or keys.
 - **Scope:** the run id belongs to a TabAgent session (one `tabagent mcp` process, or one REST
   `x-tabagent-session`). A recording takes the run id its session has when the recording starts and keeps it.
-  If a later request on the same session sends a different run id, the session's next recording uses it. A REST
-  session ends on `POST /v1/session/end` (or after 30 idle minutes), which closes its recording, so a caller
-  that uses one REST session per run (as Jarvis does, ending it at the end of each turn) gets one recording per
-  run. CLI tool calls without `--session` share one default session; pass `--session <name>` per run.
+  If a later request on the same session sends a different run id, the bridge closes the session's open
+  recording before that request runs, and the request starts a new recording tagged with the new run id. Each
+  run therefore gets its own recording, which closes as soon as the next run starts.
+- **When a recording closes:** when its session ends (`POST /v1/session/end`, the `tabagent mcp` process
+  exiting, or a REST session's 30-minute idle expiry), when the session moves to another run id (above), or
+  after `replay.idleCloseMinutes` (default 2) with no tool call. A recording closed for one of the last two
+  reasons leaves the session open, and the session's next call starts a new recording (new `recordingId`, same
+  run id if it still has one). So a run can have more than one recording; `recordings list --run` returns them
+  all. A recording has `endedAt` once it is closed, and `replay.s3.auto` uploads it then, so a caller that
+  never ends its session still sees its recording closed and uploaded within a few minutes. CLI tool calls
+  without `--session` share one default session; pass `--session <name>` per run.
 - **Example (REST):**
 
   ```bash

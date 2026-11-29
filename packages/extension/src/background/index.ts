@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
@@ -43,7 +43,7 @@ import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Bridge connection (D4, D5, D11)
@@ -113,9 +113,16 @@ function onBridgeMessage(msg: any) {
   if (onRecordingsBridgeMessage(msg)) return;
   if (onSessionNamesBridgeMessage(msg)) return;
   switch (msg?.type) {
-    case "command":
-      router.handle(msg).then((env) => bridge.send(env));
+    case "command": {
+      // #199: a running command holds its session's recording open past the idle window.
+      const sid = typeof msg.session?.id === "string" ? (msg.session.id as string) : "";
+      if (sid) recorder.commandStarted(sid);
+      router
+        .handle(msg)
+        .then((env) => bridge.send(env))
+        .finally(() => sid && recorder.commandEnded(sid));
       break;
+    }
     case "recording.config": {
       // RD12: the bridge's replay.record (off | always).
       const r = RecordingConfigSchema.safeParse(msg);
@@ -129,6 +136,18 @@ function onBridgeMessage(msg: any) {
         motionBridge = !!r.data.motion;
         recordingChanged();
       }
+      // #199: replay.idleCloseMinutes (absent from an older bridge: keep the default).
+      const idle = r.success ? (r.data.idleCloseMs ?? RECORDING_IDLE_DEFAULT_MS) : idleCloseMs;
+      if (idle !== idleCloseMs) {
+        idleCloseMs = idle;
+        scheduleIdleSweep();
+      }
+      break;
+    }
+    case "recording.close": {
+      // #199 RD12: the bridge saw a new run id for this session; its next call starts a new recording.
+      const r = RecordingCloseSchema.safeParse(msg);
+      if (r.success) void recorder.stopSession(r.data.sessionId, r.data.reason);
       break;
     }
     case "recording.motionCapped": {
@@ -352,7 +371,18 @@ const recorder = createRecorder({
   now: () => Date.now(),
   newId: () => "r-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join(""),
   onChange: () => recordingChanged(),
+  idleMs: () => idleCloseMs,
 });
+
+// #199 RD7: close recordings idle for the bridge's replay.idleCloseMinutes (2 minutes on an older bridge).
+// The sweep runs at a quarter of the window (1-15 s), so a recording closes at most that late.
+let idleCloseMs = RECORDING_IDLE_DEFAULT_MS;
+let idleSweep: ReturnType<typeof setInterval> | undefined;
+function scheduleIdleSweep() {
+  if (idleSweep) clearInterval(idleSweep);
+  idleSweep = setInterval(() => void recorder.sweep(), Math.min(15_000, Math.max(1_000, Math.floor(idleCloseMs / 4))));
+}
+scheduleIdleSweep();
 
 // #173: motion recording. The worker drains each recorded tab's page recorder (pagelib/motion.ts, in the
 // isolated world of a tab the debugger is already attached to) every 250 ms; see background/motion.ts.

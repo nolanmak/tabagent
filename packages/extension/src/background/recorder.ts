@@ -2,12 +2,18 @@
 // records, it streams one step to the bridge: a line for every tool call, plus a masked frame after acting
 // tools and page.snapshot (at most 2 per second per tab), or a "not recorded" placeholder on pages that are
 // never recorded. Chrome-free: index.ts injects settings, CDP capture and the bridge socket.
-import { capturesFrame, MASKING_VERSION, originOnly, stripUrl, type NotRecordedReason, type RecordingStep } from "@tabagent/protocol";
+//
+// #199 RD7: a recording with no tool call for the idle window (the bridge's replay.idleCloseMinutes) is
+// closed by sweep(), which index.ts runs on a timer; the session stays open and its next call starts a new
+// recording. A command still running holds the close off.
+import { capturesFrame, MASKING_VERSION, originOnly, RECORDING_IDLE_DEFAULT_MS, stripUrl, type NotRecordedReason, type RecordingStep, type RecordingStopReason } from "@tabagent/protocol";
 import { FrameRate, notRecordedReason, type RecordSource } from "../pure/recording";
 
 export interface ActiveRecording {
   recordingId: string;
   startedAt: number;
+  /** #199: when the session last made a tool call (missing in state saved by an older worker). */
+  lastAt?: number;
 }
 
 export interface RecordedCommand {
@@ -45,12 +51,22 @@ export interface RecorderDeps {
   newId(): string;
   /** Called when a recording starts or stops (badge, panel). */
   onChange?(): void;
+  /** #199: close a recording after this long without a tool call (default 2 minutes). */
+  idleMs?(): number;
 }
 
 export function createRecorder(deps: RecorderDeps) {
   const rate = new FrameRate();
   let loading: Promise<Record<string, ActiveRecording>> | null = null;
   const starting = new Map<string, Promise<ActiveRecording | null>>();
+  /** #199: commands running per session (they hold the idle close off). */
+  const running = new Map<string, number>();
+  /** #199: when a session last started or finished a tool call, whether or not it was recording then. */
+  const touched = new Map<string, number>();
+
+  function touch(sessionId: string) {
+    touched.set(sessionId, deps.now());
+  }
 
   /** One shared load: concurrent first callers must not each replace the state with their own snapshot. */
   function state(): Promise<Record<string, ActiveRecording>> {
@@ -75,7 +91,7 @@ export function createRecorder(deps: RecorderDeps) {
       const s = await state();
       // Re-check right before sending: the user may have switched recording off meanwhile.
       if (!(await deps.wanted(c.sessionId)).on) return null;
-      const rec = { recordingId: deps.newId(), startedAt: deps.now() };
+      const rec: ActiveRecording = { recordingId: deps.newId(), startedAt: deps.now(), lastAt: deps.now() };
       const sent = deps.send({ type: "recording.start", recordingId: rec.recordingId, sessionId: c.sessionId, label: c.label, startedAt: rec.startedAt, source, maskingVersion: MASKING_VERSION });
       if (!sent) return null;
       s[c.sessionId] = rec;
@@ -138,20 +154,66 @@ export function createRecorder(deps: RecorderDeps) {
         // Nothing is sent once recording was switched off or this recording was stopped during the capture.
         const s = await state();
         const still = (await deps.wanted(c.sessionId)).on;
-        if (still && s[c.sessionId]?.recordingId === rec.recordingId) deps.send(step);
+        if (still && s[c.sessionId]?.recordingId === rec.recordingId) {
+          deps.send(step);
+          // #199: the idle window counts from the end of the last call (kept across a worker restart).
+          touch(c.sessionId);
+          s[c.sessionId].lastAt = deps.now();
+          await deps.save({ ...s }).catch(() => {});
+        }
       } catch {
         /* recording never breaks a command */
       }
     },
 
-    /** The session ended, or recording was switched off for it. */
-    async stopSession(sessionId: string): Promise<void> {
+    /**
+     * The session ended, or recording was switched off for it. #199: with a reason, the session stays open
+     * (idle window passed, or the bridge saw a new run id) and its next call starts a new recording.
+     */
+    async stopSession(sessionId: string, reason?: RecordingStopReason): Promise<void> {
+      if (!reason) {
+        touched.delete(sessionId);
+        running.delete(sessionId);
+      }
       const s = await state();
       const rec = s[sessionId];
       if (!rec) return;
       delete s[sessionId];
-      deps.send({ type: "recording.stop", recordingId: rec.recordingId, endedAt: Math.max(deps.now(), rec.startedAt) });
+      deps.send({ type: "recording.stop", recordingId: rec.recordingId, endedAt: Math.max(deps.now(), rec.startedAt), ...(reason ? { reason } : {}) });
       await persist();
+    },
+
+    /** #199: a command of this session started (index.ts, before the router runs it). */
+    commandStarted(sessionId: string) {
+      running.set(sessionId, (running.get(sessionId) ?? 0) + 1);
+      touch(sessionId);
+    },
+
+    /** #199: a command of this session finished, whatever its outcome. */
+    commandEnded(sessionId: string) {
+      const n = (running.get(sessionId) ?? 0) - 1;
+      if (n > 0) running.set(sessionId, n);
+      else running.delete(sessionId);
+      touch(sessionId);
+    },
+
+    /** #199 RD7: close the recordings of sessions with no tool call for the idle window. Returns their ids. */
+    async sweep(): Promise<string[]> {
+      const idle = deps.idleMs?.() ?? RECORDING_IDLE_DEFAULT_MS;
+      const now = deps.now();
+      const closed: string[] = [];
+      try {
+        for (const [id, rec] of Object.entries(await state())) {
+          if (running.get(id)) continue;
+          const last = Math.max(rec.lastAt ?? rec.startedAt, touched.get(id) ?? 0);
+          if (now - last < idle) continue;
+          await this.stopSession(id, "idle");
+          closed.push(id);
+        }
+      } catch {
+        /* recording never breaks the worker */
+      }
+      return closed;
     },
 
     /** Stop the recordings of sessions that no longer want recording (a toggle or setting changed). */

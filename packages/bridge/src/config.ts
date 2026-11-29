@@ -43,6 +43,10 @@ export interface ReplayConfig {
   motion?: "off" | "on";
   /** #173: compressed motion per recording, in MB (default 50). */
   motionMaxMB?: number;
+  /** #199 RD7: close a recording after this many minutes without a tool call (1-60, default 2). */
+  idleCloseMinutes?: number;
+  /** #199: test-only override of idleCloseMinutes, in seconds (1-3600). Config file only; no CLI sets it. */
+  idleCloseSeconds?: number;
 }
 
 /** #158: the implicit-task idle gap in ms; a missing or bad value falls back to 5 min. */

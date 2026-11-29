@@ -31,6 +31,12 @@ the same version (see [docs/release.md](docs/release.md)).
   public, TabAgent never touches AWS credentials, and recordings with stale or failed masking are
   refused unless forced from the CLI. See [docs/replay-s3.md](docs/replay-s3.md)
   ([#174](https://github.com/nolanmak/tabagent/issues/174)).
+- A recording now closes after 2 minutes without a tool call (`tabagent config replay.idleCloseMinutes
+  <1-60>|default`), and when its session moves to a new run id (`x-tabagent-run` / `TABAGENT_RUN_ID`).
+  Before, it only closed when its session ended, which for a REST client that never calls
+  `/v1/session/end` meant waiting for the 30-minute idle expiry. The session stays open, and its next
+  call starts a new recording. `replay.s3.auto` uploads each recording when it closes
+  ([#199](https://github.com/nolanmak/tabagent/issues/199)).
 
 ### Replay page (#172)
 
