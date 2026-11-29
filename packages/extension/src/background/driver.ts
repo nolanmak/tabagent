@@ -604,6 +604,66 @@ export class CdpDriver implements Driver {
     return translateBox(r, chain ?? (await this.offsetChain(t.frameKey)));
   }
 
+  /**
+   * #171 RD3: top-level viewport boxes (CSS px) a recorded frame must cover, read without touching the page.
+   * Frames the agent may not touch (denied origins) are covered whole from their parent, and so is a frame
+   * whose read fails. `failed` when some frame could be neither read nor covered: the caller then stores a
+   * placeholder instead of the picture. `extraMain` are main-frame nodes TabAgent filled for sign-in (DA2).
+   */
+  async recordingMasks(extraMain: number[] = []): Promise<{ boxes: { x: number; y: number; w: number; h: number }[]; viewport: { w: number; h: number }; failed: boolean }> {
+    await this.tab.ensure();
+    this.tab.assertNoDialog();
+    const { frames, allowed } = await this.frames(true);
+    const isAllowed = (k: string | undefined) => !!k && allowed.some((f) => f.key === k);
+    const boxes: { x: number; y: number; w: number; h: number }[] = [];
+    let failed = false;
+    let viewport = { w: 0, h: 0 };
+    const coverWhole = async (f: FrameInfo): Promise<boolean> => {
+      if (!f.parentKey || f.ownerBackendNodeId == null) return false;
+      try {
+        const chain = await this.offsetChain(f.parentKey);
+        const b = ((await this.tab.pagelib(f.parentKey, "rectsOf", [], undefined, [f.ownerBackendNodeId])).value as ({ x: number; y: number; w: number; h: number } | null)[])[0];
+        if (b) boxes.push(translateBox(b, chain));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    for (const f of frames) {
+      if (!allowed.includes(f)) {
+        // Only the outermost denied frame needs covering; its children sit inside its box.
+        if (isAllowed(f.parentKey) && !(await coverWhole(f))) failed = true;
+        continue;
+      }
+      try {
+        const chain = await this.offsetChain(f.key);
+        const r = (await this.tab.pagelib(f.key, "recordMaskRects", [])).value as { rects: { x: number; y: number; w: number; h: number }[]; vw: number; vh: number };
+        if (!f.parentKey) viewport = { w: r.vw, h: r.vh };
+        for (const b of r.rects) boxes.push(translateBox(b, chain));
+      } catch {
+        if (!f.parentKey || !(await coverWhole(f))) failed = true;
+      }
+    }
+    for (const n of extraMain) {
+      try {
+        const b = ((await this.tab.pagelib(this.tab.mainKey(), "rectsOf", [], undefined, [n])).value as ({ x: number; y: number; w: number; h: number } | null)[])[0];
+        if (b) boxes.push(b);
+      } catch {
+        /* not in the main frame, or gone; pagelib's own filled set still covers fields it marked */
+      }
+    }
+    if (!viewport.w || !viewport.h) failed = true;
+    return { boxes, viewport, failed };
+  }
+
+  /** #171: a PNG of the viewport for the recorder. It is masked in the worker before it goes anywhere. */
+  async captureViewport(): Promise<string> {
+    await this.tab.ensure();
+    this.tab.assertNoDialog();
+    const r = await this.tab.guard(this.tab.send<{ data: string }>("Page.captureScreenshot", { format: "png", fromSurface: true }));
+    return r.data;
+  }
+
   /** #8: D30 result; overlay hidden during capture (D40); marks label only refs from the shared table. */
   async screenshot(o: ScreenshotOpts): Promise<Screenshot> {
     await this.tab.ensure();

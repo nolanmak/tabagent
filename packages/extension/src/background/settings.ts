@@ -28,6 +28,8 @@ export interface Settings {
   liteSites: string[];
   /** #108: answers from Touch ID and the phone page (panel-only, default off). */
   outsideApprovals: boolean;
+  /** #171: record every agent session (panel-only, default off). */
+  recordSessions: boolean;
   /** @deprecated derived from beforeUnload === "accept"; read by older cdp.ts. */
   autoAcceptBeforeUnload: boolean;
   /** @deprecated derived: origins with any pre-approval. */

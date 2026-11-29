@@ -537,6 +537,10 @@ function renderSettings() {
   ($("devAllowSensitive") as HTMLInputElement).checked = s.devAllowSensitive;
   ($("yolo") as HTMLInputElement).checked = !!s.yolo;
   ($("outsideApprovals") as HTMLInputElement).checked = !!s.outsideApprovals;
+  // #171: recording needs a bridge that stores recordings.
+  $("recordingGroup").hidden = !state.recording?.supported;
+  ($("recordSessions") as HTMLInputElement).checked = !!s.recordSessions;
+  $("recordAlways").hidden = state.recording?.bridge !== "always";
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
   renderYoloExpiry();
@@ -686,6 +690,11 @@ $("handoffs").addEventListener("click", (e) => {
 $("sessions").addEventListener("click", async (e) => {
   const b = (e.target as HTMLElement).closest("button");
   if (b?.dataset.end) return send({ type: "ui.endSession", id: b.dataset.end }).then(refresh);
+  if (b?.dataset.record) {
+    const res = await send({ type: "ui.recordSession", id: b.dataset.record, on: b.getAttribute("aria-pressed") !== "true" });
+    if (res?.error) sessionsNotice(res.error);
+    return refresh();
+  }
   if (b?.dataset.viewTab) {
     const res = await send({ type: "ui.focusTab", tabId: Number(b.dataset.viewTab) });
     if (res?.error) {
@@ -768,7 +777,7 @@ $("manualCaptureStop").addEventListener("click", () => send({ type: "ui.workflow
 const patch = (p: unknown) => send({ type: "ui.settings", patch: p }).then(refresh);
 const sites = () => structuredClone(state.settings.sites ?? {}) as Record<string, any>;
 for (const id of ["onSessionEnd", "beforeUnload"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLSelectElement).value }));
-for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
+for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals", "recordSessions"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
 // #108: a one-time link to approve prompts from a phone (tailnet only). Clicking here is the presence proof.
 $("phoneLinkBtn").addEventListener("click", async () => {
   const out = $("phoneLink");

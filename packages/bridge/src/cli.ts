@@ -1,4 +1,4 @@
-// tabagent CLI: serve | mcp | pair | status | tools | token | audit | settings | kill | approve | skill | config | setup | <tool>
+// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | recordings | settings | kill | approve | skill | config | setup | <tool>
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync, watchFile } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,7 +13,7 @@ import { buildMcpServer, channelPushHandler } from "./mcp";
 import { findAgentPid, readPs } from "./agents/ancestry";
 import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
-import { approveCommand, auditTail, configCommand, formatAuditLine, helpText, killCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
+import { approveCommand, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
 import { setupCommand } from "./setup";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
@@ -266,6 +266,9 @@ switch (cmd) {
     break;
   case "tasks":
     print(tasksCommand(pos, f));
+    break;
+  case "recordings":
+    print(recordingsCommand(pos, f));
     break;
   case "settings":
     print(await settingsCommand(pos, f, await bridgeCall(f)));

@@ -1,0 +1,376 @@
+// #171 Recording store (docs/specs/session-replay.md RD1, RD4, RD7). The extension streams already-masked
+// steps over the paired socket; this writes them under ~/.tabagent/recordings/<session>/<recordingId>/:
+//   manifest.json   formatVersion, session, times, tabs, masking version, byte sizes
+//   steps.jsonl     one line per tool call (URL without query or fragment)
+//   frames/*.jpg    masked JPEGs; a repeated identical picture points at the earlier file
+// Retention keeps 14 days / 2 GB by default, oldest first. Everything here is plain fs: unit-tested in-process.
+import { createHash, randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  RECORD_MODES,
+  RECORDING_FORMAT_VERSION,
+  RECORDING_ID,
+  RECORDING_LIMITS,
+  originOnly,
+  stripUrl,
+  type RecordingManifest,
+  type RecordingStart,
+  type RecordingStep,
+  type RecordingStepLine,
+  type RecordingStop,
+  type RecordMode,
+} from "@tabagent/protocol";
+import { home, type Config } from "./config";
+
+export function recordingsDir(): string {
+  return join(home(), "recordings");
+}
+
+export interface Retention {
+  maxAgeMs: number;
+  maxBytes: number;
+}
+
+const DAY = 24 * 60 * 60_000;
+const GB = 1024 * 1024 * 1024;
+
+/** RD7: config replay.retentionDays / replay.maxGB, falling back to 14 days / 2 GB. */
+export function retentionOf(cfg: Pick<Config, "replay">): Retention {
+  const d = Number(cfg.replay?.retentionDays);
+  const g = Number(cfg.replay?.maxGB);
+  return {
+    maxAgeMs: Number.isFinite(d) && d > 0 ? d * DAY : RECORDING_LIMITS.retentionDays * DAY,
+    maxBytes: Number.isFinite(g) && g > 0 ? Math.round(g * GB) : RECORDING_LIMITS.retentionBytes,
+  };
+}
+
+/** RD12: config replay.record; anything unknown is off. */
+export function recordModeOf(cfg: Pick<Config, "replay">): RecordMode {
+  const m = cfg.replay?.record;
+  return (RECORD_MODES as readonly string[]).includes(String(m)) ? (m as RecordMode) : "off";
+}
+
+/** A session id as a directory name: readable, path-safe, and unique (a short hash of the real id). */
+export function sessionDirName(sessionId: string): string {
+  const safe = sessionId.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "_").slice(0, 60) || "session";
+  return `${safe}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 8)}`;
+}
+
+export function newRecordingId(): string {
+  return "r-" + randomBytes(8).toString("hex");
+}
+
+export interface RecordingInfo {
+  recordingId: string;
+  sessionId: string;
+  sessionLabel: string;
+  runId?: string;
+  startedAt: string;
+  endedAt?: string;
+  modes: string[];
+  stepCount: number;
+  frameCount: number;
+  maskFailed: boolean;
+  /** Bytes on disk (every file in the directory). */
+  bytes: number;
+  dir: string;
+}
+
+interface Open {
+  dir: string;
+  manifest: RecordingManifest;
+  /** tabId -> last frame written for it, for RD5 dedupe. */
+  last: Map<number, { hash: string; path: string }>;
+}
+
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+
+function ensureDir(dir: string) {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    /* windows */
+  }
+}
+
+function writePrivate(path: string, data: string | Buffer) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, data, { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+function dirBytes(dir: string): number {
+  let n = 0;
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) n += dirBytes(p);
+    else if (e.isFile()) n += statSync(p).size;
+  }
+  return n;
+}
+
+function readManifest(dir: string): RecordingManifest | null {
+  try {
+    const m = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as RecordingManifest;
+    return m && typeof m === "object" && typeof m.recordingId === "string" ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const pad = (n: number) => String(n).padStart(6, "0");
+
+export class RecordingStore {
+  private open = new Map<string, Open>();
+
+  constructor(
+    readonly root: string = recordingsDir(),
+    private now: () => number = Date.now,
+  ) {}
+
+  /** Ids of recordings this bridge is writing (never pruned). */
+  active(): string[] {
+    return [...this.open.keys()];
+  }
+
+  start(m: RecordingStart): RecordingManifest {
+    if (!RECORDING_ID.test(m.recordingId)) throw new Error("bad recording id");
+    const existing = this.locate(m.recordingId);
+    if (existing) {
+      // The extension restarted and re-announced a recording already on disk: keep writing into it.
+      const o = this.reopen(m.recordingId, existing);
+      if (o) return o.manifest;
+    }
+    const dir = join(this.root, sessionDirName(m.sessionId), m.recordingId);
+    ensureDir(this.root);
+    ensureDir(join(this.root, sessionDirName(m.sessionId)));
+    ensureDir(dir);
+    ensureDir(join(dir, "frames"));
+    const manifest: RecordingManifest = {
+      formatVersion: RECORDING_FORMAT_VERSION,
+      recordingId: m.recordingId,
+      sessionId: m.sessionId,
+      sessionLabel: m.label,
+      source: m.source,
+      ...(m.runId ? { runId: m.runId } : {}),
+      startedAt: iso(m.startedAt),
+      tabs: [],
+      modes: ["steps"],
+      maskingVersion: m.maskingVersion,
+      maskFailed: false,
+      stepCount: 0,
+      frameCount: 0,
+      bytes: { frames: 0, steps: 0, total: 0 },
+    };
+    writePrivate(join(dir, "steps.jsonl"), "");
+    const o: Open = { dir, manifest, last: new Map() };
+    this.open.set(m.recordingId, o);
+    this.saveManifest(o);
+    return manifest;
+  }
+
+  /** Append one step. Returns the written line, or null when the recording is unknown or already ended. */
+  step(m: RecordingStep): RecordingStepLine | null {
+    const o = this.open.get(m.recordingId) ?? this.reopen(m.recordingId);
+    if (!o) return null;
+    const man = o.manifest;
+    const seq = man.stepCount + 1;
+    // Defence in depth: the extension strips URLs already; a not-recorded page keeps only its origin.
+    const url = m.notRecorded && m.notRecorded !== "mask-failed" ? originOnly(m.url) : stripUrl(m.url);
+    const line: RecordingStepLine = { seq, ts: m.ts, tabId: m.tabId, url, tool: m.tool, ...(m.action ? { action: m.action } : {}), outcome: m.outcome, ...(m.errorCode ? { errorCode: m.errorCode } : {}), ms: m.ms };
+    if (m.frame) {
+      const buf = Buffer.from(m.frame, "base64");
+      if (buf.length >= 3 && buf.subarray(0, 3).equals(JPEG_MAGIC)) {
+        const hash = createHash("sha256").update(buf).digest("hex");
+        const prev = m.tabId != null ? o.last.get(m.tabId) : undefined;
+        if (prev && prev.hash === hash) line.frame = prev.path;
+        else {
+          const rel = `frames/${pad(seq)}.jpg`;
+          writePrivate(join(o.dir, rel), buf);
+          man.frameCount++;
+          man.bytes.frames += buf.length;
+          line.frame = rel;
+          if (m.tabId != null) o.last.set(m.tabId, { hash, path: rel });
+        }
+      } else line.frameSkipped = "capture-failed";
+    }
+    if (m.notRecorded) line.notRecorded = m.notRecorded;
+    if (m.frameSkipped && !line.frameSkipped) line.frameSkipped = m.frameSkipped;
+    if (m.masks) line.masks = m.masks;
+    if (man.runId) line.runId = man.runId;
+    if (m.notRecorded === "mask-failed") man.maskFailed = true;
+    if (m.tabId != null && !man.tabs.includes(m.tabId)) man.tabs.push(m.tabId);
+    const text = JSON.stringify(line) + "\n";
+    appendFileSync(join(o.dir, "steps.jsonl"), text, { mode: 0o600 });
+    man.stepCount = seq;
+    man.bytes.steps += Buffer.byteLength(text);
+    this.saveManifest(o);
+    return line;
+  }
+
+  stop(m: RecordingStop): RecordingManifest | null {
+    const o = this.open.get(m.recordingId) ?? this.reopen(m.recordingId);
+    if (!o) return null;
+    o.manifest.endedAt = iso(Math.max(m.endedAt, Date.parse(o.manifest.startedAt) || 0));
+    this.saveManifest(o);
+    this.open.delete(m.recordingId);
+    return o.manifest;
+  }
+
+  list(): RecordingInfo[] {
+    const out: RecordingInfo[] = [];
+    let sessions: string[] = [];
+    try {
+      sessions = readdirSync(this.root);
+    } catch {
+      return out;
+    }
+    for (const s of sessions) {
+      const sdir = join(this.root, s);
+      let ids: string[] = [];
+      try {
+        if (!statSync(sdir).isDirectory()) continue;
+        ids = readdirSync(sdir);
+      } catch {
+        continue;
+      }
+      for (const id of ids) {
+        if (!RECORDING_ID.test(id)) continue;
+        const dir = join(sdir, id);
+        const m = readManifest(dir);
+        if (!m) continue;
+        out.push({
+          recordingId: m.recordingId,
+          sessionId: m.sessionId,
+          sessionLabel: m.sessionLabel,
+          ...(m.runId ? { runId: m.runId } : {}),
+          startedAt: m.startedAt,
+          ...(m.endedAt ? { endedAt: m.endedAt } : {}),
+          modes: m.modes,
+          stepCount: m.stepCount,
+          frameCount: m.frameCount,
+          maskFailed: !!m.maskFailed,
+          bytes: dirBytes(dir),
+          dir,
+        });
+      }
+    }
+    return out.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  }
+
+  /** The manifest and parsed steps of one recording. */
+  get(id: string): { info: RecordingInfo; manifest: RecordingManifest; steps: RecordingStepLine[] } | null {
+    const info = this.list().find((r) => r.recordingId === id);
+    if (!info) return null;
+    const manifest = readManifest(info.dir)!;
+    const steps: RecordingStepLine[] = [];
+    let text = "";
+    try {
+      text = readFileSync(join(info.dir, "steps.jsonl"), "utf8");
+    } catch {
+      /* no steps yet */
+    }
+    for (const l of text.split("\n")) {
+      if (!l.trim()) continue;
+      try {
+        steps.push(JSON.parse(l));
+      } catch {
+        /* torn line */
+      }
+    }
+    return { info, manifest, steps };
+  }
+
+  delete(id: string): boolean {
+    if (!RECORDING_ID.test(id)) return false;
+    const dir = this.locate(id);
+    if (!dir) return false;
+    this.open.delete(id);
+    rmSync(dir, { recursive: true, force: true });
+    this.dropEmptyParent(dir);
+    return true;
+  }
+
+  /**
+   * RD7: delete recordings older than maxAgeMs (by end time, else start), then the oldest until the total is
+   * under maxBytes. Recordings being written are never deleted.
+   */
+  prune(r: Retention, o: { dryRun?: boolean; keep?: string[] } = {}): { deleted: RecordingInfo[]; freedBytes: number; totalBytes: number } {
+    const keep = new Set([...(o.keep ?? []), ...this.active()]);
+    const all = this.list().sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+    let total = all.reduce((n, x) => n + x.bytes, 0);
+    const now = this.now();
+    const deleted: RecordingInfo[] = [];
+    const drop = (x: RecordingInfo) => {
+      deleted.push(x);
+      total -= x.bytes;
+      if (!o.dryRun) {
+        rmSync(x.dir, { recursive: true, force: true });
+        this.dropEmptyParent(x.dir);
+      }
+    };
+    const rest: RecordingInfo[] = [];
+    for (const x of all) {
+      if (keep.has(x.recordingId)) continue;
+      const at = Date.parse(x.endedAt ?? x.startedAt);
+      if (Number.isFinite(at) && now - at > r.maxAgeMs) drop(x);
+      else rest.push(x);
+    }
+    for (const x of rest) {
+      if (total <= r.maxBytes) break;
+      drop(x);
+    }
+    return { deleted, freedBytes: deleted.reduce((n, x) => n + x.bytes, 0), totalBytes: total };
+  }
+
+  private saveManifest(o: Open) {
+    const m = o.manifest;
+    m.bytes.total = m.bytes.frames + m.bytes.steps;
+    writePrivate(join(o.dir, "manifest.json"), JSON.stringify(m, null, 2));
+  }
+
+  private locate(id: string): string | null {
+    const o = this.open.get(id);
+    if (o) return o.dir;
+    let sessions: string[] = [];
+    try {
+      sessions = readdirSync(this.root);
+    } catch {
+      return null;
+    }
+    for (const s of sessions) {
+      const dir = join(this.root, s, id);
+      if (existsSync(join(dir, "manifest.json"))) return dir;
+    }
+    return null;
+  }
+
+  /** A recording on disk that has not ended (the bridge restarted while it ran). */
+  private reopen(id: string, dir = RECORDING_ID.test(id) ? this.locate(id) : null): Open | null {
+    if (!dir) return null;
+    const manifest = readManifest(dir);
+    if (!manifest || manifest.endedAt || manifest.recordingId !== id) return null;
+    ensureDir(join(dir, "frames"));
+    const o: Open = { dir, manifest, last: new Map() };
+    this.open.set(id, o);
+    return o;
+  }
+
+  private dropEmptyParent(dir: string) {
+    const parent = join(dir, "..");
+    try {
+      if (readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true });
+    } catch {
+      /* gone */
+    }
+  }
+}

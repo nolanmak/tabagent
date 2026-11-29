@@ -38,6 +38,11 @@ import {
   TasksLabelSchema,
   TasksListSchema,
   type TaskOutcome,
+  RECORDING_FEATURE,
+  RecordingStartSchema,
+  RecordingStepSchema,
+  RecordingStopSchema,
+  type RecordMode,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { ApprovalsBridge, approveStatus } from "./approvals";
@@ -51,6 +56,7 @@ import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
+import { recordModeOf, RecordingStore, retentionOf } from "./recordings";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
 import { authenticate, bearerOf, principalMeta, type Principal } from "./tokens";
 import { BRIDGE_VERSION } from "./version";
@@ -113,10 +119,12 @@ export interface DaemonOpts {
   presence?: PresenceProvider;
   /** #158: idle gap that ends an implicit task (default: config taskIdleMin, else 5 min). */
   taskIdleMs?: number;
+  /** #171: where recordings are written (default ~/.tabagent/recordings). */
+  recordings?: RecordingStore;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -179,6 +187,9 @@ export class Daemon {
   readonly downloads = new SessionDownloads();
   /** #158: task summaries rebuilt from the audit log, and the tracker that opens/ends tasks. */
   readonly tasks: TaskTracker;
+  /** #171: masked step recordings streamed by the extension (RD1). */
+  readonly recordings: RecordingStore;
+  private recordMode: RecordMode = "off";
   private wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private ext: ExtConn | null = null;
   private pending = new Map<string, Pending>();
@@ -199,6 +210,8 @@ export class Daemon {
     this.pairing = new Pairing(this.now);
     this.audit = opts.audit ?? new AuditWriter(auditPath(), { now: () => new Date(this.now()) });
     this.tasks = this.initTasks();
+    this.recordings = opts.recordings ?? new RecordingStore();
+    this.recordMode = recordModeOf(cfg);
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
     this.captcha = createCaptcha({ log: this.log, now: this.now, ...opts.captcha, inFlight: (id) => this.pending.get(id), audit: this.audit });
     this.port = cfg.port;
@@ -276,6 +289,55 @@ export class Daemon {
     return false;
   }
 
+  /** #171: recording.start / step / stop from the paired extension. Frames arrive already masked (RD3). */
+  private onRecordingMessage(msg: unknown): boolean {
+    const t = (msg as { type?: unknown })?.type;
+    if (t !== "recording.start" && t !== "recording.step" && t !== "recording.stop") return false;
+    try {
+      const start = RecordingStartSchema.safeParse(msg);
+      if (start.success) {
+        this.pruneRecordings();
+        // R5 hook: a run id the bridge knows for this session (TABAGENT_RUN_ID / x-tabagent-run) goes here.
+        const m = this.recordings.start({ ...start.data, ...(start.data.runId ? {} : this.runIdFor(start.data.sessionId)) });
+        this.audit.event("recording.started", { recordingId: m.recordingId, session: m.sessionId, source: m.source }, { caller: "extension", session: m.sessionId });
+        return true;
+      }
+      const step = RecordingStepSchema.safeParse(msg);
+      if (step.success) {
+        this.recordings.step(step.data);
+        return true;
+      }
+      const stop = RecordingStopSchema.safeParse(msg);
+      if (stop.success) {
+        const m = this.recordings.stop(stop.data);
+        if (m) this.audit.event("recording.stopped", { recordingId: m.recordingId, session: m.sessionId, steps: m.stepCount, frames: m.frameCount, bytes: m.bytes.total, maskFailed: m.maskFailed }, { caller: "extension", session: m.sessionId });
+      }
+    } catch (e) {
+      this.log(`recording: ${(e as Error).message}`);
+    }
+    return true;
+  }
+
+  /** RD12 / R5: the run id of a session, once callers can tag one. None yet. */
+  private runIdFor(_sessionId: string): { runId?: string } {
+    return {};
+  }
+
+  /** RD7: delete recordings past the configured age or size (never one being written). */
+  pruneRecordings() {
+    try {
+      const r = this.recordings.prune(retentionOf(this.cfg));
+      if (r.deleted.length) this.audit.event("recording.pruned", { count: r.deleted.length, bytes: r.freedBytes }, { caller: "bridge" });
+    } catch (e) {
+      this.log(`recording prune: ${(e as Error).message}`);
+    }
+  }
+
+  /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
+  private sendRecordingConfig() {
+    if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode });
+  }
+
   /** #158: tools the bridge answers itself (task.start / task.end). */
   private bridgeTool(meta: SessionMeta, tool: string, params: Record<string, unknown>): OutputResponse {
     const who = { caller: meta.label, session: meta.id };
@@ -339,6 +401,10 @@ export class Daemon {
     this.timers.push(setInterval(() => this.handoff.sweep(), 15_000));
     this.timers.push(setInterval(() => this.checkSilent(), this.opts.heartbeatCheckMs ?? 5_000));
     this.timers.push(setInterval(() => this.tasks.sweep(), 15_000));
+    // #171: replay.record changes reach the extension without waiting for an HTTP call; retention runs hourly.
+    this.timers.push(setInterval(() => this.refreshConfig(), 5_000));
+    this.timers.push(setInterval(() => this.pruneRecordings(), 60 * 60_000));
+    this.pruneRecordings();
     for (const t of this.timers) t.unref();
     await this.auth.start();
   }
@@ -431,6 +497,7 @@ export class Daemon {
     if (hello.secret && hello.secret === this.cfg.secret && known) {
       this.attachExt(ws, extId, hello.extensionVersion, hello.features);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, features: BRIDGE_FEATURES });
+      this.sendRecordingConfig();
       return true;
     }
     if (hello.pairCode) {
@@ -449,6 +516,7 @@ export class Daemon {
       saveConfig(this.cfg);
       this.attachExt(ws, extId, hello.extensionVersion, hello.features);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, secret: this.cfg.secret, features: BRIDGE_FEATURES });
+      this.sendRecordingConfig();
       this.log(`Paired with extension ${extId}`);
       return true;
     }
@@ -528,6 +596,7 @@ export class Daemon {
     // AD2/AD14: agents.* only on the current paired extension socket.
     if (this.ext?.ws === ws && this.agents.onExtMessage(msg, (m) => this.sendTo(ws, m))) return;
     if (this.ext?.ws === ws && this.onTasksMessage(ws, msg)) return;
+    if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });
@@ -729,6 +798,12 @@ export class Daemon {
       this.cfg.tokens = raw.tokens ?? [];
       if (Array.isArray(raw.uploadDirs)) this.cfg.uploadDirs = raw.uploadDirs;
       this.cfg.taskIdleMin = raw.taskIdleMin;
+      this.cfg.replay = raw.replay && typeof raw.replay === "object" ? raw.replay : undefined;
+      const mode = recordModeOf(this.cfg);
+      if (mode !== this.recordMode) {
+        this.recordMode = mode;
+        this.sendRecordingConfig();
+      }
     } catch {
       /* keep current */
     }

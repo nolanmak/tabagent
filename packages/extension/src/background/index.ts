@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RecordingConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
@@ -29,14 +29,17 @@ import { mirrorMessage, onBridgeAnswer } from "../pure/promptMirror";
 import { isPanelSender } from "../pure/uiSender";
 import { createRouter } from "./router";
 import { attachTarget, sessionHandlers } from "./sessionTools";
-import { endAllHandoffs, endHandoff, endSession, getSession, listHandoffs, listSessions, onSessionsChanged, ownerOf, resolveTab, restoreSessions, focusSessionTab, sessionsView, type Session } from "./sessions";
+import { endAllHandoffs, endHandoff, endSession, getSession, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, type Session } from "./sessions";
+import { createRecorder, type ActiveRecording } from "./recorder";
+import { captureMaskedFrame, placeholderFrame } from "./recordCapture";
+import { recordingWanted } from "../pure/recording";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Bridge connection (D4, D5, D11)
@@ -102,7 +105,18 @@ function onBridgeMessage(msg: any) {
     case "command":
       router.handle(msg).then((env) => bridge.send(env));
       break;
+    case "recording.config": {
+      // RD12: the bridge's replay.record (off | always).
+      const r = RecordingConfigSchema.safeParse(msg);
+      if (r.success && r.data.record !== recordBridge) {
+        recordBridge = r.data.record;
+        void recorder.sync();
+        recordingChanged();
+      }
+      break;
+    }
     case "session.closed":
+      void sessionRecordingEnded(msg.sessionId);
       void screencasts.onSessionEnded(msg.sessionId);
       activity = activityReducer(activity, { forget: msg.sessionId });
       endSession(msg.sessionId).catch(() => {});
@@ -234,6 +248,8 @@ export const router = createRouter<Session>({
     }
     return out;
   },
+  // #171: a masked step (and frame) to the bridge after each command of a session that records.
+  afterCommand: (c) => recorder.afterCommand({ sessionId: c.meta.id, label: c.meta.label, tool: c.tool, action: c.action, tabId: c.tabId, outcome: c.outcome, errorCode: c.errorCode, ms: c.ms }),
   feed: (e) => {
     feedPush(e);
     // #164: which sessions are working in the browser right now (busy badges, agentBrowser).
@@ -251,12 +267,80 @@ export const router = createRouter<Session>({
 });
 
 // ---------------------------------------------------------------------------
+// #171 Session recording (docs/specs/session-replay.md RD2-RD5, RD12). A session records when the user
+// switched it on in its Sessions row, or (unless switched off there) when "Record agent sessions" is on or
+// the bridge config says replay.record always. Agents have no way to change any of the three.
+// ---------------------------------------------------------------------------
+const RECORD_OVERRIDES = "recordOverrides";
+const ACTIVE_RECORDINGS = "activeRecordings";
+let recordBridge: RecordMode = "off";
+let recordGlobal = false;
+let recordOverrides: Record<string, boolean> = {};
+const recordReady = (async () => {
+  recordGlobal = !!(await getSettings()).recordSessions;
+  const raw = (await chrome.storage.session.get(RECORD_OVERRIDES))[RECORD_OVERRIDES];
+  if (raw && typeof raw === "object") recordOverrides = raw as Record<string, boolean>;
+})().catch(() => {});
+
+function recordingFor(sessionId: string) {
+  if (!bridge.bridgeFeatures().includes(RECORDING_FEATURE)) return { on: false };
+  return recordingWanted({ override: recordOverrides[sessionId], global: recordGlobal, bridge: recordBridge });
+}
+setRecordingLookup((id) => recordingFor(id).on);
+
+function recordingChanged() {
+  refreshBadge();
+  refreshSessionsView();
+}
+
+const recorder = createRecorder({
+  send: (m) => bridge.send(m),
+  wanted: async (id) => {
+    await recordReady;
+    return recordingFor(id);
+  },
+  tabUrl,
+  denylist: async () => (await getSettings()).denylist,
+  lite: (_tabId, url) => liteForUrl(url),
+  capture: captureMaskedFrame,
+  placeholder: placeholderFrame,
+  load: async () => ((await chrome.storage.session.get(ACTIVE_RECORDINGS))[ACTIVE_RECORDINGS] ?? {}) as Record<string, ActiveRecording>,
+  save: (a) => chrome.storage.session.set({ [ACTIVE_RECORDINGS]: a }),
+  now: () => Date.now(),
+  newId: () => "r-" + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join(""),
+  onChange: () => recordingChanged(),
+});
+
+/** The user's per-session choice, from the Sessions row. Audited; never reachable from a tool. */
+async function setSessionRecording(sessionId: string, on: boolean) {
+  await recordReady;
+  recordOverrides = { ...recordOverrides, [sessionId]: on };
+  await chrome.storage.session.set({ [RECORD_OVERRIDES]: recordOverrides }).catch(() => {});
+  sendEvent("recording.toggled", { sessionId, on });
+  await recorder.sync();
+  recordingChanged();
+}
+
+onSessionEnd((id) => void sessionRecordingEnded(id));
+
+/** A session ended: close its recording and forget its toggle. */
+async function sessionRecordingEnded(sessionId: string) {
+  await recorder.stopSession(sessionId);
+  if (sessionId in recordOverrides) {
+    const { [sessionId]: _gone, ...rest } = recordOverrides;
+    recordOverrides = rest;
+    await chrome.storage.session.set({ [RECORD_OVERRIDES]: recordOverrides }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Badge (D40)
 // ---------------------------------------------------------------------------
 let lastBadge = "";
 async function refreshBadge() {
   const yolo = await getSettings().then((s) => !!s.yolo, () => false);
-  const st = badgeState({ connected: bridge.connected(), paused: await isPaused().catch(() => false), pendingPrompts: prompts.size, inflight: router?.inflightCount?.() ?? 0, yolo });
+  const recording = listSessions().some((s) => recordingFor(s.id).on);
+  const st = badgeState({ connected: bridge.connected(), paused: await isPaused().catch(() => false), pendingPrompts: prompts.size, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
   if (st === lastBadge) return;
   lastBadge = st;
   const b = BADGE[st];
@@ -282,6 +366,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (expiryMoved) void syncYoloAlarm(after);
   if (events.length || expiryMoved) broadcast({ type: "settings" });
   if (before.outsideApprovals !== after.outsideApprovals) void syncPrompts();
+  if (before.recordSessions !== after.recordSessions) {
+    recordGlobal = after.recordSessions;
+    void recorder.sync();
+    refreshSessionsView();
+  }
   refreshBadge();
 });
 
@@ -457,7 +546,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 // ---------------------------------------------------------------------------
 // UI API (side panel + prompt window). Only our own extension pages may call it.
 // ---------------------------------------------------------------------------
-const UI_KEYS = ["sites", "denylist", "devAllowSensitive", "yolo", "outsideApprovals", "onSessionEnd", "beforeUnload", "showOverlay", "forceLite", "liteSites"] as const;
+const UI_KEYS = ["sites", "denylist", "devAllowSensitive", "yolo", "outsideApprovals", "onSessionEnd", "beforeUnload", "showOverlay", "forceLite", "liteSites", "recordSessions"] as const;
 
 function publicSettings(s: Settings) {
   const { secret: _s, autoAcceptBeforeUnload: _a, sensitiveAllowed: _x, ...rest } = s;
@@ -473,7 +562,7 @@ function stoppedTabs() {
 async function uiState() {
   const s = await getSettings();
   const workflowTabs = (await chrome.tabs.query({})).filter((tab) => tab.id != null && /^https?:/i.test(tab.pendingUrl || tab.url || "")).map((tab) => ({ id: tab.id!, title: tab.title || tab.url || `Tab ${tab.id}`, url: tab.pendingUrl || tab.url || "" }));
-  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
+  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -509,7 +598,15 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         await authTaintReady;
         authTaint.endRestartLock();
         return { ok: true };
+      case "ui.recordSession": {
+        // #171 RD2: only the panel turns recording on or off for a session.
+        if (typeof msg.id !== "string" || !msg.id || typeof msg.on !== "boolean") return { ok: false, error: "bad request" };
+        if (!bridge.bridgeFeatures().includes(RECORDING_FEATURE)) return { ok: false, error: "The bridge does not support recording; update @nolmak/tabagent" };
+        await setSessionRecording(msg.id, msg.on);
+        return { ok: true, recording: recordingFor(msg.id).on };
+      }
       case "ui.endSession":
+        await sessionRecordingEnded(msg.id);
         await screencasts.onSessionEnded(msg.id);
         activity = activityReducer(activity, { forget: msg.id });
         await endSession(msg.id);
@@ -767,5 +864,7 @@ chrome.runtime.onInstalled.addListener(() => bridge.connect());
   contextMenuClick: onMenuClick,
   checkYoloExpiry,
   advanceClock: (ms: number) => setSettingsClockOffset(ms),
+  activeRecordings: () => recorder.activeSessions(),
+  recordingFor: (id: string) => recordingFor(id).on,
 };
 export type { Status };

@@ -7,7 +7,8 @@
 import { clickGateInfo, clickSensitivity, comboOptions, describeFields, fieldInfo, formBlockers, isFormControl, keyGateInfo, keySensitivity, requestSubmit, resolveFileInput, submitInfo, submitLike, twinControl, twinInput } from "./forms";
 import { extractLinks, extractSchema, extractTable, markdown, nextControl, storage, text } from "./extract";
 
-import { authApi } from "./auth";
+import { authApi, isAuthMasked } from "./auth";
+import { recordMaskRects } from "./recordMask";
 import { captchaApi } from "./captcha";
 
 export type El = Element;
@@ -1167,6 +1168,8 @@ const api = {
   ownerMetrics,
   rectsOf,
   hideOverlay,
+  // #171 recording masks (read-only)
+  recordMaskRects: (_self: unknown, ...extra: El[]) => recordMaskRects(document, isAuthMasked, extra),
   // lite mode
   syntheticDragTo,
   syntheticClick,

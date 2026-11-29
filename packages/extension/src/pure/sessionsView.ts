@@ -30,6 +30,8 @@ export interface SessionView extends SessionSummary {
   tabList: SessionTabView[];
   /** The tab a click on the row focuses; absent when the session has no tabs. */
   viewTabId?: number;
+  /** #171: this session is being recorded (red dot, and the toggle shows pressed). */
+  recording?: boolean;
 }
 
 export function truncateTitle(title: string, max = TITLE_MAX): string {
@@ -44,14 +46,16 @@ export function sessionTabs(s: { tabIds: number[]; active?: number }, titles: Re
   return ordered.map((tabId) => ({ tabId, title: titles[tabId]?.trim() || `Tab ${tabId}`, active: tabId === active }));
 }
 
-export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>): SessionView {
+export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false): SessionView {
   const tabList = sessionTabs(s, titles);
-  return { ...s, tabList, viewTabId: tabList[0]?.tabId };
+  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording };
 }
 
 export function sessionRowHtml(s: SessionView): string {
   const n = s.tabList.length;
-  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span><b class="session-label">${esc(s.label)}</b> <span class="muted small">${n} tab${n === 1 ? "" : "s"} · ${esc(s.cap)}</span></span>`;
+  const rec = s.recording ? `<span class="rec-dot" role="img" aria-label="Recording" title="Recording this session"></span>` : "";
+  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span><b class="session-label">${esc(s.label)}</b>${rec} <span class="muted small">${n} tab${n === 1 ? "" : "s"} · ${esc(s.cap)}</span></span>`;
+  const recBtn = `<button type="button" class="ghost sm rec-toggle${s.recording ? " on" : ""}" data-record="${esc(s.id)}" aria-pressed="${s.recording ? "true" : "false"}" title="${s.recording ? "Stop recording this session" : "Record this session (masked steps, kept on this computer)"}" aria-label="${s.recording ? "Stop recording" : "Record"} session ${esc(s.label)}">${s.recording ? "Recording" : "Record"}</button>`;
   const head =
     s.viewTabId != null
       ? `<button type="button" class="session-view" data-view-tab="${Number(s.viewTabId)}" title="View this session's tab" aria-label="View tab of session ${esc(s.label)}">${summary}</button>`
@@ -62,7 +66,7 @@ export function sessionRowHtml(s: SessionView): string {
           .map((t) => `<li><button type="button" class="session-tab${t.active ? " active" : ""}" data-view-tab="${Number(t.tabId)}" title="${esc(truncateTitle(t.title, 300))}"${t.active ? ' aria-current="true"' : ""}>${esc(truncateTitle(t.title))}</button></li>`)
           .join("")}</ul>`
       : "";
-  return `<li class="session" data-session="${esc(s.id)}"><div class="session-head">${head}<button type="button" class="ghost sm" data-end="${esc(s.id)}" aria-label="End session ${esc(s.label)}">End</button></div>${tabs}</li>`;
+  return `<li class="session" data-session="${esc(s.id)}"><div class="session-head">${head}${recBtn}<button type="button" class="ghost sm" data-end="${esc(s.id)}" aria-label="End session ${esc(s.label)}">End</button></div>${tabs}</li>`;
 }
 
 /** Why ui.focusTab must not focus this tab, or null when a TabAgent session owns it. */
