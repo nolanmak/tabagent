@@ -134,8 +134,9 @@ test("OT2: capturing a masked frame changes nothing a page script can see (no DO
   const probe = () => page.evaluate(() => ({ mut: (window as any).__mut as number, shift: (window as any).__shift as number }));
   const before = await probe();
   await h.ok(c, "page.snapshot");
-  const after = await probe();
+  // The step is written only once the capture finished, so probing after it lands covers the whole capture.
   await expect.poll(() => recordingsOf(h, "rec-ot2")[0]?.stepCount ?? 0).toBe(2);
+  const after = await probe();
   const snap = store(h).get(recordingsOf(h, "rec-ot2")[0].recordingId)!.steps[1];
   expect(snap.tool).toBe("page.snapshot");
   expect(snap.frame).toBeDefined();
