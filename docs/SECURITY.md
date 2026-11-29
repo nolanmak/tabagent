@@ -7,6 +7,11 @@ roadmap #28 and [DESIGN.md](DESIGN.md).
 To report a vulnerability, open a private security advisory on the GitHub repository rather than
 a public issue.
 
+The controls below are exercised by the security test suite in [`security/`](../security/README.md):
+fictional phishing and prompt-injection pages, a deterministic suite that runs in CI
+(`npm run security`), and an opt-in live red-team with a real agent (`npm run security:agent`). Its
+README maps each attack to the section of this page it tests, and lists known gaps.
+
 ## Trust boundary (D1)
 
 ```
@@ -255,7 +260,9 @@ the agent could click (D19). A prompt that is not answered in 120s returns `PROM
 late answer never executes anything (D15). Until the full permission engine lands, these effects
 are refused outright unless the developer setting `devAllowSensitive` is on (D17).
 
-Each gate has a test for the gated path and for every bypass path listed above.
+Each gate has a test for the gated path and for every bypass path listed above. The phishing and
+injection cases in [`security/`](../security/README.md) call the gated tools the way a fooled agent
+would, under YOLO and pre-approvals.
 
 ### After TabAgent signs in (DA1)
 
