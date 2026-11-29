@@ -140,7 +140,7 @@ function waitComplete(tabId: number, timeout: number): Promise<void> {
 
 /**
  * Open the private, collapsed "TabAgent auth" tab on the Gmail feed next to the agent's tab. Agent tools
- * never reach it (markPrivateTab; mail.google.com is in VAULT_DENY_HOSTS). NOT_FOUND when Gmail isn't
+ * never reach it (markPrivateTab), whether or not "Allow agents in Gmail" (#188) is on. NOT_FOUND when Gmail isn't
  * signed in. `close()` removes it.
  */
 async function openMailTab(agentTabId: number, notSignedInHint: string): Promise<{ id: number; close(): Promise<void> }> {

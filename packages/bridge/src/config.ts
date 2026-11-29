@@ -28,6 +28,8 @@ export interface Config {
   taskIdleMin?: number;
   /** #171 session recording (docs/specs/session-replay.md RD7, RD12). */
   replay?: ReplayConfig;
+  /** #188 "Allow agents in Gmail": `tabagent config gmail.allow on|off` or the panel toggle. Unset = off for a fresh install. */
+  gmail?: { allow?: boolean };
 }
 
 export interface ReplayConfig {

@@ -2,6 +2,7 @@
 // Every sensitive path in the extension goes through sensitiveGate().
 import type { SessionMeta } from "@tabagent/protocol";
 import { keySensitivity, submitsOnKey, submitConfirmation, submitSensitivity, type Detection, type FieldLike } from "../../pure/sensitive";
+import { gmailClickSend, gmailKeySend, isGmail } from "../../pure/gmailSend";
 import { resolveFiles } from "../bridgeFiles";
 import { requireSensitive } from "../permissions";
 import type { Ctx, TabCtx } from "./ctx";
@@ -32,6 +33,8 @@ export async function canonicalUploadPaths(c: Ctx, paths: string[]): Promise<str
 interface GateInput {
   role?: string;
   name?: string;
+  /** #188: the closest dialog or menu's name. */
+  dialogName?: string;
   isSubmit?: boolean;
   formFields?: (FieldLike & { value?: string })[];
 }
@@ -51,10 +54,12 @@ export async function gateDetections(c: Ctx, url: string, dets: Detection[], lab
 export async function checkClickGate(c: Ctx, t: TabCtx, ref: string) {
   const info = (await t.drv.call("clickGateInfo", [], { ref })) as GateInput;
   const dets = submitSensitivity(info);
+  // #188: Gmail sends (Schedule send time choices carry no keyword of their own).
+  if (!dets.some((d) => d.category === "b")) dets.push(...gmailClickSend(t.url, info));
   await gateDetections(c, t.url, dets, info.name || ref, info.formFields, "click");
 }
 
-type KeyInfo = { inForm: boolean; textarea?: boolean; formFields?: GateInput["formFields"]; formName?: string; focusInFrame?: boolean; hasFocus?: boolean };
+type KeyInfo = { inForm: boolean; textarea?: boolean; formFields?: GateInput["formFields"]; formName?: string; focusInFrame?: boolean; hasFocus?: boolean; role?: string; name?: string; dialogName?: string };
 
 /**
  * act.press / act.type (submit, or text with a newline): D18(a) Enter inside a sensitive form,
@@ -64,6 +69,13 @@ type KeyInfo = { inForm: boolean; textarea?: boolean; formFields?: GateInput["fo
  * inspect fails closed.
  */
 export async function checkKeyGate(c: Ctx, t: TabCtx, key: string, ref?: string) {
+  // #188: in Gmail, Ctrl/Cmd+Enter in a compose or reply box sends, and so does Enter or Space on a
+  // focused Send control. Asked as a send (D18 b) before any other key check.
+  if (isGmail(t.url)) {
+    const focus = (await t.drv.call("keyGateInfo", [], ref ? { ref } : undefined)) as KeyInfo;
+    const dets = gmailKeySend(t.url, key, focus);
+    if (dets.length) return gateDetections(c, t.url, dets, focus.name || "Gmail", undefined, `press ${key} in`);
+  }
   if (!submitsOnKey(key)) return;
   const main = (await t.drv.call("keyGateInfo", [], ref ? { ref } : undefined)) as KeyInfo;
   if (!main.focusInFrame || t.drv.kind !== "cdp") {

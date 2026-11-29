@@ -280,7 +280,13 @@ function fieldsWithValues(form: El | null): (FieldLike & { value: string })[] {
 /** Gate inputs for a click (D18 a/b). Values leave the page only for masked confirmation text. */
 export function clickGateInfo(el: El) {
   const form = isSubmitControl(el) ? ((el as HTMLButtonElement).form as El | null) ?? formOf(el) : null;
-  return { role: roleOf(el), name: nameOf(el).slice(0, 200), isSubmit: !!form, formFields: form ? fieldsWithValues(form) : undefined };
+  return { role: roleOf(el), name: nameOf(el).slice(0, 200), dialogName: dialogNameOf(el), isSubmit: !!form, formFields: form ? fieldsWithValues(form) : undefined };
+}
+
+/** #188: the accessible name of the closest dialog or menu around `el` (Gmail's "Schedule send" choices). */
+function dialogNameOf(el: El): string | undefined {
+  const d = closestDeep(el, 'dialog,[role="dialog"],[role="alertdialog"],[role="menu"]');
+  return d ? nameOf(d).slice(0, 200) || undefined : undefined;
 }
 
 /**
@@ -294,7 +300,7 @@ export function keyGateInfo(self?: El | null) {
   if (!el || el === document.body) return { inForm: false, hasFocus };
   if (!self && (el.tagName === "IFRAME" || el.tagName === "FRAME")) return { inForm: false, focusInFrame: true, hasFocus };
   const form = formOf(el);
-  return { inForm: !!form, hasFocus, textarea: el.tagName === "TEXTAREA" || (el as HTMLElement).isContentEditable, formFields: form ? fieldsWithValues(form) : undefined, formName: form ? formLabel(form) : undefined };
+  return { inForm: !!form, hasFocus, role: roleOf(el), name: nameOf(el).slice(0, 200), dialogName: dialogNameOf(el), textarea: el.tagName === "TEXTAREA" || (el as HTMLElement).isContentEditable, formFields: form ? fieldsWithValues(form) : undefined, formName: form ? formLabel(form) : undefined };
 }
 
 /** form.submit: the form, its submit control and fields (for the gate and confirmation). */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BEFORE_UNLOAD, checkPreferenceChanges, getTool, ON_SESSION_END, PREFERENCE_KEYS, TabAgentError, TOOLS, validateParams } from "@tabagent/protocol";
+import { BEFORE_UNLOAD, BridgeToExtSchema, checkPreferenceChanges, ExtToBridgeSchema, getTool, GMAIL_FEATURE, ON_SESSION_END, PREFERENCE_KEYS, TabAgentError, TOOLS, validateParams } from "@tabagent/protocol";
 
 const reject = (changes: unknown) => {
   try {
@@ -96,5 +96,37 @@ describe("settings tools in the registry (#105, #106)", () => {
   it("no registry tool can resume after a kill: resume stays panel-only", () => {
     for (const t of TOOLS) expect(t.name).not.toMatch(/resume|unpause|unkill/i);
     expect(getTool("session.kill_all")!.level).toBe("none");
+  });
+});
+
+describe("#188: agents cannot open Gmail", () => {
+  it.each(["allowGmail", "gmail", "gmail.allow"])("settings.change refuses %s with a hint pointing at the panel and the CLI", (k) => {
+    for (const v of [true, "on", { allow: true }]) {
+      try {
+        checkPreferenceChanges({ [k]: v });
+        expect.unreachable();
+      } catch (e) {
+        expect(e).toBeInstanceOf(TabAgentError);
+        expect((e as TabAgentError).code).toBe("PERMISSION_DENIED");
+        expect((e as TabAgentError).hint).toMatch(/Allow agents in Gmail/);
+        expect((e as TabAgentError).hint).toMatch(/tabagent config gmail\.allow on/);
+      }
+    }
+  });
+  it("is refused even next to an allowed preference", () => {
+    expect(() => checkPreferenceChanges({ showOverlay: true, allowGmail: true })).toThrow(/cannot set allowGmail/);
+  });
+  it("is not a preference key", () => {
+    expect(PREFERENCE_KEYS as string[]).not.toContain("allowGmail");
+  });
+  it("gmail.config and gmail.set are wire messages in the right direction only", () => {
+    expect(BridgeToExtSchema.safeParse({ type: "gmail.config", allow: true }).success).toBe(true);
+    expect(BridgeToExtSchema.safeParse({ type: "gmail.config", allow: null }).success).toBe(true);
+    expect(BridgeToExtSchema.safeParse({ type: "gmail.config", allow: "on" }).success).toBe(false);
+    expect(ExtToBridgeSchema.safeParse({ type: "gmail.set", allow: false }).success).toBe(true);
+    expect(ExtToBridgeSchema.safeParse({ type: "gmail.set", allow: null }).success).toBe(false);
+    expect(ExtToBridgeSchema.safeParse({ type: "gmail.config", allow: true }).success).toBe(false);
+    expect(BridgeToExtSchema.safeParse({ type: "gmail.set", allow: true }).success).toBe(false);
+    expect(GMAIL_FEATURE).toBe("gmail");
   });
 });

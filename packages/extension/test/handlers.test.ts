@@ -270,6 +270,59 @@ describe("D18(a)(b) gates", () => {
   });
 });
 
+describe("#188 Gmail sends are category b", () => {
+  const GMAIL = "https://mail.google.com/mail/u/0/#inbox";
+  const onGmail = () => {
+    state.url = GMAIL;
+    state.drv.url = GMAIL;
+  };
+  const off = () => {
+    state.url = "http://x.test/a";
+  };
+  it("a time choice in the Schedule send dialog asks; the same item elsewhere does not", async () => {
+    onGmail();
+    try {
+      state.drv.clickInfo = { role: "menuitem", name: "Tomorrow morning", dialogName: "Schedule send" };
+      await actHandlers["act.click"](ctx("act.click", { ref: "e1" }));
+      expect(state.sensitive.map((a) => a[2])).toEqual(["b"]);
+      expect(state.sensitive[0][5].join(" ")).toMatch(/Schedule send dialog/);
+    } finally {
+      off();
+    }
+    state.sensitive = [];
+    state.drv = fakeDriver();
+    state.drv.clickInfo = { role: "menuitem", name: "Tomorrow morning", dialogName: "Schedule send" };
+    await actHandlers["act.click"](ctx("act.click", { ref: "e1" }));
+    expect(state.sensitive).toEqual([]);
+  });
+  it("Cmd/Ctrl+Enter in the compose body asks before the key is sent; plain Enter does not", async () => {
+    onGmail();
+    try {
+      state.drv.keyInfo = { inForm: false, textarea: true, role: "textbox", name: "Message Body" };
+      await actHandlers["act.press"](ctx("act.press", { key: "Meta+Enter" }));
+      expect(state.sensitive.map((a) => a[2])).toEqual(["b"]);
+      expect(state.drv.log.indexOf("call:keyGateInfo")).toBeLessThan(state.drv.log.indexOf("press:Meta+Enter"));
+      state.sensitive = [];
+      await actHandlers["act.press"](ctx("act.press", { key: "Enter" }));
+      await actHandlers["act.type"](ctx("act.type", { text: "line one\nline two" }));
+      expect(state.sensitive).toEqual([]);
+    } finally {
+      off();
+    }
+  });
+  it("Space or Enter on a focused Send button asks", async () => {
+    onGmail();
+    try {
+      state.drv.keyInfo = { inForm: false, role: "button", name: "Send \u202a(Ctrl-Enter)\u202c" };
+      await actHandlers["act.press"](ctx("act.press", { key: "Space" }));
+      await actHandlers["act.press"](ctx("act.press", { key: "Enter" }));
+      expect(state.sensitive.map((a) => a[2])).toEqual(["b", "b"]);
+    } finally {
+      off();
+    }
+  });
+});
+
 describe("#21 lite support matrix", () => {
   it("every tool has a lite value; unsupported tools return UNSUPPORTED in lite mode without touching the page", () => {
     const lite = fakeDriver("lite");
