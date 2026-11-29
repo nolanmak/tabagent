@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, expect } from "./fixture";
 import { refIn, view } from "./view";
 
@@ -44,6 +46,24 @@ test("type (insertText), press, fill on a controlled input; stale and malformed 
   expect(await text(h, c)).toContain("Nickname preview: Morpheus");
   expect((await h.call(c, "act.click", { ref: "e99999999" })).text).toContain("REF_STALE");
   expect((await h.call(c, "act.click", { ref: "l3" })).text).toContain("REF_STALE");
+  // #186: an empty ref is a bad request with a hint, not an INTERNAL TypeError from the page
+  for (const [tool, args] of [
+    ["act.click", { ref: "" }],
+    ["act.fill", { ref: " ", value: "x" }],
+    ["page.snapshot", { root: "" }],
+    ["form.fill", { fields: { "": "x" } }],
+  ] as const) {
+    const empty = await h.call(c, tool, args);
+    expect(empty.isError, tool).toBe(true);
+    expect(empty.text, tool).toContain("Take a page.snapshot and pass one of its refs");
+    expect(empty.text, tool).not.toContain("INTERNAL");
+  }
+  // the same over REST (what the CLI uses): BAD_REQUEST with the hint
+  const cfg = JSON.parse(readFileSync(join(h.home, "config.json"), "utf8"));
+  const rest = await fetch(`http://127.0.0.1:${h.port}/v1/call/act.click`, { method: "POST", headers: { authorization: `Bearer ${cfg.secret}`, "content-type": "application/json" }, body: JSON.stringify({ params: { ref: "" } }) });
+  const body = (await rest.json()) as any;
+  expect(rest.status).toBe(400);
+  expect(body.error).toMatchObject({ code: "BAD_REQUEST", hint: "Take a page.snapshot and pass one of its refs, e.g. e12" });
   // not a text field
   const nf = await h.call(c, "act.fill", { ref: refIn(s, /button "Create account"/), value: "x" });
   expect(nf.text).toContain("NOT_ACTIONABLE");

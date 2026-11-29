@@ -10,7 +10,8 @@
 // - Each entry records the node's backendNodeId plus its CDP session + frame
 //   (`frameKey`) and the document's loaderId. A different loaderId for that
 //   frame (document replaced) or a frame that's gone makes the ref stale.
-import { staleRef } from "./errors";
+import { REF_HINT } from "@tabagent/protocol";
+import { staleRef, taErr } from "./errors";
 
 export interface RefTarget {
   tabId: number;
@@ -118,6 +119,8 @@ export class RefTable {
    * document was replaced.
    */
   resolve(ref: string, tabId: number, loaderOf?: (frameKey: string) => string | undefined): RefTarget {
+    // #186: a blank ref is a caller mistake, not a stale one.
+    if (typeof ref !== "string" || !ref.trim()) throw taErr("BAD_REQUEST", "ref must not be empty", REF_HINT);
     const t = this.byRef.get(ref);
     if (!t) {
       if (!REF_RE.test(ref)) throw staleRef(ref, "not a TabAgent ref (refs look like e12)");

@@ -95,7 +95,7 @@ export const actHandlers: Record<string, Handler> = {
   },
   async "act.type"(c) {
     return act(c, "act", async (t) => {
-      if (c.p.ref) {
+      if (c.p.ref !== undefined) {
         await t.drv.prepareInput(c.p.ref, c.p.timeout);
         if (c.p.clear) await t.drv.fill(c.p.ref, "", c.p.timeout);
         await t.drv.focus(c.p.ref, true);
@@ -120,7 +120,7 @@ export const actHandlers: Record<string, Handler> = {
   },
   async "act.press"(c) {
     return act(c, "act", async (t) => {
-      if (c.p.ref) await t.drv.focus(c.p.ref, true);
+      if (c.p.ref !== undefined) await t.drv.focus(c.p.ref, true);
       await checkKeyGate(c, t, c.p.key, c.p.ref);
       return t.drv.press(c.p.key);
     });

@@ -228,8 +228,40 @@ for (const H of harnesses) {
       const f = await drv.find({ by: "role", value: "button", name: "Click me" });
       expect(f.matches[0].ref).toBe(ref);
     });
+
+    it("#186 empty ref: BAD_REQUEST with a hint, never a page call on no element", async () => {
+      const { drv } = H.make("index");
+      await drv.snapshot({});
+      const bad = { code: "BAD_REQUEST", hint: expect.stringContaining("page.snapshot") };
+      for (const r of ["", "  "]) {
+        await expect(drv.click(r, { timeout: 200 })).rejects.toMatchObject(bad);
+        await expect(drv.call("clickGateInfo", [], { ref: r })).rejects.toMatchObject(bad);
+        await expect(drv.snapshot({ root: r })).rejects.toMatchObject(bad);
+        await expect(drv.find({ by: "text", value: "x", root: r })).rejects.toMatchObject(bad);
+      }
+    });
   });
 }
+
+describe("#186 element-only pagelib calls without an element", () => {
+  beforeAll(async () => {
+    if (!(globalThis as any).__ta) await import("../src/pagelib/index");
+  });
+  it("invoke throws the NO_ELEMENT marker instead of a TypeError", async () => {
+    const { NO_ELEMENT } = await import("../src/pagelib/noElement");
+    const ta = (globalThis as any).__ta;
+    await expect(ta.invoke(null, "clickGateInfo", [])).rejects.toThrow(NO_ELEMENT);
+    await expect(ta.invoke(null, "info", [])).rejects.toThrow(NO_ELEMENT);
+    // whole-page functions still take a null root
+    loadHtml("index");
+    await expect(ta.invoke(null, "describeFields", [])).resolves.toBeTruthy();
+  });
+  it("lite: callLite reports the element as gone, so the driver says REF_STALE", async () => {
+    const ta = (globalThis as any).__ta;
+    const r = await ta.callLite(null, "clickGateInfo", null, null, []);
+    expect(r.stale).toBe("gone");
+  });
+});
 
 describe("lite driver specifics", () => {
   it("unsupported tools return UNSUPPORTED without touching the page", async () => {
