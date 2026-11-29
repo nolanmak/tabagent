@@ -307,6 +307,16 @@ describe("upload through a stub aws on PATH", () => {
     expect(existsSync(bucketFile("my-replays", "tabagent/runs/web:turn_9/rec-1/manifest.json"))).toBe(true);
   });
 
+  it("reads the store's manifest fields (recordingId, maskFailed) and keys an unsafe session id by its folder", async () => {
+    const dir = join(home, "recordings", "web_turn_1-abcd1234", "r-0123456789abcdef");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ formatVersion: 1, recordingId: "r-0123456789abcdef", sessionId: "web turn/1", maskingVersion: CURRENT_MASKING_VERSION, maskFailed: false }));
+    const r = await uploadRecording(dir, { cfg: cfg(), caller: "cli" }, deps());
+    expect(r.s3Uri).toBe("s3://my-replays/tabagent/sessions/web_turn_1-abcd1234/r-0123456789abcdef/");
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ formatVersion: 1, recordingId: "r-0123456789abcdef", sessionId: "s", maskingVersion: CURRENT_MASKING_VERSION, maskFailed: true }));
+    await expect(uploadRecording(dir, { cfg: cfg(), caller: "cli" }, deps())).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  });
+
   it("refuses stale masking and masking failures without --force, audits the refusal, and runs no aws", async () => {
     for (const manifest of [{ maskingVersion: 0 }, { maskingFailed: true }]) {
       const dir = recording({ id: `r-${Object.keys(manifest)[0]}`, manifest });

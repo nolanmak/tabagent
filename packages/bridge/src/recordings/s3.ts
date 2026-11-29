@@ -159,12 +159,16 @@ export function readManifestRef(dir: string): ManifestRef {
   } catch {
     throw new TabAgentError("BAD_REQUEST", `${p} is not valid JSON`);
   }
+  const id = typeof j.recordingId === "string" ? j.recordingId : typeof j.id === "string" ? j.id : basename(dir);
+  // Session ids can hold characters that don't belong in a key; the store's folder name is path-safe and unique.
+  const sid = typeof j.sessionId === "string" ? j.sessionId : "";
+  const sessionId = ID_RE.test(sid) ? sid : basename(dirname(dir));
   return {
-    id: typeof j.id === "string" ? j.id : basename(dir),
-    sessionId: typeof j.sessionId === "string" ? j.sessionId : basename(dirname(dir)),
+    id,
+    sessionId,
     ...(typeof j.runId === "string" ? { runId: j.runId } : {}),
     ...(typeof j.maskingVersion === "number" ? { maskingVersion: j.maskingVersion } : {}),
-    ...(j.maskingFailed === true ? { maskingFailed: true } : {}),
+    ...(j.maskFailed === true || j.maskingFailed === true ? { maskingFailed: true } : {}),
   };
 }
 
