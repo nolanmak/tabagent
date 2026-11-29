@@ -1,0 +1,336 @@
+// #171 Session recording, extension side: who records (RD2/RD12), which pages are never recorded (RD3),
+// the 2-per-second cap (RD5), mask geometry (RD3), and the recorder that streams steps to the bridge.
+import { describe, expect, it } from "vitest";
+import { MASKING_VERSION, type NotRecordedReason } from "@tabagent/protocol";
+import { createRecorder, type ActiveRecording, type CaptureResult, type RecorderDeps } from "../src/background/recorder";
+import { coverBoxes, FrameRate, MASK_PAD, notRecordedReason, placeholderText, planFrame, recordingWanted } from "../src/pure/recording";
+import { BADGE, badgeState } from "../src/background/badge";
+import { sessionRowHtml, sessionView } from "../src/pure/sessionsView";
+import { migrateSettings, settingsAuditEvents } from "../src/background/settingsModel";
+
+describe("recordingWanted (RD2, RD12)", () => {
+  it.each([
+    [{ global: false, bridge: "off" as const }, { on: false }],
+    [{ global: true, bridge: "off" as const }, { on: true, source: "setting" }],
+    [{ global: false, bridge: "always" as const }, { on: true, source: "config" }],
+    [{ override: true, global: false, bridge: "off" as const }, { on: true, source: "session" }],
+    // The user's per-session "off" wins over the setting and the bridge config.
+    [{ override: false, global: true, bridge: "always" as const }, { on: false }],
+  ])("%j -> %j", (input, want) => expect(recordingWanted(input)).toEqual(want));
+});
+
+describe("notRecordedReason (RD3)", () => {
+  const deny = ["*.chase.com", "127.0.0.1"];
+  it.each([
+    ["https://www.chase.com/login", "denylisted"],
+    ["http://127.0.0.1:8080/x", "denylisted"],
+    ["https://mail.google.com/mail/u/0", "vault"],
+    ["https://my.1password.com/", "vault"],
+    ["chrome://settings/passwords", "hard-denied"],
+    ["chrome-extension://abc/popup.html", "hard-denied"],
+    ["https://chromewebstore.google.com/detail/x", "hard-denied"],
+    ["https://shop.example/cart", null],
+    ["about:blank", null],
+  ])("%s -> %s", (url, want) => expect(notRecordedReason(url, deny)).toBe(want));
+
+  it("placeholder text never names the page", () => {
+    for (const r of ["denylisted", "vault", "hard-denied", "mask-failed"] as NotRecordedReason[]) expect(placeholderText(r)).toMatch(/^Not recorded: /);
+  });
+});
+
+describe("FrameRate (RD5: at most 2 frames per second per tab)", () => {
+  it("allows one frame per 500 ms per tab", () => {
+    const r = new FrameRate();
+    expect(r.take(1, 1000)).toBe(true);
+    expect(r.take(1, 1200)).toBe(false);
+    expect(r.take(2, 1200)).toBe(true);
+    expect(r.take(1, 1499)).toBe(false);
+    expect(r.take(1, 1500)).toBe(true);
+    r.forget(1);
+    expect(r.take(1, 1501)).toBe(true);
+  });
+  it("a burst of 10 actions in one second yields 2 frames", () => {
+    const r = new FrameRate();
+    let n = 0;
+    for (let t = 0; t < 1000; t += 100) if (r.take(5, t)) n++;
+    expect(n).toBe(2);
+  });
+});
+
+describe("mask geometry", () => {
+  it("coverBoxes joins a moved box with its earlier place", () => {
+    expect(coverBoxes([{ x: 10, y: 10, w: 20, h: 10 }], [{ x: 30, y: 15, w: 20, h: 10 }])).toEqual([{ x: 10, y: 10, w: 40, h: 15 }]);
+    // Counts differ (a field appeared): keep both lists whole.
+    expect(coverBoxes([{ x: 0, y: 0, w: 1, h: 1 }], [])).toEqual([{ x: 0, y: 0, w: 1, h: 1 }]);
+    expect(coverBoxes([], [{ x: 0, y: 0, w: 1, h: 1 }, { x: 5, y: 5, w: 1, h: 1 }])).toHaveLength(2);
+  });
+
+  it("planFrame maps CSS boxes onto a 2x capture, scales down to 1280 px, pads and clips", () => {
+    const p = planFrame({ w: 2400, h: 1600 }, { w: 1200, h: 800 }, [
+      { x: 100, y: 100, w: 200, h: 40 },
+      { x: 1190, y: 790, w: 50, h: 50 }, // runs off the bottom-right corner
+      { x: 5000, y: 10, w: 10, h: 10 }, // entirely outside
+      { x: 10, y: 10, w: 0, h: 10 }, // empty
+    ]);
+    expect(p.width).toBe(1280);
+    expect(p.height).toBe(853);
+    const k = 1280 / 1200;
+    expect(p.boxes[0]).toEqual({ x: Math.floor((100 - MASK_PAD) * k), y: Math.floor((100 - MASK_PAD) * k), w: Math.ceil((300 + MASK_PAD) * k) - Math.floor((100 - MASK_PAD) * k), h: Math.ceil((140 + MASK_PAD) * k) - Math.floor((100 - MASK_PAD) * k) });
+    expect(p.boxes[1].x + p.boxes[1].w).toBe(1280);
+    expect(p.boxes[1].y + p.boxes[1].h).toBe(853);
+    expect(p.boxes).toHaveLength(2);
+  });
+
+  it("planFrame keeps a small capture at its size", () => {
+    const p = planFrame({ w: 800, h: 600 }, { w: 800, h: 600 }, [{ x: 0, y: 0, w: 10, h: 10 }]);
+    expect([p.width, p.height]).toEqual([800, 600]);
+    expect(p.boxes[0]).toEqual({ x: 0, y: 0, w: 13, h: 13 });
+  });
+});
+
+describe("panel and badge", () => {
+  it("the badge shows REC while recording, below paused/approval/off/YOLO and above acting", () => {
+    const base = { connected: true, paused: false, pendingPrompts: 0, inflight: 1 };
+    expect(badgeState({ ...base, recording: true })).toBe("recording");
+    expect(badgeState({ ...base, recording: true, yolo: true })).toBe("yolo");
+    expect(badgeState({ ...base, recording: true, paused: true })).toBe("paused");
+    expect(badgeState({ ...base, recording: true, connected: false })).toBe("off");
+    expect(BADGE.recording.text).toBe("REC");
+  });
+
+  it("a recording session row has a red dot and a pressed Record button", () => {
+    const s = { id: "mcp:1", label: "agent <x>", color: "blue", cap: "full", tabs: 1, tabIds: [4], active: 4, lastUsed: 0 };
+    const on = sessionRowHtml(sessionView(s, { 4: "Tab" }, true));
+    expect(on).toContain('class="rec-dot"');
+    expect(on).toContain('data-record="mcp:1"');
+    expect(on).toContain('aria-pressed="true"');
+    expect(on).toContain("Recording");
+    expect(on).toContain("agent &lt;x&gt;");
+    const off = sessionRowHtml(sessionView(s, { 4: "Tab" }));
+    expect(off).not.toContain("rec-dot");
+    expect(off).toContain('aria-pressed="false"');
+  });
+
+  it("recordSessions is off by default, only true when stored true, and audited when it changes", () => {
+    expect(migrateSettings({}).recordSessions).toBe(false);
+    expect(migrateSettings({ recordSessions: "yes" }).recordSessions).toBe(false);
+    expect(migrateSettings({ recordSessions: true }).recordSessions).toBe(true);
+    expect(settingsAuditEvents({ recordSessions: false }, { recordSessions: true })).toEqual([{ event: "settings.changed", data: { recordSessions: true } }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Recorder
+// ---------------------------------------------------------------------------
+function rig(over: Partial<RecorderDeps> & { wantedOn?: boolean } = {}) {
+  let t = 10_000;
+  let n = 0;
+  const sent: any[] = [];
+  let saved: Record<string, ActiveRecording> = {};
+  const captures: number[] = [];
+  let wantedOn = over.wantedOn ?? true;
+  const urls: Record<number, string> = { 1: "https://shop.example/cart?token=abc#x", 2: "https://www.chase.com/acct/9?x=1", 3: "https://lite.example/" };
+  const deps: RecorderDeps = {
+    send: (m) => {
+      sent.push(m);
+      return true;
+    },
+    wanted: async () => (wantedOn ? { on: true, source: "setting" } : { on: false }),
+    tabUrl: async (id) => urls[id] ?? "",
+    denylist: async () => ["*.chase.com"],
+    lite: async (_id, url) => url.includes("lite.example"),
+    capture: async (id): Promise<CaptureResult> => {
+      captures.push(id);
+      return { data: "/9j/FRAME", masks: 2 };
+    },
+    placeholder: async (r) => `PLACEHOLDER:${r}`,
+    load: async () => saved,
+    save: async (a) => {
+      saved = a;
+    },
+    now: () => t,
+    newId: () => `r-${String(++n).padStart(8, "0")}`,
+    ...over,
+  };
+  const rec = createRecorder(deps);
+  const cmd = (o: Partial<Parameters<typeof rec.afterCommand>[0]> = {}) => ({ sessionId: "s1", label: "agent", tool: "act.click", tabId: 1, outcome: "ok" as const, ms: 12.4, ...o });
+  return {
+    rec,
+    sent,
+    captures,
+    cmd,
+    steps: () => sent.filter((m) => m.type === "recording.step"),
+    tick: (ms: number) => (t += ms),
+    setWanted: (v: boolean) => (wantedOn = v),
+    saved: () => saved,
+  };
+}
+
+describe("recorder", () => {
+  it("starts a recording on the first command, then streams steps with a masked frame after acting tools", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    expect(r.sent[0]).toEqual({ type: "recording.start", recordingId: "r-00000001", sessionId: "s1", label: "agent", startedAt: 10_000, source: "setting", maskingVersion: MASKING_VERSION });
+    expect(r.sent[1]).toEqual({ type: "recording.step", recordingId: "r-00000001", ts: 10_000, tabId: 1, url: "https://shop.example/cart", tool: "act.click", outcome: "ok", ms: 12, frame: "/9j/FRAME", masks: 2 });
+    expect(r.saved()).toEqual({ s1: { recordingId: "r-00000001", startedAt: 10_000 } });
+    r.tick(600);
+    await r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+    expect(r.steps()[1]).toMatchObject({ tool: "page.text", frameSkipped: "read-only" });
+    expect(r.steps()[1].frame).toBeUndefined();
+    expect(r.sent.filter((m) => m.type === "recording.start")).toHaveLength(1);
+  });
+
+  it("caps frames at 2 per second per tab (the step line is still written)", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    r.tick(100);
+    await r.rec.afterCommand(r.cmd({ tool: "act.type" }));
+    expect(r.steps()[1]).toMatchObject({ tool: "act.type", frameSkipped: "rate" });
+    expect(r.captures).toEqual([1]);
+  });
+
+  it("a denylisted page gets a placeholder and only its origin; capture is never attempted", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd({ tabId: 2 }));
+    expect(r.steps()[0]).toMatchObject({ url: "https://www.chase.com", notRecorded: "denylisted", frame: "PLACEHOLDER:denylisted" });
+    expect(r.captures).toEqual([]);
+  });
+
+  it("mask failure stores a placeholder; capture errors, lite tabs, no tab and denied calls store no picture", async () => {
+    const failing = rig({ capture: async () => ({ notRecorded: "mask-failed" }) });
+    await failing.rec.afterCommand(failing.cmd());
+    expect(failing.steps()[0]).toMatchObject({ notRecorded: "mask-failed", frame: "PLACEHOLDER:mask-failed" });
+
+    const throwing = rig({
+      capture: async () => {
+        throw new Error("Page.captureScreenshot: dialog open");
+      },
+    });
+    await throwing.rec.afterCommand(throwing.cmd());
+    expect(throwing.steps()[0]).toMatchObject({ frameSkipped: "capture-failed" });
+
+    const r = rig();
+    await r.rec.afterCommand(r.cmd({ tabId: 3 }));
+    await r.rec.afterCommand(r.cmd({ tabId: undefined, tool: "tabs", action: "new" }));
+    await r.rec.afterCommand(r.cmd({ outcome: "denied", errorCode: "PERMISSION_DENIED" }));
+    expect(r.steps().map((s) => s.frameSkipped ?? null)).toEqual(["lite", "no-tab", null]);
+    expect(r.steps()[1]).toMatchObject({ tabId: null, url: "", action: "new" });
+    expect(r.steps()[2]).toMatchObject({ outcome: "denied", errorCode: "PERMISSION_DENIED" });
+    expect(r.steps().every((s) => s.frame === undefined)).toBe(true);
+  });
+
+  it("records nothing while recording is off, and stops a running recording once it is switched off", async () => {
+    const off = rig({ wantedOn: false });
+    await off.rec.afterCommand(off.cmd());
+    expect(off.sent).toEqual([]);
+
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    r.setWanted(false);
+    r.tick(50);
+    await r.rec.sync();
+    expect(r.sent.at(-1)).toEqual({ type: "recording.stop", recordingId: "r-00000001", endedAt: 10_050 });
+    expect(await r.rec.activeSessions()).toEqual([]);
+    await r.rec.afterCommand(r.cmd());
+    expect(r.steps()).toHaveLength(1);
+  });
+
+  it("stopSession closes the recording; session.end itself writes no step; the next command starts a new recording", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    await r.rec.stopSession("s1");
+    await r.rec.stopSession("s1");
+    expect(r.sent.filter((m) => m.type === "recording.stop")).toHaveLength(1);
+    await r.rec.afterCommand(r.cmd({ tool: "session.end", tabId: undefined }));
+    expect(r.sent.filter((m) => m.type === "recording.start")).toHaveLength(1);
+    await r.rec.afterCommand(r.cmd());
+    expect(r.sent.filter((m) => m.type === "recording.start").map((m) => m.recordingId)).toEqual(["r-00000001", "r-00000002"]);
+  });
+
+  it("concurrent first commands start one recording; a closed bridge starts none", async () => {
+    const r = rig();
+    await Promise.all([r.rec.afterCommand(r.cmd()), r.rec.afterCommand(r.cmd({ tabId: 2 }))]);
+    expect(r.sent.filter((m) => m.type === "recording.start")).toHaveLength(1);
+    expect(r.steps()).toHaveLength(2);
+
+    const closed = rig({ send: () => false });
+    await closed.rec.afterCommand(closed.cmd());
+    expect(await closed.rec.activeSessions()).toEqual([]);
+  });
+
+  it("a recording survives a service-worker restart (state reloaded from session storage)", async () => {
+    const r = rig();
+    await r.rec.afterCommand(r.cmd());
+    const saved = r.saved();
+    const sent: any[] = [];
+    const again = createRecorder({ ...rigDeps(saved, sent) });
+    await again.afterCommand({ sessionId: "s1", label: "agent", tool: "page.text", tabId: 1, outcome: "ok", ms: 1 });
+    expect(sent.map((m) => m.type)).toEqual(["recording.step"]);
+    expect(sent[0].recordingId).toBe("r-00000001");
+  });
+
+  it("a page that navigated to a denylisted site before the capture gets a placeholder, not the picture", async () => {
+    const r = rig({ capture: async () => ({ data: "/9j/BANK", masks: 0, url: "https://www.chase.com/acct?x=1" }) });
+    await r.rec.afterCommand(r.cmd());
+    expect(r.steps()[0]).toMatchObject({ url: "https://www.chase.com", notRecorded: "denylisted", frame: "PLACEHOLDER:denylisted" });
+    const moved = rig({ capture: async () => ({ data: "/9j/NEXT", masks: 0, url: "https://shop.example/next?q=1" }) });
+    await moved.rec.afterCommand(moved.cmd());
+    expect(moved.steps()[0]).toMatchObject({ url: "https://shop.example/next", frame: "/9j/NEXT" });
+  });
+
+  it("switching recording off while a capture is in flight sends nothing more for that session", async () => {
+    let release!: () => void;
+    const r = rig({
+      capture: () =>
+        new Promise((res) => {
+          release = () => res({ data: "/9j/LATE", masks: 0 });
+        }),
+    });
+    const p = r.rec.afterCommand(r.cmd());
+    await new Promise((res) => setTimeout(res, 0));
+    r.setWanted(false);
+    await r.rec.sync();
+    release();
+    await p;
+    expect(r.sent.map((m) => m.type)).toEqual(["recording.start", "recording.stop"]);
+  });
+
+  it("concurrent first calls share one state load", async () => {
+    let loads = 0;
+    const r = rig({
+      load: async () => {
+        loads++;
+        await new Promise((res) => setTimeout(res, 5));
+        return {};
+      },
+    });
+    await Promise.all([r.rec.afterCommand(r.cmd()), r.rec.activeSessions(), r.rec.afterCommand(r.cmd({ tabId: 2 }))]);
+    expect(loads).toBe(1);
+    expect(await r.rec.activeSessions()).toEqual(["s1"]);
+  });
+
+  it("never throws, even when every dependency fails", async () => {
+    const r = rig({
+      wanted: async () => {
+        throw new Error("x");
+      },
+    });
+    await expect(r.rec.afterCommand(r.cmd())).resolves.toBeUndefined();
+  });
+});
+
+function rigDeps(saved: Record<string, ActiveRecording>, sent: any[]): RecorderDeps {
+  return {
+    send: (m) => (sent.push(m), true),
+    wanted: async () => ({ on: true, source: "setting" }),
+    tabUrl: async () => "https://shop.example/",
+    denylist: async () => [],
+    lite: async () => false,
+    capture: async () => ({ data: "/9j/x", masks: 0 }),
+    placeholder: async () => "P",
+    load: async () => saved,
+    save: async () => {},
+    now: () => 1,
+    newId: () => "r-99999999",
+  };
+}

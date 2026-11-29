@@ -5,6 +5,19 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Session recording (#171)
+
+- Record what an agent does in a tab, even a tab that is never on screen: one masked picture and one
+  line per action, kept on this computer under `~/.tabagent/recordings` (14 days or 2 GB, configurable
+  with `tabagent config replay.retentionDays` / `replay.maxGB`). Off by default: turn it on per session
+  with the Record button in the side panel's Sessions list, for every session in Settings, or with
+  `tabagent config replay.record always`. Agents cannot turn it on. A red dot and a REC badge show while
+  it records.
+- Passwords, card numbers, one-time codes, fields TabAgent filled during sign-in and anything marked
+  `data-tabagent-mask` are covered before the picture leaves the extension. Denylisted sites and
+  password or mail pages are never recorded; URLs lose their query strings and fragments.
+- `tabagent recordings list | show | delete | prune` (with `--json`).
+
 ### Sign-in
 
 - A site can sign in without asking (`authAuto`): sign-ins and codes on that exact origin skip the

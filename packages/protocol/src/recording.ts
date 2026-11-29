@@ -1,0 +1,184 @@
+// #171 Session recording (docs/specs/session-replay.md RD1-RD5, RD7, RD12): the steps-mode wire messages
+// between the extension and the bridge, the on-disk format version, and the pure rules both sides share
+// (URL stripping, id validation, which tools produce a frame).
+import { z } from "zod";
+
+/** Advertised in hello `features` by the extension and in welcome `features` by the bridge. */
+export const RECORDING_FEATURE = "recording";
+
+/** RD4 manifest `formatVersion`. Breaking changes to manifest.json / steps.jsonl bump it (RD12). */
+export const RECORDING_FORMAT_VERSION = 1;
+/** RD3/RD10: bumped whenever the masking rules change, so older recordings can be told apart. */
+export const MASKING_VERSION = 1;
+
+export const RECORDING_LIMITS = {
+  /** RD5: at most this many frames per second per tab. */
+  framesPerSecond: 2,
+  /** RD4: frames are JPEG at this quality (0-100), at most this wide or tall. */
+  jpegQuality: 70,
+  maxFramePx: 1280,
+  /** One frame on the wire, base64 (well under the socket's 64 MB maxPayload). */
+  maxFrameBase64: 8 * 1024 * 1024,
+  /** RD7 defaults: keep 14 days or 2 GB, whichever is hit first. */
+  retentionDays: 14,
+  retentionBytes: 2 * 1024 * 1024 * 1024,
+  url: 2048,
+  label: 200,
+} as const;
+
+/** RD12: `tabagent config replay.record off|always`. */
+export const RECORD_MODES = ["off", "always"] as const;
+export type RecordMode = (typeof RECORD_MODES)[number];
+
+/** Why a step has no captured picture. `denylisted`/`vault`/`hard-denied` get a "not recorded" placeholder frame. */
+export const NOT_RECORDED_REASONS = ["denylisted", "vault", "hard-denied", "mask-failed"] as const;
+export type NotRecordedReason = (typeof NOT_RECORDED_REASONS)[number];
+export const FRAME_SKIPS = ["rate", "lite", "no-tab", "capture-failed", "read-only"] as const;
+export type FrameSkip = (typeof FRAME_SKIPS)[number];
+
+export const RECORDING_ID = /^r-[a-z0-9]{8,32}$/;
+/** RD12 run ids (R5 fills them in; the manifest field exists from formatVersion 1). */
+export const RUN_ID = /^[A-Za-z0-9:_-]{1,128}$/;
+
+/**
+ * RD4: origin + path only. Query strings and fragments are dropped (tokens live there); credentials in the
+ * authority are dropped. Non-web URLs keep only their scheme (about:blank stays as is).
+ */
+export function stripUrl(url: string): string {
+  const s = String(url ?? "").trim();
+  if (!s) return "";
+  if (/^about:(blank|srcdoc)\b/i.test(s)) return s.replace(/[?#].*$/, "").toLowerCase();
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return "";
+  }
+  if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "file:" || u.protocol === "chrome-extension:") {
+    if (u.protocol === "file:") return "file://";
+    const origin = u.protocol === "chrome-extension:" ? `chrome-extension://${u.host}` : u.origin;
+    return `${origin}${u.pathname}`.slice(0, RECORDING_LIMITS.url);
+  }
+  return u.protocol;
+}
+
+/** Origin only: what a step keeps for a page that is never recorded. */
+export function originOnly(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : u.protocol;
+  } catch {
+    return "";
+  }
+}
+
+const FRAME_TOOLS = new Set(["form.fill", "form.submit", "dialog.handle", "js.eval", "extract.paginate", "page.snapshot", "captcha.solve", "nav.goto", "nav.back", "nav.forward", "nav.reload"]);
+const READ_AUTH = new Set(["auth.status"]);
+
+/**
+ * RD5: tools after which a frame is captured: acting tools (act.*, the acting form/nav tools, auth.* that
+ * type or click, tabs changes) and page.snapshot. Everything else gets a step line only.
+ */
+export function capturesFrame(tool: string, action?: string): boolean {
+  if (tool.startsWith("act.")) return true;
+  if (tool.startsWith("auth.")) return !READ_AUTH.has(tool);
+  if (tool === "tabs") return action === "new" || action === "select" || action === "attach";
+  return FRAME_TOOLS.has(tool);
+}
+
+// ---------------------------------------------------------------------------
+// Wire: extension -> bridge (only when both advertise RECORDING_FEATURE)
+// ---------------------------------------------------------------------------
+const id = z.string().regex(RECORDING_ID);
+
+export const RecordingStartSchema = z.object({
+  type: z.literal("recording.start"),
+  recordingId: id,
+  sessionId: z.string().min(1).max(300),
+  label: z.string().max(RECORDING_LIMITS.label),
+  startedAt: z.number().int().nonnegative(),
+  /** What turned recording on: the panel toggle for this session, the global setting, or the bridge config. */
+  source: z.enum(["session", "setting", "config"]),
+  /** RD12 hook (R5): the caller's run id, when the session carries one. */
+  runId: z.string().regex(RUN_ID).optional(),
+  maskingVersion: z.number().int().positive(),
+});
+export type RecordingStart = z.infer<typeof RecordingStartSchema>;
+
+export const RecordingStepSchema = z.object({
+  type: z.literal("recording.step"),
+  recordingId: id,
+  ts: z.number().int().nonnegative(),
+  tabId: z.number().int().nullable(),
+  url: z.string().max(RECORDING_LIMITS.url * 2),
+  tool: z.string().min(1).max(64),
+  action: z.string().max(64).optional(),
+  outcome: z.enum(["ok", "error", "denied"]),
+  errorCode: z.string().max(64).optional(),
+  ms: z.number().int().nonnegative(),
+  /** Base64 JPEG, already masked (RD3). Absent when no picture was taken. */
+  frame: z.string().max(RECORDING_LIMITS.maxFrameBase64).optional(),
+  /** The frame is a "not recorded" placeholder, and why. */
+  notRecorded: z.enum(NOT_RECORDED_REASONS).optional(),
+  frameSkipped: z.enum(FRAME_SKIPS).optional(),
+  /** Mask boxes painted over this frame. */
+  masks: z.number().int().nonnegative().optional(),
+});
+export type RecordingStep = z.infer<typeof RecordingStepSchema>;
+
+export const RecordingStopSchema = z.object({
+  type: z.literal("recording.stop"),
+  recordingId: id,
+  endedAt: z.number().int().nonnegative(),
+});
+export type RecordingStop = z.infer<typeof RecordingStopSchema>;
+
+/** Bridge -> extension: the bridge config's replay.record (RD12), sent after welcome and when it changes. */
+export const RecordingConfigSchema = z.object({
+  type: z.literal("recording.config"),
+  record: z.enum(RECORD_MODES),
+});
+export type RecordingConfig = z.infer<typeof RecordingConfigSchema>;
+
+// ---------------------------------------------------------------------------
+// On disk (RD4). Published as a contract in R5 (docs/recording-format.md); kept stable from formatVersion 1.
+// ---------------------------------------------------------------------------
+export interface RecordingManifest {
+  formatVersion: number;
+  recordingId: string;
+  sessionId: string;
+  sessionLabel: string;
+  source: RecordingStart["source"];
+  runId?: string;
+  /** Send-to-agent linked agent (later). */
+  agent?: string;
+  startedAt: string;
+  endedAt?: string;
+  tabs: number[];
+  modes: ("steps" | "motion")[];
+  maskingVersion: number;
+  /** Some step's frame could not be masked; that step holds a "mask-failed" placeholder instead (RD10). */
+  maskFailed: boolean;
+  stepCount: number;
+  frameCount: number;
+  bytes: { frames: number; steps: number; total: number };
+}
+
+/** One steps.jsonl line. */
+export interface RecordingStepLine {
+  seq: number;
+  ts: number;
+  tabId: number | null;
+  url: string;
+  tool: string;
+  action?: string;
+  outcome: "ok" | "error" | "denied";
+  errorCode?: string;
+  ms: number;
+  /** Relative path of the picture for this step; a repeated identical picture points at the earlier file. */
+  frame?: string;
+  notRecorded?: NotRecordedReason;
+  frameSkipped?: FrameSkip;
+  masks?: number;
+  runId?: string;
+}

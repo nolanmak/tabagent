@@ -159,6 +159,45 @@ The key and MAC only bind a successful evaluation to one challenge inside the br
   what is being approved. Read it before you touch the sensor.
 - *A leaked phone link.* Anyone on your tailnet with an unclaimed link can answer prompts until it ends.
 
+### Session recording (opt-in, #171)
+
+A recording keeps one picture and one line of metadata per agent action, so you can see afterwards what
+an agent did in a tab, including a tab that was never on screen (docs/specs/session-replay.md).
+
+- **Off by default, never started by an agent.** Recording runs for a session when you press its Record
+  button in the side panel, when Settings → "Record agent sessions" is on, or when the bridge config says
+  `tabagent config replay.record always` (for unattended machines). `settings.change` refuses
+  `recordSessions`, `recording` and `replay`, and no tool turns recording on. Every change is audited
+  (`settings.changed`, `recording.toggled`, `recording.started` / `.stopped`). Accepted risk: an agent with
+  shell access as you can run `tabagent config replay.record always`; that only adds evidence you control.
+- **Visible while on.** The session's row shows a red dot and a pressed Record button, and the toolbar
+  badge reads REC.
+- **Masked before the picture leaves the extension.** Before each capture the page is read (never
+  changed) for password inputs, credit-card and one-time-code fields, inputs named like a card, password
+  or code, elements marked `data-tabagent-mask`, and every field TabAgent filled during sign-in (DA2).
+  The worker paints opaque boxes over those areas on the captured image and only then encodes the JPEG.
+  The boxes are read before and after the capture and joined, so a field that moved is covered at both
+  places, fields inside closed shadow roots are found through CDP, iframes scaled with CSS are mapped at
+  their real scale, and a capture during which the page navigated or the viewport changed is dropped.
+  Frames the agent may not touch (denied origins) are covered whole. If any part of the page
+  cannot be read, the step stores a "not recorded" placeholder and the manifest is flagged `maskFailed`.
+- **Never recorded.** Pages on the denylist, the vault and mailbox hosts above, and browser or extension
+  pages get a grey "not recorded" placeholder, and the step keeps only the origin. Every stored URL drops
+  its query string and fragment (tokens live there).
+- **Where it goes.** Steps and frames travel over the paired socket to the bridge, which writes them under
+  `~/.tabagent/recordings/<session>/<recordingId>/` (directories 0700, files 0600). Retention is 14 days
+  or 2 GB, whichever comes first (`replay.retentionDays`, `replay.maxGB`). Only the local CLI lists,
+  shows, deletes or prunes recordings (`tabagent recordings`); agents get no tool for them.
+- **Live view is different.** The chat page's live view (#164) streams a screencast to the chat page only:
+  its frames never go to the bridge, storage, logs or the audit, and it is not masked because nothing is
+  kept. Recording is a separate path with its own consent, and its pictures are masked because they are
+  kept.
+
+**What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
+(an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
+`data-tabagent-mask`. Canvas and video content is not inspected. Use the denylist for sites
+you never want in a recording.
+
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)
 
 Pages can contain text written to manipulate an AI agent ("ignore previous instructions…").
@@ -332,7 +371,8 @@ field from an allowlist: it never returns the pairing secret, bridge tokens or s
 `beforeUnload`, `onSessionEnd`, `forceLite` and `liteSites`. It needs no approval but an `act`-capable
 token, and each call is in the audit log. Anything else is refused with a pointer: YOLO and
 `devAllowSensitive` go through `policy.mode_change` (#109), and the denylist and sites through the
-other approval-gated policy tools above.
+other approval-gated policy tools above. Session recording is refused with a pointer to the side panel
+(#171).
 
 ### Never reachable
 
@@ -354,7 +394,8 @@ policy (`read` or `deny`) for sites where a missed prompt would be costly.
 Password and card field values are shown as `••••` in snapshots, diffs, `form.describe`, the live
 feed and the audit record. **Screenshots are neither wrapped nor masked**: an image shows whatever
 is on screen, including sensitive values and any text a page uses to address the agent. Audit
-records never contain screenshots (D20).
+records never contain screenshots (D20). Recorded frames (#171, opt-in) are masked before they leave
+the extension; see "Session recording" above.
 
 ## Audit log (D20)
 

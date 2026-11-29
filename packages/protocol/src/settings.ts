@@ -34,6 +34,8 @@ export type PreferenceChanges = { [K in PreferenceKey]?: z.infer<(typeof PREFERE
 /** Params schema for settings.change: unknown keys pass validation so the handler can answer with a hint. */
 export const PREFERENCE_CHANGES = z.looseObject(Object.fromEntries(PREFERENCE_KEYS.map((k) => [k, PREFERENCE_SCHEMA[k].optional()])) as { [K in PreferenceKey]: z.ZodOptional<(typeof PREFERENCE_SCHEMA)[K]> });
 
+/** #171 RD2: agents never turn session recording on. */
+const RECORDING_HINT = "Session recording is turned on only by the user: the record toggle on a session or \"Record agent sessions\" in the TabAgent side panel, or `tabagent config replay.record always`.";
 const MODE_HINT = "Request policy.mode_change: turning it off applies at once; turning it on needs the user's approval in the TabAgent side panel.";
 /** Settings that exist but are not preferences, and where an agent should go instead. */
 const PROTECTED: Record<string, { code: "PERMISSION_DENIED"; hint: string }> = {
@@ -46,6 +48,9 @@ const PROTECTED: Record<string, { code: "PERMISSION_DENIED"; hint: string }> = {
   secret: { code: "PERMISSION_DENIED", hint: "Pairing is managed in the side panel and with `tabagent pair`." },
   port: { code: "PERMISSION_DENIED", hint: "The port is set when pairing (`tabagent config set port`)." },
   outsideApprovals: { code: "PERMISSION_DENIED", hint: "Answering prompts from Touch ID or the phone page is turned on or off only by the user, in the TabAgent side panel." },
+  recordSessions: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
+  recording: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
+  replay: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
 };
 
 /**

@@ -98,7 +98,17 @@ export async function sessionsView(): Promise<SessionView[]> {
       );
     }),
   );
-  return list.map((s) => sessionView(s, titles));
+  return list.map((s) => sessionView(s, titles, recordingOf(s.id)));
+}
+
+/** #171: whether a session is being recorded (index.ts owns the recording state). */
+let recordingOf: (sessionId: string) => boolean = () => false;
+export function setRecordingLookup(fn: (sessionId: string) => boolean) {
+  recordingOf = fn;
+}
+/** Re-send the Sessions view (e.g. a session's recording toggled). */
+export function refreshSessionsView() {
+  broadcastSessions();
 }
 
 let broadcastSeq = 0;
@@ -368,10 +378,17 @@ export async function releaseAttachedTab(sessionId: string, tabId: number): Prom
   return true;
 }
 
+/** #171: told about every session that ends, whichever way (panel, session.end, the bridge). */
+let sessionEndListener: ((id: string) => void) | null = null;
+export function onSessionEnd(fn: (id: string) => void) {
+  sessionEndListener = fn;
+}
+
 export async function endSession(id: string, how?: "collapse" | "close" | "keep") {
   await restoreSessions();
   const s = sessions.get(id);
   if (!s) return false;
+  sessionEndListener?.(id);
   const mode = how ?? (await getSettings()).onSessionEnd;
   sessions.delete(id);
   await clearGrants(id);

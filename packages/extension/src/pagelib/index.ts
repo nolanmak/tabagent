@@ -7,7 +7,8 @@
 import { clickGateInfo, clickSensitivity, comboOptions, describeFields, fieldInfo, formBlockers, isFormControl, keyGateInfo, keySensitivity, requestSubmit, resolveFileInput, submitInfo, submitLike, twinControl, twinInput } from "./forms";
 import { extractLinks, extractSchema, extractTable, markdown, nextControl, storage, text } from "./extract";
 
-import { authApi } from "./auth";
+import { authApi, isAuthMasked } from "./auth";
+import { recordMaskRects } from "./recordMask";
 import { captchaApi } from "./captcha";
 
 export type El = Element;
@@ -887,7 +888,11 @@ function quietDom(_self: unknown, quiet = 100, max = 1000): Promise<{ quiet: boo
 function ownerMetrics(iframe: El) {
   const r = iframe.getBoundingClientRect();
   const s = getComputedStyle(iframe);
-  return { rect: { left: r.left, top: r.top }, clientLeft: iframe.clientLeft, clientTop: iframe.clientTop, paddingLeft: parseFloat(s.paddingLeft || "0"), paddingTop: parseFloat(s.paddingTop || "0") };
+  // A CSS transform (scale) shrinks or grows everything inside the frame: rendered width / layout width.
+  const layoutW = (iframe as HTMLElement).offsetWidth;
+  const k = layoutW > 0 ? r.width / layoutW : 1;
+  const scale = Number.isFinite(k) && k > 0 && Math.abs(k - 1) > 0.001 ? k : undefined;
+  return { rect: { left: r.left, top: r.top }, clientLeft: iframe.clientLeft, clientTop: iframe.clientTop, paddingLeft: parseFloat(s.paddingLeft || "0"), paddingTop: parseFloat(s.paddingTop || "0"), ...(scale ? { scale } : {}) };
 }
 
 function rectsOf(_self: unknown, ...els: El[]) {
@@ -1167,6 +1172,8 @@ const api = {
   ownerMetrics,
   rectsOf,
   hideOverlay,
+  // #171 recording masks (read-only)
+  recordMaskRects: (_self: unknown, ...extra: El[]) => recordMaskRects(document, isAuthMasked, extra),
   // lite mode
   syntheticDragTo,
   syntheticClick,

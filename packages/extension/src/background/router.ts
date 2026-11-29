@@ -107,6 +107,11 @@ export interface RouterDeps<S = unknown> {
   captureWorkflowStep?(tabId: number | undefined, tool: string, params: Record<string, unknown>, url: string, sessionId: string): unknown | Promise<unknown>;
   recordWorkflowStep?(captured: unknown, result: unknown): void | Promise<void>;
   /**
+   * #171 session recording: runs after every command, before the result is returned, so a recorded frame
+   * shows the page the agent's call left behind. Errors are swallowed; it is cut off after RECORD_HOOK_MS.
+   */
+  afterCommand?(c: { meta: SessionMetaLike; tool: string; action?: string; tabId?: number; outcome: "ok" | "error" | "denied"; errorCode?: string; ms: number }): void | Promise<void>;
+  /**
    * Policy tools only: check the request against hard boundaries (throwing refuses it before any
    * prompt) and snapshot the state the prompt is shown against, so a stale approval is rejected.
    */
@@ -204,6 +209,9 @@ function reasonsFor(tool: string, sensitive: SensitiveCategory | undefined, p: R
   return r ? [r] : [];
 }
 
+/** The longest a recording hook may hold up a command's result. */
+export const RECORD_HOOK_MS = 4_000;
+
 export function createRouter<S>(deps: RouterDeps<S>) {
   let seq = 0;
   const inflight = new Map<string, (e: RouterError) => void>();
@@ -221,6 +229,8 @@ export function createRouter<S>(deps: RouterDeps<S>) {
     let origin: string | null = null;
     let params: Record<string, unknown> = (cmd.params ?? {}) as Record<string, unknown>;
     let redact: RedactOpts = {};
+    /** #171: the tab this command ran on, for the recording hook. */
+    let cmdTab: number | undefined;
     const note: AuditNote = {};
     const auditNote = (n: AuditNote) => {
       if (n.authAuto) note.authAuto = true;
@@ -245,6 +255,14 @@ export function createRouter<S>(deps: RouterDeps<S>) {
       const ms = now() - started;
       const audit = await buildAudit({ tool: toolName, action, origin, params, outcome: ok ? "ok" : outcomeFor(err?.code), errorCode: err?.code, result: clean, redact, ...note, durationMs: ms });
       deps.feed?.({ ...feedBase(), params: audit.params, status: ok ? "ok" : audit.outcome === "denied" ? "denied" : "error", errorCode: err?.code, ms, resultSummary: audit.resultSummary });
+      if (deps.afterCommand) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const hook = Promise.resolve()
+          .then(() => deps.afterCommand!({ meta: cmd.session, tool: toolName, ...(action ? { action } : {}), ...(cmdTab != null ? { tabId: cmdTab } : {}), outcome: audit.outcome, ...(err?.code ? { errorCode: err.code } : {}), ms }))
+          .catch(() => {});
+        await Promise.race([hook, new Promise<void>((r) => (timer = setTimeout(r, RECORD_HOOK_MS)))]);
+        clearTimeout(timer);
+      }
       const env: Envelope = { type: "result", id: cmd.id, ok, ...(ok ? { result: clean } : { error: err }), ...side, audit };
       return env;
     };
@@ -293,6 +311,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
             break;
         }
         origin = url ? originOf(url) : null;
+        cmdTab = tabId;
         await deps.guard?.({ tool: tool.name, sensitive: req.sensitive, tabId, url });
         const policySnapshot = POLICY_TOOLS.has(tool.name) ? await deps.policySnapshot?.(tool.name, params) : undefined;
         // The D17 chokepoint: exactly one authorize() per command, before any handler.
@@ -316,6 +335,12 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         if (!h) throw new RouterError("UNSUPPORTED", `No handler for ${tool.name} in this extension version`);
         const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, policySnapshot, auditNote });
         await deps.recordWorkflowStep?.(captured, result);
+        // nav.goto and tabs new find or open their tab inside the handler.
+        if (deps.afterCommand && (tool.name === "tabs" || tool.name.startsWith("nav."))) {
+          const fromResult = (result as { tabId?: unknown } | null)?.tabId;
+          cmdTab = typeof fromResult === "number" ? fromResult : (cmdTab ?? captureTab ?? (await deps.resolveTab(session, undefined).catch(() => undefined)));
+          if (tool.name === "tabs" && action === "close") cmdTab = undefined;
+        }
         return result;
       };
       const result = await Promise.race([run(), aborted]);

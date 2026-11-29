@@ -12,6 +12,7 @@ export * from "./handoff";
 export * from "./settings";
 export * from "./approvals";
 export * from "./tasks";
+export * from "./recording";
 
 // ---------------------------------------------------------------------------
 // Site policy helpers (shared by extension engine + bridge token limits)

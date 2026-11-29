@@ -42,6 +42,8 @@ export interface StoredShape {
   liteSites: string[];
   /** #108: accept answers from Touch ID (`tabagent approve`) and the phone page. Panel-only, off by default. */
   outsideApprovals: boolean;
+  /** #171 RD2: record every agent session (masked steps to the bridge). Panel-only, off by default. */
+  recordSessions: boolean;
 }
 
 export const DEFAULTS: StoredShape = {
@@ -58,6 +60,7 @@ export const DEFAULTS: StoredShape = {
   forceLite: false,
   liteSites: [],
   outsideApprovals: false,
+  recordSessions: false,
 };
 
 const POLICIES = new Set(["read", "act", "full", "deny"]);
@@ -122,11 +125,12 @@ export function migrateSettings(raw: Record<string, unknown> | undefined | null)
     forceLite: r.forceLite === true,
     liteSites: Array.isArray(r.liteSites) ? r.liteSites.filter((x: unknown) => typeof x === "string") : [],
     outsideApprovals: r.outsideApprovals === true,
+    recordSessions: r.recordSessions === true,
   };
 }
 
 /** Settings whose change is written to the bridge audit log (review M1). */
-const AUDITED = ["devAllowSensitive", "yolo", "outsideApprovals"] as const;
+const AUDITED = ["devAllowSensitive", "yolo", "outsideApprovals", "recordSessions"] as const;
 
 /**
  * Audit events for a settings change: one settings.changed with the new value of each risky toggle

@@ -19,3 +19,8 @@ export function clearAuthMasks(tabId: number) {
 }
 
 export { isOneTimeCodeAutocomplete } from "./pure/fields";
+
+/** #171: the nodes TabAgent filled with a secret in a tab, so recorded frames cover them too. */
+export function authMaskedNodes(tabId: number): number[] {
+  return [...(masked.get(tabId) ?? [])];
+}
