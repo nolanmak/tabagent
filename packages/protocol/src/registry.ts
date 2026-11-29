@@ -2,6 +2,7 @@
 // permission levels (D16), static sensitivity (D18), wrapping (D21) and profiles (D29).
 import { z } from "zod";
 import { TabAgentError } from "./errors";
+import { EMPTY_REF_MESSAGE, fieldKeys, REF_HINT, refParam } from "./refs";
 import { TIMEOUTS } from "./messages";
 import { AUTH_TOOLS, OPT_IN_GROUPS } from "./auth";
 import { CAPTCHA_TOOLS } from "./captcha";
@@ -75,7 +76,7 @@ export function isPageField(s: z.ZodType): boolean {
 /** Integer without zod's ±2^53 bounds, which bloat the MCP tools/list JSON (#30 budget). */
 const zint = () => z.number().refine(Number.isInteger, { message: "Expected an integer" });
 const tabId = zint().optional().describe("Default: active tab");
-const ref = z.string().describe("Element ref, e.g. e12");
+const ref = refParam().describe("Element ref, e.g. e12");
 const actTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, default ${TIMEOUTS.action}`);
 const navTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, default ${TIMEOUTS.navigation}`);
 const loose = <T extends z.ZodRawShape>(shape: T) => z.looseObject(shape);
@@ -450,7 +451,7 @@ export const TOOLS = [
     group: "form",
     description: "Fill many fields in one call: fields maps label or ref -> value (string; boolean for checkboxes; string[] for multi-select).",
     params: z.object({
-      fields: z.record(z.string(), z.union([z.string(), z.boolean(), z.array(z.string())])),
+      fields: fieldKeys(z.union([z.string(), z.boolean(), z.array(z.string())])),
       tabId,
       ref: ref.optional().describe("Limit to this form/container"),
       timeout: actTimeout.describe(`ms per field, default ${TIMEOUTS.action}`),
@@ -539,7 +540,7 @@ export const TOOLS = [
     description: "Run an extractor (table|links|schema) across pages, following next (ref or CSS; default: a Next control) up to maxPages (5).",
     params: z.object({
       extractor: z.enum(["table", "links", "schema"]),
-      next: z.string().optional(),
+      next: refParam().optional(),
       maxPages: zint().min(1).max(50).optional(),
       schema: z.record(z.string(), z.any()).optional(),
       selectors: z.object({ item: z.string().optional(), fields: z.record(z.string(), z.string()) }).optional(),
@@ -1022,6 +1023,7 @@ export function validateParams(tool: ToolDef, params: unknown): Record<string, u
     throw new TabAgentError(
       "BAD_REQUEST",
       `Invalid params for ${tool.name}: ${r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`,
+      r.error.issues.some((i) => i.message === EMPTY_REF_MESSAGE) ? REF_HINT : undefined,
     );
   }
   return r.data as Record<string, unknown>;

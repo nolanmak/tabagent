@@ -11,6 +11,7 @@ import { authApi, isAuthMasked } from "./auth";
 import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
+import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
 export type El = Element;
 export interface Ret<T = unknown> {
@@ -1084,6 +1085,7 @@ function isRet(r: unknown): r is Ret {
 async function invoke(self: El | null, name: string, args: unknown[]): Promise<Ret> {
   const fn = (api as unknown as Record<string, (...a: unknown[]) => unknown>)[name];
   if (typeof fn !== "function") throw new Error(`pagelib: unknown function ${name}`);
+  if (!self && NEEDS_ELEMENT.has(name)) throw new Error(`${NO_ELEMENT}: ${name} needs an element`);
   const r = await fn(self, ...args);
   return isRet(r) ? r : { value: r, elements: [] };
 }
@@ -1114,7 +1116,13 @@ async function callLite(_self: unknown, name: string, id: number | null, docId: 
     self = byLiteId(id);
     if (!self) return { stale: "gone", docId: DOC_ID };
   }
-  const r = await invoke(self, name, args);
+  let r: Ret;
+  try {
+    r = await invoke(self, name, args);
+  } catch (e) {
+    if (isNoElement(e)) return { stale: "gone", docId: DOC_ID };
+    throw e;
+  }
   return { value: r.value, ids: r.elements.map((e) => (e ? liteId(e) : -1)), docId: DOC_ID };
 }
 

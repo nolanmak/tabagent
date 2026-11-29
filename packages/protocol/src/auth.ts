@@ -7,6 +7,7 @@
 //
 // Only type imports from ./registry: registry.ts imports this file, so runtime imports back would cycle.
 import { z } from "zod";
+import { refParam } from "./refs";
 import { ERROR_CODES } from "./errors";
 import { TIMEOUTS } from "./messages";
 import type { ToolDef } from "./registry";
@@ -538,7 +539,7 @@ export const AUTH_TOOLS = [
     description: "Fetch a one-time code (totp, email, sms; auto tries in that order) and type it into the code field. Never returns the code.",
     params: z.object({
       tabId,
-      ref: z.string().optional().describe("Code field ref; default: the detected one-time-code field"),
+      ref: refParam().optional().describe("Code field ref; default: the detected one-time-code field"),
       source: z.enum(["auto", ...CODE_SOURCES]).optional().describe("Default auto"),
       from: z.string().max(253).optional().describe("Sender domain filter for email codes"),
       timeout: z.number().int().positive().max(TIMEOUTS.max).optional().describe("ms to wait for the code, default 60000"),

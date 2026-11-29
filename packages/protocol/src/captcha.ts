@@ -7,6 +7,7 @@
 //
 // Only type imports from ./registry: registry.ts imports this file, so runtime imports back would cycle.
 import { z } from "zod";
+import { refParam } from "./refs";
 import { ERROR_CODES, TabAgentError } from "./errors";
 import type { ToolDef } from "./registry";
 
@@ -199,7 +200,7 @@ export const CAPTCHA_TOOLS = [
     name: "captcha.solve",
     group: "auth",
     description: "Solve the CAPTCHA on the page (hCaptcha, reCAPTCHA, Turnstile): checkbox click first, then the bridge's solver. Never returns the token.",
-    params: z.object({ tabId, ref: z.string().optional().describe("Widget ref when the page has several") }),
+    params: z.object({ tabId, ref: refParam().optional().describe("Widget ref when the page has several") }),
     result: z.strictObject({
       vendor: z.enum(CAPTCHA_VENDORS),
       solved: z.boolean(),

@@ -3,6 +3,7 @@
 export * from "./errors";
 export * from "./messages";
 export * from "./registry";
+export * from "./refs";
 export * from "./wrap";
 export * from "./agents";
 export * from "./auth";

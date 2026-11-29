@@ -3,6 +3,7 @@
 import { TabAgentError } from "@tabagent/protocol";
 import { onCdpEvent, setDialogSender, tabState } from "./capture";
 import { taErr } from "./errors";
+import { isNoElement } from "../pagelib/noElement";
 
 declare const PAGELIB_SRC: string;
 
@@ -552,6 +553,7 @@ export class CdpTab {
       );
       if (r.exceptionDetails) {
         const d = r.exceptionDetails.exception?.description ?? r.exceptionDetails.text;
+        if (isNoElement(d)) throw new TabAgentError("REF_STALE", "Ref does not point at an element in the page", "Take a new page.snapshot and use fresh refs.");
         throw new Error(String(d).split("\n")[0]);
       }
       const resId = r.result.objectId as string;

@@ -122,7 +122,7 @@ export class LiteDriver implements Driver {
   async call(fn: string, args: unknown[], o: { ref?: string } = {}) {
     let id: number | null = null;
     let doc: string | null = null;
-    if (o.ref) {
+    if (o.ref !== undefined) {
       const t = await this.resolveRef(o.ref);
       id = t.backendNodeId;
       doc = t.loaderId;
@@ -143,7 +143,7 @@ export class LiteDriver implements Driver {
   async snapshot(o: SnapshotOpts): Promise<RenderResult> {
     let rootId: number | null = null;
     let doc: string | null = null;
-    if (o.root) {
+    if (o.root !== undefined) {
       const t = await this.resolveRef(o.root);
       rootId = t.backendNodeId;
       doc = t.loaderId;
@@ -168,7 +168,7 @@ export class LiteDriver implements Driver {
   }
 
   async find(spec: FindSpec) {
-    const v = (await this.call("findNodes", [{ by: spec.by, value: spec.value, name: spec.name, limit: 20 }], spec.root ? { ref: spec.root } : {})) as { matches: Parameters<typeof toMatches>[0] };
+    const v = (await this.call("findNodes", [{ by: spec.by, value: spec.value, name: spec.name, limit: 20 }], spec.root !== undefined ? { ref: spec.root } : {})) as { matches: Parameters<typeof toMatches>[0] };
     return capMatches([toMatches(v.matches)]);
   }
 
@@ -230,7 +230,7 @@ export class LiteDriver implements Driver {
     throw unsupported("act.upload");
   }
   async screenshot(o: ScreenshotOpts): Promise<Screenshot> {
-    const target = o.target ?? (o.ref ? "ref" : "viewport");
+    const target = o.target ?? (o.ref !== undefined ? "ref" : "viewport");
     if (target !== "viewport" || o.marks) throw unsupported(target === "viewport" ? "Set-of-marks screenshots" : `${target === "full" ? "Full-page" : "Element"} screenshots`);
     const t = await this.env.tab();
     // D10: never bring a tab to the front; captureVisibleTab only sees the visible tab.
