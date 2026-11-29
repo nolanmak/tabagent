@@ -3,7 +3,8 @@
 // replay-player.spec.ts runs the built bundle on a bare HTML page in Chromium.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FRAME_SKIPS } from "@tabagent/protocol";
-import { frameIndexFor, frameNote, frameUrlNextTo, isAction, mount, parseSteps, playDelay, PLAYER_FORMAT_VERSION, safeFrameUrl, stepTitle, type ReplayManifest, type ReplayStep } from "../src/replay-player/player";
+import { gzipSync } from "node:zlib";
+import { frameIndexFor, frameNote, frameUrlNextTo, isAction, loadMotion, motionChunks, motionTab, mount, parseSteps, playDelay, PLAYER_FORMAT_VERSION, safeChunkUrl, safeFrameUrl, stepTitle, type ReplayManifest, type ReplayStep } from "../src/replay-player/player";
 
 const T0 = Date.parse("2026-11-28T18:00:00Z");
 const manifest: ReplayManifest = { formatVersion: 1, recordingId: "r-0123456789abcdef", sessionId: "s", sessionLabel: "jarvis", runId: "web:42", runLabel: "Book a table", startedAt: new Date(T0).toISOString(), modes: ["steps"], stepCount: 5 };
@@ -231,5 +232,71 @@ describe("mount", () => {
     await mount(plain, { manifest, steps: steps.slice(0, 2), frameUrl, shadow: false });
     expect(plain.querySelectorAll(".tar-step")).toHaveLength(2);
     expect(p.index).toBe(0);
+  });
+});
+
+describe("#173 motion", () => {
+  const motionText = [
+    { ts: T0 + 900, tab: 1, k: "f", url: "https://a.example/", w: 800, h: 600, sx: 0, sy: 0, doc: { i: 1, t: 9, c: [{ i: 2, t: 1, n: "html", c: [{ i: 3, t: 1, n: "body", c: [{ i: 4, t: 3, x: "hello" }] }] }] } },
+    { ts: T0 + 1200, tab: 1, k: "m", x: [{ id: 4, v: "typed" }] },
+  ]
+    .map((l) => JSON.stringify(l))
+    .join("\n");
+  const mManifest: ReplayManifest = { ...manifest, modes: ["steps", "motion"], motion: { chunks: 2, events: 2, bytes: 10 } };
+
+  it("safeChunkUrl only passes motion/NNNNNN.jsonl.gz names and http(s), blob or data URLs", () => {
+    const u = (n: string) => `https://b.example/${n}?sig=1`;
+    expect(safeChunkUrl("motion/000001.jsonl.gz", u)).toBe("https://b.example/motion/000001.jsonl.gz?sig=1");
+    for (const bad of ["../manifest.json", "motion/1.jsonl.gz", "frames/000001.jpg"]) expect(safeChunkUrl(bad, u)).toBeNull();
+    expect(safeChunkUrl("motion/000001.jsonl.gz", () => "javascript:alert(1)")).toBeNull();
+    expect(safeChunkUrl("motion/000001.jsonl.gz", () => "data:application/gzip;base64,H4sI")).toBe("data:application/gzip;base64,H4sI");
+    expect(safeChunkUrl("motion/000001.jsonl.gz", () => null)).toBeNull();
+    expect(safeChunkUrl("motion/000001.jsonl.gz", () => {
+      throw new Error("x");
+    })).toBeNull();
+  });
+
+  it("motionChunks reads only sane counts; motionTab follows the step's tab", () => {
+    expect(motionChunks(mManifest)).toBe(2);
+    for (const m of [manifest, { ...manifest, motion: { chunks: -1 } }, { ...manifest, motion: { chunks: 1.5 } }, { ...manifest, motion: "x" }]) expect(motionChunks(m as ReplayManifest)).toBe(0);
+    expect(motionTab([{ ...steps[0], tabId: null }, steps[1]], 1)).toBe(1);
+    expect(motionTab([{ ...steps[0], tabId: null }], 0)).toBeNull();
+  });
+
+  it("loadMotion fetches every chunk next to the manifest (gzip or plain), or uses lines given, or nothing", async () => {
+    const seen: string[] = [];
+    const f = (async (u: string) => {
+      seen.push(u);
+      return new Response(u.includes("000001") ? gzipSync(motionText) : "");
+    }) as unknown as typeof fetch;
+    const lines = await loadMotion(f, mManifest, { manifestUrl: "https://h.example/r/manifest.json?sig=1" });
+    expect(seen).toEqual(["https://h.example/r/motion/000001.jsonl.gz", "https://h.example/r/motion/000002.jsonl.gz"]);
+    expect(lines.map((l) => l.k)).toEqual(["f", "m"]);
+    expect((await loadMotion(f, mManifest, { motion: { lines: motionText } })).length).toBe(2);
+    expect((await loadMotion(f, mManifest, { motion: { lines: [motionText, motionText] } })).length).toBe(4);
+    expect(await loadMotion(f, mManifest, { motion: false })).toEqual([]);
+    expect(await loadMotion(f, manifest, {})).toEqual([]);
+    const f404 = (async () => new Response("", { status: 403 })) as unknown as typeof fetch;
+    await expect(loadMotion(f404, mManifest, { manifestUrl: "https://h.example/m.json" })).rejects.toThrow(/HTTP 403/);
+    await expect(loadMotion(f, mManifest, {})).rejects.toThrow(/no URL/);
+  });
+
+  it("mount puts the recorded page in a sandboxed iframe (no allow-scripts, CSP, no referrer); a motion load error is a note", async () => {
+    const el = host();
+    await mount(el, { manifest: mManifest, steps, frameUrl, motion: { lines: motionText } });
+    const f = q(el, "iframe") as HTMLIFrameElement;
+    expect(f.getAttribute("sandbox")).toBe("allow-same-origin");
+    expect(f.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(f.srcdoc).toContain("script-src 'none'");
+    expect(f.srcdoc).toContain("https:");
+    expect(qa(el, ".tar-note").some((n) => /motion/i.test(n.textContent ?? ""))).toBe(false);
+    const el2 = host();
+    await mount(el2, { manifest: mManifest, steps, frameUrl, motion: { lines: motionText }, resources: false });
+    expect((q(el2, "iframe") as HTMLIFrameElement).srcdoc).not.toContain("https:");
+    const el3 = host();
+    const f403 = (async () => new Response("", { status: 403 })) as unknown as typeof fetch;
+    await mount(el3, { manifest: mManifest, steps, frameUrl, manifestUrl: "https://h.example/m.json", fetch: f403 });
+    expect(qa(el3, ".tar-note").map((n) => n.textContent).join(" ")).toMatch(/Motion could not be loaded \(HTTP 403/);
+    expect(q(el3, "iframe")).toBeNull();
   });
 });

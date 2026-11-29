@@ -12,7 +12,10 @@ import {
   initialPlayback,
   isActionStep,
   keyAction,
+  motionNote,
+  motionTabAt,
   newestOf,
+  realTimeAt,
   parseReplayQuery,
   playbackReducer,
   recordingMeta,
@@ -359,5 +362,44 @@ describe("chat tool rows -> replay steps", () => {
     const html = chatItemHtml(item, false, { recordingId: "r-0123456789abcdef", seq: 7 });
     expect(html).toContain('href="replay.html?recording=r-0123456789abcdef&amp;step=7"');
     expect(html).toContain('data-replay-step="7"');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #173 motion: playback time -> recorded moment, which tab, and notes
+// ---------------------------------------------------------------------------
+describe("motion timing", () => {
+  const st = (seq: number, ts: number, tabId: number | null = 1): ReplayStep => ({ seq, ts, tabId, url: "", tool: "act.click", outcome: "ok" as const, ms: 1 });
+
+  it("realTimeAt shows each step's page just after it, maps time between steps onto their real gap, and runs on through the tail", () => {
+    const steps = [st(1, 10_000), st(2, 70_000), st(3, 70_100)];
+    const tl = timeline(steps);
+    expect(tl.offsets).toEqual([0, GAP_MAX_MS, GAP_MAX_MS + GAP_MIN_MS]);
+    // A step shows the page 400 ms after it, never past halfway to the next step.
+    expect(realTimeAt(steps, tl, 0)).toBe(10_400);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS / 2)).toBe(40_225);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS)).toBe(70_050);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS + GAP_MIN_MS)).toBe(70_500);
+    expect(realTimeAt(steps, tl, GAP_MAX_MS + GAP_MIN_MS + 500)).toBe(71_000);
+    expect(realTimeAt([], timeline([]), 5)).toBe(0);
+    expect(realTimeAt([st(1, 5), st(2, 5)], { offsets: [0, 0], duration: 1 }, 0)).toBe(5);
+  });
+
+  it("motionTabAt uses the step's tab, else the closest earlier one", () => {
+    const steps = [st(1, 1, 4), st(2, 2, null), st(3, 3, 9)];
+    expect(motionTabAt(steps, 0)).toBe(4);
+    expect(motionTabAt(steps, 1)).toBe(4);
+    expect(motionTabAt(steps, 2)).toBe(9);
+    expect(motionTabAt([st(1, 1, null)], 0)).toBeNull();
+    expect(motionTabAt(steps, 99)).toBe(9);
+  });
+
+  it("motionNote says why the pictures show", () => {
+    expect(motionNote("stopped", "rate")).toMatch(/changed too fast/);
+    expect(motionNote("stopped", "size")).toMatch(/size limit/);
+    expect(motionNote("stopped", "error")).toMatch(/Motion stopped/);
+    expect(motionNote("notRecorded", "vault")).toMatch(/vault/);
+    expect(motionNote("notRecorded", "zzz")).toBe("Not recorded");
+    expect(motionNote("none")).toBe("");
   });
 });

@@ -117,6 +117,13 @@ describe("panel and badge", () => {
     expect(migrateSettings({ recordSessions: true }).recordSessions).toBe(true);
     expect(settingsAuditEvents({ recordSessions: false }, { recordSessions: true })).toEqual([{ event: "settings.changed", data: { recordSessions: true } }]);
   });
+
+  it("#173 recordMotion (Steps + motion) is off by default, only true when stored true, and audited when it changes", () => {
+    expect(migrateSettings({}).recordMotion).toBe(false);
+    expect(migrateSettings({ recordMotion: 1 }).recordMotion).toBe(false);
+    expect(migrateSettings({ recordMotion: true }).recordMotion).toBe(true);
+    expect(settingsAuditEvents({ recordMotion: false }, { recordMotion: true })).toEqual([{ event: "settings.changed", data: { recordMotion: true } }]);
+  });
 });
 
 // ---------------------------------------------------------------------------

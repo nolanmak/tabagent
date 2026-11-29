@@ -44,6 +44,12 @@ describe("settings.change preference allowlist (#106)", () => {
     expect(e.hint).toContain(hint);
   });
 
+  it("#173 agents can't turn motion recording on either", () => {
+    const e = reject({ recordMotion: true });
+    expect(e.code).toBe("PERMISSION_DENIED");
+    expect(e.hint).toContain("side panel");
+  });
+
   it("the yolo / devAllowSensitive hint points at the shipped policy.mode_change (#109)", () => {
     for (const key of ["yolo", "devAllowSensitive", "yoloExpiresAt"]) {
       const e = reject({ [key]: true });
