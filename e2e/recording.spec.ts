@@ -1,0 +1,246 @@
+// #171 Session recording, steps mode (docs/specs/session-replay.md R1 exit): recording off writes nothing;
+// recording on writes steps.jsonl and masked frames; password, card and data-tabagent-mask boxes are opaque
+// in the JPEG (pixel test); a denylisted page gets a placeholder; the panel toggle, the badge and the
+// bridge's replay.record work; agents cannot turn recording on; `tabagent recordings prune` deletes old ones.
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import { RecordingStore } from "../packages/bridge/src/recordings";
+import { MASK_RGB } from "../packages/extension/src/pure/recording";
+import { test, expect, Harness } from "./fixture";
+import { imageProbe, near } from "./pixels";
+
+test.describe.configure({ mode: "serial" });
+
+const CLI = join(process.cwd(), "packages/bridge/dist/cli.js");
+const MAGENTA = [255, 0, 255] as const;
+const PLACEHOLDER_GREY = [229, 231, 235] as const;
+
+const store = (h: Harness) => new RecordingStore(join(h.home, "recordings"));
+const recordingsOf = (h: Harness, label: string) => store(h).list().filter((r) => r.sessionLabel === label);
+const cli = (h: Harness, args: string[]) => execFileSync(process.execPath, [CLI, ...args], { env: { ...process.env, TABAGENT_HOME: h.home } }).toString();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function setRecordSessions(h: Harness, on: boolean) {
+  await h.sw.evaluate(async (v) => (globalThis as any).__tabagent.updateSettings({ recordSessions: v }), on);
+}
+
+/** The agent's tab as a Playwright page (to read where the fixture's fields are). */
+function agentPage(h: Harness, marker: string): Page {
+  const p = h.ctx.pages().find((x) => x.url().includes(marker));
+  if (!p) throw new Error(`no page with ${marker}`);
+  return p;
+}
+
+async function frameData(h: Harness, label: string, frame: string): Promise<string> {
+  const rec = recordingsOf(h, label)[0];
+  return `data:image/jpeg;base64,${readFileSync(join(rec.dir, frame)).toString("base64")}`;
+}
+
+test.afterAll(async ({ h }) => {
+  await setRecordSessions(h, false);
+});
+
+test("recording off (the default): an agent flow writes nothing", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "rec-off" });
+  await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?off=1` });
+  const snap = await h.ok(c, "page.snapshot");
+  await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Change background"/) });
+  await h.ok(c, "session.end");
+  await sleep(300);
+  expect(store(h).list()).toEqual([]);
+  await c.close();
+});
+
+test("agents cannot turn recording on (settings.change is refused with a hint)", async ({ h }) => {
+  const c = await h.mcp({ label: "rec-agent" });
+  for (const key of ["recordSessions", "recording", "replay"]) {
+    const r = await h.call(c, "settings.change", { changes: { [key]: true } });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("PERMISSION_DENIED");
+    expect(r.text).toContain("side panel");
+  }
+  expect((await h.sw.evaluate(async () => (await (globalThis as any).__tabagent.getSettings()).recordSessions))).toBe(false);
+  await c.close();
+});
+
+test("recording on: steps.jsonl and frames are written, and secret fields are opaque in the JPEG", async ({ h }) => {
+  await h.trustFixtures();
+  await setRecordSessions(h, true);
+  const c = await h.mcp({ label: "rec-on" });
+  await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?token=SECRET-TOKEN#frag` });
+  const snap = await h.ok(c, "page.snapshot");
+  await h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Note"/), text: "hello" });
+  await h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Password"/), text: "hunter2-typed" });
+  await h.ok(c, "page.text");
+  await sleep(700); // past the 2-per-second cap, so the last action surely gets a frame
+  await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Change background"/) });
+  await h.ok(c, "session.end");
+
+  await expect.poll(() => recordingsOf(h, "rec-on")[0]?.stepCount ?? 0).toBe(6);
+  await expect.poll(() => !!store(h).get(recordingsOf(h, "rec-on")[0].recordingId)?.manifest.endedAt).toBe(true);
+  const rec = store(h).get(recordingsOf(h, "rec-on")[0].recordingId)!;
+  expect(rec.manifest).toMatchObject({ formatVersion: 1, sessionLabel: "rec-on", source: "setting", modes: ["steps"], maskingVersion: 1, maskFailed: false });
+  const tools = rec.steps.map((s) => s.tool);
+  expect(tools).toEqual(["nav.goto", "page.snapshot", "act.type", "act.type", "page.text", "act.click"]);
+  // RD4: no query string or fragment anywhere.
+  for (const s of rec.steps.filter((x) => x.tabId != null)) expect(s.url).toBe(`${h.A}/recording.html`);
+  const all = readdirSync(rec.info.dir, { recursive: true }).map(String);
+  const text = readFileSync(join(rec.info.dir, "steps.jsonl"), "utf8") + readFileSync(join(rec.info.dir, "manifest.json"), "utf8");
+  expect(text).not.toContain("SECRET-TOKEN");
+  expect(text).not.toContain("hunter2");
+  expect(rec.steps.find((s) => s.tool === "page.text")).toMatchObject({ frameSkipped: "read-only" });
+  expect(rec.steps.find((s) => s.tool === "page.text")!.frame).toBeUndefined();
+  const click = rec.steps.find((s) => s.tool === "act.click")!;
+  expect(click.frame).toMatch(/^frames\/\d{6}\.jpg$/);
+  expect(all).toContain(click.frame!.replace("/", "/"));
+  expect(click.masks).toBeGreaterThanOrEqual(3);
+
+  // Pixel test: where the fields are on the page, scaled to the JPEG.
+  const page = agentPage(h, "token=SECRET-TOKEN");
+  const geo = await page.evaluate(() => {
+    const r = (id: string) => {
+      const b = document.getElementById(id)!.getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2, right: b.right, top: b.top };
+    };
+    return { vw: innerWidth, pw: r("pw"), card: r("card"), secret: r("secret"), note: r("note"), control: r("control") };
+  });
+  const img = await frameData(h, "rec-on", click.frame!);
+  const probe0 = await imageProbe(page, img, [[0, 0]]);
+  expect(probe0.width).toBeLessThanOrEqual(1280);
+  const k = probe0.width / geo.vw;
+  const at = (p: { x: number; y: number }): [number, number] => [Math.round(p.x * k), Math.round(p.y * k)];
+  const { pixels } = await imageProbe(page, img, [at(geo.pw), at(geo.card), at(geo.secret), at(geo.control), at({ x: geo.note.right - 6, y: geo.note.top + 6 })]);
+  const [pw, card, secret, control, note] = pixels;
+  expect(near(pw, MASK_RGB), `password field pixel ${pw}`).toBe(true);
+  expect(near(card, MASK_RGB), `card field pixel ${card}`).toBe(true);
+  expect(near(secret, MASK_RGB), `data-tabagent-mask pixel ${secret}`).toBe(true);
+  // The capture is real: unmasked parts keep their colour.
+  expect(near(control, MAGENTA, 40), `control swatch pixel ${control}`).toBe(true);
+  expect(near(note, MAGENTA, 40), `plain field pixel ${note}`).toBe(true);
+  await c.close();
+});
+
+test("OT2: capturing a masked frame changes nothing a page script can see (no DOM mutation, no layout shift)", async ({ h }) => {
+  await h.trustFixtures();
+  await setRecordSessions(h, true);
+  const c = await h.mcp({ label: "rec-ot2" });
+  await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?ot2=1` });
+  const page = agentPage(h, "ot2=1");
+  await sleep(700);
+  const probe = () => page.evaluate(() => ({ mut: (window as any).__mut as number, shift: (window as any).__shift as number }));
+  const before = await probe();
+  await h.ok(c, "page.snapshot");
+  const after = await probe();
+  await expect.poll(() => recordingsOf(h, "rec-ot2")[0]?.stepCount ?? 0).toBe(2);
+  const snap = store(h).get(recordingsOf(h, "rec-ot2")[0].recordingId)!.steps[1];
+  expect(snap.tool).toBe("page.snapshot");
+  expect(snap.frame).toBeDefined();
+  expect(snap.masks).toBeGreaterThanOrEqual(3);
+  expect(after).toEqual(before);
+  await c.close();
+});
+
+test("a denylisted page gets a placeholder frame and only its origin is kept", async ({ h }) => {
+  await h.trustFixtures();
+  await setRecordSessions(h, true);
+  const before = await h.sw.evaluate(async () => (await (globalThis as any).__tabagent.getSettings()).denylist);
+  await h.sw.evaluate(async (d) => (globalThis as any).__tabagent.updateSettings({ denylist: [...d, "127.0.0.1"] }), before);
+  try {
+    const c = await h.mcp({ label: "rec-deny" });
+    await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?deny=1` });
+    const snap = await h.ok(c, "page.snapshot");
+    await sleep(700);
+    await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /link "Go to the other site"/) });
+    await expect.poll(() => recordingsOf(h, "rec-deny")[0]?.stepCount ?? 0).toBeGreaterThanOrEqual(3);
+    const rec = store(h).get(recordingsOf(h, "rec-deny")[0].recordingId)!;
+    const click = rec.steps.find((s) => s.tool === "act.click")!;
+    expect(click.notRecorded).toBe("denylisted");
+    // Only the origin of a page that is never recorded (no path).
+    expect(click.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    const page = h.ctx.pages()[0];
+    const { pixels } = await imageProbe(page, await frameData(h, "rec-deny", click.frame!), [[4, 4]]);
+    expect(near(pixels[0], PLACEHOLDER_GREY, 12), `placeholder pixel ${pixels[0]}`).toBe(true);
+    await c.close();
+  } finally {
+    await h.sw.evaluate(async (d) => (globalThis as any).__tabagent.updateSettings({ denylist: d }), before);
+  }
+});
+
+test("the panel's per-session Record button: red dot, REC badge, and switching it off stops the recording", async ({ h }) => {
+  await h.trustFixtures();
+  await setRecordSessions(h, false);
+  const c = await h.mcp({ label: "rec-toggle" });
+  await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?toggle=1` });
+  expect(recordingsOf(h, "rec-toggle")).toEqual([]);
+  const panel = await h.openPanel();
+  try {
+    await Harness.openSection(panel, "sessions");
+    const row = panel.locator("li.session", { has: panel.locator(".session-label", { hasText: "rec-toggle" }) });
+    const btn = row.locator("button[data-record]");
+    await expect(btn).toHaveAttribute("aria-pressed", "false");
+    await btn.click();
+    await expect(btn).toHaveAttribute("aria-pressed", "true");
+    await expect(row.locator(".rec-dot")).toBeVisible();
+    await expect.poll(async () => (await h.sw.evaluate(() => (globalThis as any).__tabagent.badge())).text).toBe("REC");
+    await h.ok(c, "page.snapshot");
+    await expect.poll(() => recordingsOf(h, "rec-toggle")[0]?.stepCount ?? 0).toBe(1);
+    expect(store(h).get(recordingsOf(h, "rec-toggle")[0].recordingId)!.manifest.source).toBe("session");
+    await btn.click();
+    await expect(btn).toHaveAttribute("aria-pressed", "false");
+    await expect(row.locator(".rec-dot")).toHaveCount(0);
+    await expect.poll(() => !!recordingsOf(h, "rec-toggle")[0]?.endedAt).toBe(true);
+    await expect.poll(async () => (await h.sw.evaluate(() => (globalThis as any).__tabagent.badge())).text).not.toBe("REC");
+    await h.ok(c, "page.snapshot");
+    await sleep(300);
+    expect(recordingsOf(h, "rec-toggle")).toHaveLength(1);
+    expect(recordingsOf(h, "rec-toggle")[0].stepCount).toBe(1);
+  } finally {
+    await panel.close();
+    await c.close();
+  }
+});
+
+test("bridge replay.record always records without the panel; `tabagent recordings prune` deletes old recordings", async ({ h }) => {
+  await h.trustFixtures();
+  await setRecordSessions(h, false);
+  expect(cli(h, ["config", "replay.record", "always"])).toContain("Recording: always");
+  try {
+    const c = await h.mcp({ label: "rec-always" });
+    await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?always=1` });
+    // The bridge re-reads its config every few seconds and tells the extension.
+    await expect
+      .poll(
+        async () => {
+          await h.ok(c, "page.snapshot");
+          return recordingsOf(h, "rec-always").length;
+        },
+        { timeout: 20_000, intervals: [1000] },
+      )
+      .toBe(1);
+    expect(store(h).get(recordingsOf(h, "rec-always")[0].recordingId)!.manifest.source).toBe("config");
+    await h.ok(c, "session.end");
+    await c.close();
+  } finally {
+    cli(h, ["config", "replay.record", "off"]);
+  }
+  await expect.poll(() => !!recordingsOf(h, "rec-always")[0]?.endedAt).toBe(true);
+
+  // Make one recording 30 days old; the default retention is 14 days.
+  const old = recordingsOf(h, "rec-always")[0];
+  const mp = join(old.dir, "manifest.json");
+  const m = JSON.parse(readFileSync(mp, "utf8"));
+  const past = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  writeFileSync(mp, JSON.stringify({ ...m, startedAt: past, endedAt: past }));
+  const before = store(h).list().length;
+  const dry = JSON.parse(cli(h, ["recordings", "prune", "--dry-run", "--json"]));
+  expect(dry.deleted).toEqual([old.recordingId]);
+  expect(store(h).list()).toHaveLength(before);
+  const pruned = JSON.parse(cli(h, ["recordings", "prune", "--json"]));
+  expect(pruned.deleted).toEqual([old.recordingId]);
+  expect(store(h).list()).toHaveLength(before - 1);
+  const listed = cli(h, ["recordings", "list", "--json"]).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  expect(listed.map((r: any) => r.recordingId)).not.toContain(old.recordingId);
+});

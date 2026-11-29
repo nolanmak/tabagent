@@ -1,0 +1,26 @@
+<!doctype html><html><head><title>Recording fixture</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #fff; }
+  .f { position: absolute; left: 40px; width: 320px; height: 44px; border: 0; padding: 0 8px; background: #ff00ff; color: #000; font-size: 18px; }
+  #pw { top: 80px; }
+  #card { top: 160px; }
+  #note { top: 240px; }
+  #secret { position: absolute; left: 40px; top: 320px; width: 320px; height: 44px; background: #ff00ff; }
+  #control { position: absolute; left: 600px; top: 80px; width: 200px; height: 120px; background: #ff00ff; }
+  #go { position: absolute; left: 40px; top: 420px; }
+  #elsewhere { position: absolute; left: 200px; top: 420px; }
+</style></head><body>
+<label for="pw" style="position:absolute;left:40px;top:56px">Password</label><input id="pw" class="f" type="password" name="password">
+<label for="card" style="position:absolute;left:40px;top:136px">Card number</label><input id="card" class="f" autocomplete="cc-number" name="cc">
+<label for="note" style="position:absolute;left:40px;top:216px">Note</label><input id="note" class="f" name="note">
+<div id="secret" data-tabagent-mask>account 1234</div>
+<div id="control" aria-label="control swatch"></div>
+<button id="go" type="button" onclick="document.body.style.background='#e0f2fe'">Change background</button>
+<a id="elsewhere" href="#">Go to the other site</a>
+<script>
+  // OT2 probe: everything a page script could notice while a frame is captured.
+  window.__mut = 0; window.__shift = 0;
+  new MutationObserver((l) => (window.__mut += l.length)).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  try { new PerformanceObserver((l) => (window.__shift += l.getEntries().length)).observe({ type: "layout-shift", buffered: false }); } catch {}
+  document.getElementById("elsewhere").href = location.href.replace("localhost", "127.0.0.1").replace("recording.html", "article.html");</script>
+</body></html>

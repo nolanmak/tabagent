@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { getTool, TabAgentError, validateParams } from "@tabagent/protocol";
-import { createRouter, RouterError, type AuthorizeRequest, type CommandLike, type RouterDeps } from "../src/background/router";
+import { createRouter, RECORD_HOOK_MS, RouterError, type AuthorizeRequest, type CommandLike, type RouterDeps } from "../src/background/router";
 import { resolve, type PolicyState } from "../src/background/policy";
 
 const meta = { id: "s1", label: "agent", cap: "full" as const, sites: [] as string[] };
@@ -650,5 +650,57 @@ describe("policy.mode_change through the router (#109)", () => {
     expect((await w.router.handle(cmd("policy.mode_change", { yolo: true, durationMin: 1441, reason: "r" }))).error?.code).toBe("BAD_REQUEST");
     expect((await w.router.handle(cmd("policy.mode_change", { yolo: true, paused: false, reason: "r" }))).error?.code).toBe("BAD_REQUEST");
     expect(w.authorize).not.toHaveBeenCalled();
+  });
+});
+
+describe("#171 afterCommand (recording hook)", () => {
+  it("runs once per command, before the result returns, with the tab, outcome and duration", async () => {
+    const seen: any[] = [];
+    const w = world({ afterCommand: async (c) => void seen.push(c) });
+    await w.router.handle(cmd("page.snapshot", { tabId: 1 }));
+    await w.router.handle(cmd("act.click", { tabId: 1, ref: "e1" }, "c2"));
+    await w.router.handle(cmd("page.snapshot", { tabId: 2 }, "c3"));
+    expect(seen.map((s) => [s.tool, s.tabId, s.outcome, s.errorCode])).toEqual([
+      ["page.snapshot", 1, "ok", undefined],
+      ["act.click", 1, "error", "INTERNAL"],
+      ["page.snapshot", undefined, "error", "TAB_BUSY"],
+    ]);
+    expect(seen[0].meta.id).toBe("s1");
+    expect(typeof seen[0].ms).toBe("number");
+  });
+
+  it("tabs new reports the tab it opened; tabs close reports none", async () => {
+    const seen: any[] = [];
+    const w = world({ afterCommand: (c) => void seen.push(c) });
+    w.handlers.tabs = vi.fn(async (c: any) => ({ tabId: c.p.action === "new" ? 7 : c.p.tabId }));
+    await w.router.handle(cmd("tabs", { action: "new" }));
+    await w.router.handle(cmd("tabs", { action: "close", tabId: 1 }, "c2"));
+    expect(seen.map((s) => [s.action, s.tabId])).toEqual([
+      ["new", 7],
+      ["close", undefined],
+    ]);
+  });
+
+  it("a failing or slow hook never changes or holds up the result for long", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const w = world({ afterCommand: () => new Promise(() => {}) });
+      let done = false;
+      const p = w.router.handle(cmd("page.snapshot", { tabId: 1 })).finally(() => (done = true));
+      // The audit hash is real async work, so step the clock until the result comes back.
+      for (let i = 0; i < 50 && !done; i++) {
+        await new Promise((r) => setImmediate(r));
+        await vi.advanceTimersByTimeAsync(RECORD_HOOK_MS / 4);
+      }
+      expect((await p).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    const w2 = world({
+      afterCommand: () => {
+        throw new Error("boom");
+      },
+    });
+    expect((await w2.router.handle(cmd("page.snapshot", { tabId: 1 }))).ok).toBe(true);
   });
 });
