@@ -805,3 +805,16 @@ a.rec-open .icon { color: var(--faint); }
 a.tool-replay { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--accent-text); font-size: var(--text-2xs); font-weight: 600; text-decoration: none; }
 a.tool-replay:hover { background: var(--accent-line); }
 a.tool-replay .icon { width: 12px; height: 12px; }
+
+/* #189: session filter boxes, rename pencil and inline editor. */
+.listsearch { flex-wrap: nowrap; margin: 0 0 var(--s-2); }
+.listsearch .filter-count { white-space: nowrap; flex-shrink: 0; }
+button.rename-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 20px; min-width: 20px; padding: 0 3px; border: 0; background: none; color: var(--faint); opacity: 0; border-radius: var(--radius-sm); }
+button.rename-btn svg { width: 12px; height: 12px; }
+button.rename-btn:hover, button.rename-btn:focus-visible { color: var(--fg); background: var(--surface-2); }
+.session-head:hover > button.rename-btn, .session-head:focus-within > button.rename-btn, .agents li.agent:hover button.rename-btn, .agents li.agent:focus-within button.rename-btn, .chat-title-row:hover button.rename-btn, button.rename-btn:focus-visible { opacity: 1; }
+@media (hover: none) { button.rename-btn { opacity: 1; } }
+input.rename-input { flex: 1 1 auto; min-width: 0; width: 100%; font-size: var(--text-base); font-weight: 550; padding: 2px 6px; }
+.session-summary.editing { flex: 1 1 auto; }
+.session-text { min-width: 0; }
+.session-meta { overflow-wrap: anywhere; }

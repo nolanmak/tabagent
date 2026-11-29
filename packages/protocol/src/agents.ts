@@ -62,6 +62,12 @@ export const AgentSchema = z.object({
    * agent carries, so the extension can find the tabs that session owns. Linked agents only.
    */
   tabagentSessionId: z.string().optional(),
+  /** #189: the stable key a rename is stored under (Claude: its session id; Codex: the thread). */
+  nameKey: z.string().optional(),
+  /** #189: the name the user gave this session, when they renamed it. Shown instead of `title`. */
+  userName: z.string().optional(),
+  /** #189: epoch ms of the session's latest activity the bridge can see (transcript write, thread update). */
+  activeAt: z.number().optional(),
   /** #164: added by the extension (never by the bridge): what this agent is doing in the browser. */
   browser: AgentBrowserSchema.optional(),
 });

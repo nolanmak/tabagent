@@ -80,7 +80,7 @@ async function getFrame(path: string): Promise<string | null> {
 // ---------------------------------------------------------------------------
 
 function renderHeader() {
-  const label = recording?.sessionLabel || "Recording";
+  const label = recording?.sessionName || recording?.sessionLabel || "Recording";
   $("title").textContent = label;
   document.title = `${label} · Replay · TabAgent`;
   $("meta").textContent = recording ? recordingMeta(recording, Date.now()) + (recording.maskFailed ? " · some pictures could not be masked" : "") : "";

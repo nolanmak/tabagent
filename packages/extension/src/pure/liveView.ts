@@ -42,10 +42,22 @@ export function activityReducer(s: ActivityState, e: ActivityEvent): ActivitySta
 
 export interface BrowserContext {
   /** The worker's listSessions(): session id -> owned tabs and the active one. */
-  sessions: { id: string; tabIds: number[]; active?: number }[];
+  sessions: { id: string; tabIds: number[]; active?: number; lastUsed?: number }[];
   /** Titles and URLs of those tabs (chrome.tabs). */
   tabs: Record<number, { title?: string; url?: string } | undefined>;
   activity: ActivityState;
+  /** #189: when an extension page last sent this agent a message, by agent id. */
+  sentAt?: Record<string, number>;
+}
+
+/**
+ * #189: the agent's latest activity: what the bridge saw (transcript write, thread update), its linked
+ * session's last tool call, or the last message sent to it from the panel or chat page. Whichever is newest.
+ */
+export function agentActiveAt(a: Pick<Agent, "id" | "activeAt" | "startedAt" | "tabagentSessionId">, ctx: Pick<BrowserContext, "sessions" | "activity" | "sentAt">): number {
+  const sid = a.tabagentSessionId;
+  const s = sid ? ctx.sessions.find((x) => x.id === sid) : undefined;
+  return Math.max(a.activeAt ?? 0, a.startedAt || 0, s?.lastUsed ?? 0, sid ? (ctx.activity.last[sid] ?? 0) : 0, ctx.sentAt?.[a.id] ?? 0);
 }
 
 /** Absent unless the agent is linked through a TabAgent session. Never another session's tabs. */
@@ -67,7 +79,8 @@ export function agentBrowser(a: Pick<Agent, "linked" | "tabagentSessionId">, ctx
 export function enrichAgents(agents: Agent[], ctx: BrowserContext, now: number): Agent[] {
   return agents.map((a) => {
     const browser = agentBrowser(a, ctx, now);
-    return browser ? { ...a, browser } : a;
+    const activeAt = agentActiveAt(a, ctx);
+    return { ...a, ...(activeAt ? { activeAt } : {}), ...(browser ? { browser } : {}) };
   });
 }
 

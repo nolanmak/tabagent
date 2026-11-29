@@ -69,3 +69,29 @@ export class RemoteControlReader {
     return url;
   }
 }
+
+/** #189: Claude's own session id in a session record (same pid/startedAt checks as the URL), or undefined. */
+export function sessionIdFromRecord(text: string, pid: number, startedAt: number): string | undefined {
+  let rec: unknown;
+  try {
+    rec = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!rec || typeof rec !== "object") return undefined;
+  const r = rec as { pid?: unknown; startedAt?: unknown; sessionId?: unknown };
+  if (r.pid !== undefined && r.pid !== pid) return undefined;
+  if (typeof r.startedAt === "number" && r.startedAt !== startedAt) return undefined;
+  return typeof r.sessionId === "string" && /^[A-Za-z0-9-]{1,100}$/.test(r.sessionId) ? r.sessionId : undefined;
+}
+
+/** #189: read `<sessionsDir>/<pid>.json` for its session id (the CLI's rename by agent id). */
+export function claudeSessionIdOf(pid: number, startedAt: number, sessionsDir = defaultClaudeSessionsDir()): string | undefined {
+  try {
+    const path = join(sessionsDir, `${pid}.json`);
+    if (statSync(path).size > RECORD_MAX) return undefined;
+    return sessionIdFromRecord(readFileSync(path, "utf8"), pid, startedAt);
+  } catch {
+    return undefined;
+  }
+}

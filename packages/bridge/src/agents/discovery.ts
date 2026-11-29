@@ -1,6 +1,6 @@
 // Pure rules for agent discovery (spec AD3, AD10, §5): ids, vendor status maps, record parsing, merge.
 // The process and socket I/O lives in discovery-service.ts and codex.ts.
-import type { Agent, AgentStatus } from "@tabagent/protocol";
+import { agentNameKey, type Agent, type AgentStatus } from "@tabagent/protocol";
 import { chooseRoute } from "./route";
 
 /** An agent before linking and routing are known. `sessionId` (Claude) finds the transcript title; never on the wire. */
@@ -102,6 +102,8 @@ export function codexThreadToAgent(thread: unknown): AgentBase | null {
     cwd: typeof t.cwd === "string" ? t.cwd : "",
     // createdAt is Unix seconds.
     startedAt: typeof t.createdAt === "number" ? t.createdAt * 1000 : 0,
+    // #189: updatedAt (Unix seconds) is the thread's latest activity.
+    ...(typeof t.updatedAt === "number" && t.updatedAt > 0 ? { activeAt: t.updatedAt * 1000 } : {}),
     ...st,
   };
 }
@@ -126,6 +128,8 @@ export function toAgent(a: AgentBase, link: AgentLink | null = null): Agent {
   return {
     ...rest,
     ...(title ? { title } : {}),
+    // #189: renames are stored under this key, so they outlive the process (Claude) and the bridge.
+    nameKey: agentNameKey(a),
     linked,
     canDriveTab: linked && link.canDriveTab,
     delivery: chooseRoute({ vendor: a.vendor, status: a.status, linked, channels: link?.channels }),

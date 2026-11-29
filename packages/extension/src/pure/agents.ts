@@ -4,6 +4,7 @@ import { agentSendOverLimit, isRemoteControlUrl, type Agent, type AgentBrowser, 
 import { esc } from "./html";
 import { icon } from "./icons";
 import { browserBadgeHtml } from "./liveView";
+import { activeText, byActivity, renameButtonHtml, renameInputHtml } from "./sessionOrder";
 
 /** §5: the panel asks when it opens and every 5 s while visible. */
 export const AGENTS_REFRESH_MS = 5_000;
@@ -104,9 +105,20 @@ export interface AgentRowView {
   busy: boolean;
   /** #164: the agent's tabs and whether it is working in the browser (linked agents, added by the worker). */
   browser?: AgentBrowser;
+  /** #189: latest activity (epoch ms); the list is ordered by it, newest first. */
+  activeAt: number;
+  /** #189: running or waiting on an approval: pinned at the top. */
+  pinned: boolean;
+  /** #189: the key a rename is stored under (absent from an older bridge: no rename offered). */
+  nameKey?: string;
+  /** #189: the user's name for the session, when renamed (also `title`). */
+  userName?: string;
+  /** #189: the title without the user's name: what an empty rename resets to. */
+  defaultTitle: string;
 }
 
-export function agentRowView(a: Agent, now: number): AgentRowView {
+/** `awaiting` (#189): one of the agent's browser actions waits on the user's approval. */
+export function agentRowView(a: Agent, now: number, o: { awaiting?: boolean } = {}): AgentRowView {
   const cwdBase = cwdBasename(a.cwd);
   const age = formatAge(now - a.startedAt);
   // An older bridge still lists unlinked Claude as `spawn`; treat it the same, so Send never spawns.
@@ -115,14 +127,21 @@ export function agentRowView(a: Agent, now: number): AgentRowView {
   const badges: string[] = [];
   if (a.linked) badges.push("linked");
   if (a.canDriveTab) badges.push("can drive tab");
-  const title = a.title?.trim() || a.name?.trim() || `${cwdBase} · ${age}`;
+  const defaultTitle = a.title?.trim() || a.name?.trim() || `${cwdBase} · ${age}`;
+  const userName = a.userName?.trim() || undefined;
+  const title = userName ?? defaultTitle;
   const reason = notConnected ? NOT_CONNECTED : sendable ? undefined : noneReason(a);
   return {
     id: a.id,
     vendor: a.vendor,
     vendorLabel: VENDOR_LABEL[a.vendor],
     title,
-    titled: !!a.title?.trim() && a.title.trim() !== a.name?.trim(),
+    titled: !!userName || (!!a.title?.trim() && a.title.trim() !== a.name?.trim()),
+    defaultTitle,
+    ...(userName ? { userName } : {}),
+    ...(a.nameKey ? { nameKey: a.nameKey } : {}),
+    activeAt: Math.max(a.activeAt ?? 0, a.startedAt || 0),
+    pinned: a.status === "busy" || !!a.browser?.busy || !!o.awaiting,
     cwd: a.cwd,
     cwdBase,
     age,
@@ -162,8 +181,9 @@ export function chatPageUrl(base: string, agentId: string): string {
  * composer right under the row; "Open in Claude" is the Remote Control page. Every agent string goes
  * through esc(). `selected`: the Quick send composer is open under this row.
  */
-export function agentRowHtml(v: AgentRowView, selected: boolean): string {
-  const meta = [v.cwdBase, v.age, v.pid != null ? `pid ${v.pid}` : null, v.status].filter((x) => x != null).map(esc).join(" · ");
+export function agentRowHtml(v: AgentRowView, selected: boolean, o: { now?: number; editing?: string } = {}): string {
+  const active = o.now != null ? activeText(v.activeAt, o.now) : "";
+  const meta = [v.cwdBase, active || v.age, v.pid != null ? `pid ${v.pid}` : null, v.status].filter((x) => x != null && x !== "").map((x) => esc(x as string)).join(" · ");
   // "linked" repeats the connection words ("Connected · …"), so the row shows only the other badges.
   const badges = v.badges.filter((b) => b !== "linked").map((b) => `<span class="sep">·</span><span class="badge-word">${esc(b)}</span>`).join("");
   const conn = `<span class="conn conn-${v.connection.tone}">${esc(v.connection.label)}</span>`;
@@ -174,7 +194,7 @@ export function agentRowHtml(v: AgentRowView, selected: boolean): string {
   // #156: one status dot (connection tone; pulsing amber while the agent works), title, one quiet meta line.
   const dot = `<span class="status-dot tone-${v.connection.tone}${v.busy ? " busy-dot" : ""}" title="${esc(v.busy ? "Working" : v.connection.label)}" aria-hidden="true"></span>`;
   const label = `${v.title} — open chat`;
-  return `<li class="agent${v.sendable ? "" : " agent-none"}${selected ? " selected" : ""}" role="option" tabindex="0" aria-selected="${selected}" aria-label="${esc(label)}" data-agent-id="${esc(v.id)}" title="${esc(v.cwd)}">${dot}<span class="agent-main"><span class="agent-line"><b class="agent-title">${esc(v.title)}</b></span><span class="agent-sub">${vendorShown(v) ? `<span class="vendor-name">${esc(v.vendorLabel)}</span><span class="sep">·</span>` : ""}<span class="agent-conn">${conn}</span><span class="sep">·</span><span class="agent-meta">${meta}</span>${badges}</span>${browserLine(v)}</span><span class="agent-actions">${rc}${hint}${quick}<span class="chev" aria-hidden="true">${icon("chevron")}</span></span></li>`;
+  return `<li class="agent${v.sendable ? "" : " agent-none"}${selected ? " selected" : ""}" role="option" tabindex="0" aria-selected="${selected}" aria-label="${esc(label)}" data-agent-id="${esc(v.id)}" title="${esc(v.cwd)}">${dot}<span class="agent-main"><span class="agent-line">${o.editing !== undefined && v.nameKey ? renameInputHtml(v.nameKey, o.editing, v.defaultTitle) : `<b class="agent-title"${v.nameKey ? ` data-rename-name="${esc(v.nameKey)}"` : ""}>${esc(v.title)}</b>${v.nameKey ? renameButtonHtml(v.nameKey, v.title) : ""}`}</span><span class="agent-sub">${vendorShown(v) ? `<span class="vendor-name">${esc(v.vendorLabel)}</span><span class="sep">·</span>` : ""}<span class="agent-conn">${conn}</span><span class="sep">·</span><span class="agent-meta">${meta}</span>${badges}</span>${browserLine(v)}</span><span class="agent-actions">${rc}${hint}${quick}<span class="chev" aria-hidden="true">${icon("chevron")}</span></span></li>`;
 }
 
 /** #164: the "Working in browser" / tab count badge on its own line under the row's meta. */
@@ -189,24 +209,38 @@ export function vendorShown(v: Pick<AgentRowView, "vendorLabel" | "connection">)
 }
 
 /**
- * #137: linked agents first, then the most recently started. Sessions that cannot be messaged and have no
- * real title go in `other`, shown collapsed, so the list stays short.
+ * #189: running or awaiting-approval sessions first, then the most recent activity. #137: sessions that cannot
+ * be messaged and have no real title go in `other`, shown collapsed, so the list stays short.
  */
 export function groupAgents(views: AgentRowView[]): { main: AgentRowView[]; other: AgentRowView[] } {
-  const sorted = views.slice().sort((a, b) => Number(b.linked) - Number(a.linked) || b.startedAt - a.startedAt);
+  const sorted = byActivity(views);
   // A Remote Control session can be opened in Claude, so it stays in the main list.
   const collapsed = (v: AgentRowView) => v.notConnected && !v.titled && !v.remoteControlUrl;
   return { main: sorted.filter((v) => !collapsed(v)), other: sorted.filter(collapsed) };
 }
 
 /** The list's rows; collapsed sessions sit under an "N other sessions" disclosure, open when asked or selected. */
-export function agentListHtml(views: AgentRowView[], selectedId: string | null, otherOpen: boolean): string {
-  const { main, other } = groupAgents(views);
-  const rows = main.map((v) => agentRowHtml(v, v.id === selectedId)).join("");
+/**
+ * `o.order` (#189): the ids in the order to show (stable while the pointer is over the list); default activity
+ * order. `o.editing`: the row being renamed and its input's value.
+ */
+export function agentListHtml(views: AgentRowView[], selectedId: string | null, otherOpen: boolean, o: { now?: number; order?: readonly string[]; editing?: { id: string; value: string } | null } = {}): string {
+  const g = groupAgents(views);
+  const place = (list: AgentRowView[]) => (o.order ? list.slice().sort((a, b) => idx(o.order!, a.id) - idx(o.order!, b.id)) : list);
+  const main = place(g.main);
+  const other = place(g.other);
+  const row = (v: AgentRowView) => agentRowHtml(v, v.id === selectedId, { now: o.now, ...(o.editing?.id === v.id ? { editing: o.editing.value } : {}) });
+  const rows = main.map(row).join("");
   if (!other.length) return rows;
   const open = otherOpen || other.some((v) => v.id === selectedId);
   const label = `${other.length} other session${other.length === 1 ? "" : "s"}`;
-  return `${rows}<li class="agents-other"><details${open ? " open" : ""}><summary>${label}</summary><ul class="list agents" role="group">${other.map((v) => agentRowHtml(v, v.id === selectedId)).join("")}</ul></details></li>`;
+  return `${rows}<li class="agents-other"><details${open ? " open" : ""}><summary>${label}</summary><ul class="list agents" role="group">${other.map(row).join("")}</ul></details></li>`;
+}
+
+/** Position in `order`; ids not in it go last. */
+function idx(order: readonly string[], id: string): number {
+  const i = order.indexOf(id);
+  return i < 0 ? order.length : i;
 }
 
 /** A source that could not be read is a muted note, never an error (§5). */

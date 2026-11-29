@@ -153,7 +153,9 @@ export class AgentDiscovery {
   /** #137: the transcript title (custom, else ai), else the vendor name. A read failure only drops the title. */
   private withTitle(a: AgentBase): AgentBase {
     const title = pickTitle(this.titles.titles(a.cwd, a.sessionId), a.name);
-    return title ? { ...a, title } : a;
+    // #189: the transcript's last write is the session's latest activity (prompt, reply or tool call).
+    const activeAt = this.titles.lastWrite(a.cwd, a.sessionId);
+    return { ...a, ...(title ? { title } : {}), ...(activeAt ? { activeAt } : {}) };
   }
 
   /** #151: the Remote Control URL from the session record, when the session runs with --remote-control. */
