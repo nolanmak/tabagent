@@ -48,8 +48,8 @@ describe("refParam", () => {
     expect(refParam().safeParse("").success).toBe(false);
     expect(refParam().safeParse(" \t\n").success).toBe(false);
   });
-  it("shows up as minLength: 1 in the JSON schema", () => {
-    expect(z.toJSONSchema(refParam())).toMatchObject({ type: "string", minLength: 1 });
+  it("adds nothing to the JSON schema (tools/list budget)", () => {
+    expect(z.toJSONSchema(refParam())).toEqual(z.toJSONSchema(z.string()));
   });
 });
 
@@ -78,13 +78,15 @@ describe("form.fill field keys (#186)", () => {
 });
 
 describe("ref sweep (#186)", () => {
-  it("every param described as a ref is non-empty in the schema", () => {
+  it("every param described as a ref rejects a blank value", () => {
     const missing: string[] = [];
     for (const t of TOOLS as unknown as ToolDef[]) {
-      const props = (z.toJSONSchema(t.params, { io: "input" }) as { properties?: Record<string, { type?: string; description?: string; minLength?: number }> }).properties ?? {};
+      const props = (z.toJSONSchema(t.params, { io: "input" }) as { properties?: Record<string, { type?: string; description?: string }> }).properties ?? {};
       for (const [k, v] of Object.entries(props)) {
         const isRef = k === "ref" || k === "root" || /\bref\b/i.test(v.description ?? "");
-        if (isRef && v.type === "string" && v.minLength !== 1) missing.push(`${t.name}.${k}`);
+        if (!isRef || v.type !== "string") continue;
+        const r = t.params.safeParse({ [k]: " " });
+        if (r.success || !r.error.issues.some((i) => i.path[0] === k && i.message === EMPTY_REF_MESSAGE)) missing.push(`${t.name}.${k}`);
       }
     }
     expect(missing).toEqual([]);

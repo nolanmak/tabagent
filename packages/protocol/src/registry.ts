@@ -2,7 +2,7 @@
 // permission levels (D16), static sensitivity (D18), wrapping (D21) and profiles (D29).
 import { z } from "zod";
 import { TabAgentError } from "./errors";
-import { EMPTY_REF_MESSAGE, REF_HINT, refParam } from "./refs";
+import { EMPTY_REF_MESSAGE, fieldKeys, REF_HINT, refParam } from "./refs";
 import { TIMEOUTS } from "./messages";
 import { AUTH_TOOLS, OPT_IN_GROUPS } from "./auth";
 import { CAPTCHA_TOOLS } from "./captcha";
@@ -451,7 +451,7 @@ export const TOOLS = [
     group: "form",
     description: "Fill many fields in one call: fields maps label or ref -> value (string; boolean for checkboxes; string[] for multi-select).",
     params: z.object({
-      fields: z.record(refParam(), z.union([z.string(), z.boolean(), z.array(z.string())])),
+      fields: fieldKeys(z.union([z.string(), z.boolean(), z.array(z.string())])),
       tabId,
       ref: ref.optional().describe("Limit to this form/container"),
       timeout: actTimeout.describe(`ms per field, default ${TIMEOUTS.action}`),
@@ -1017,20 +1017,13 @@ export function defaultTimeout(toolName: string): number {
   return ["nav.goto", "nav.back", "nav.forward", "nav.reload", "nav.wait", "downloads.wait"].includes(toolName) ? TIMEOUTS.navigation : TIMEOUTS.action;
 }
 
-/** An issue's message; a bad record key (form.fill fields) reports its key schema's messages instead. */
-function issueMessages(i: { message: string; issues?: unknown }): string[] {
-  const nested = Array.isArray(i.issues) ? (i.issues as { message: string; issues?: unknown }[]).flatMap(issueMessages) : [];
-  return nested.length ? nested : [i.message];
-}
-
 export function validateParams(tool: ToolDef, params: unknown): Record<string, unknown> {
   const r = tool.params.safeParse(params ?? {});
   if (!r.success) {
-    const issues = r.error.issues.map((i) => ({ path: i.path.join(".") || "(root)", messages: issueMessages(i) }));
     throw new TabAgentError(
       "BAD_REQUEST",
-      `Invalid params for ${tool.name}: ${issues.map((i) => `${i.path}: ${i.messages.join(", ")}`).join("; ")}`,
-      issues.some((i) => i.messages.includes(EMPTY_REF_MESSAGE)) ? REF_HINT : undefined,
+      `Invalid params for ${tool.name}: ${r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")}`,
+      r.error.issues.some((i) => i.message === EMPTY_REF_MESSAGE) ? REF_HINT : undefined,
     );
   }
   return r.data as Record<string, unknown>;
