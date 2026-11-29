@@ -356,9 +356,14 @@ test("RD12: the run-tagged recording uploads under <prefix>/runs/<runId>/ (stub 
   chmodSync(join(stubDir, "aws"), 0o755);
   const env = { ...process.env, TABAGENT_HOME: h.home, PATH: `${stubDir}:${process.env.PATH}` };
   execFileSync(process.execPath, [CLI, "config", "replay.s3.bucket", "e2e-replays"], { env });
-  execFileSync(process.execPath, [CLI, "recordings", "upload", r.id], { env });
-  const key = join(stubDir, "s3", "e2e-replays", "tabagent", "runs", RUN, r.id);
-  for (const f of ["manifest.json", "steps.jsonl"]) expect(existsSync(join(key, f))).toBe(true);
-  const after = JSON.parse(execFileSync(process.execPath, [CLI, "recordings", "list", "--run", RUN, "--json"], { env }).toString())[0];
-  expect(after.upload).toMatchObject({ state: "uploaded", s3Uri: `s3://e2e-replays/tabagent/runs/${RUN}/${r.id}/` });
+  try {
+    execFileSync(process.execPath, [CLI, "recordings", "upload", r.id], { env });
+    const key = join(stubDir, "s3", "e2e-replays", "tabagent", "runs", RUN, r.id);
+    for (const f of ["manifest.json", "steps.jsonl"]) expect(existsSync(join(key, f))).toBe(true);
+    const after = JSON.parse(execFileSync(process.execPath, [CLI, "recordings", "list", "--run", RUN, "--json"], { env }).toString())[0];
+    expect(after.upload).toMatchObject({ state: "uploaded", s3Uri: `s3://e2e-replays/tabagent/runs/${RUN}/${r.id}/` });
+  } finally {
+    // The harness home is shared by the worker: later specs expect no bucket (and must never reach a real aws).
+    execFileSync(process.execPath, [CLI, "config", "replay.s3.bucket", "off"], { env });
+  }
 });
