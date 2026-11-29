@@ -143,6 +143,43 @@ test("OT2: capturing a masked frame changes nothing a page script can see (no DO
   await c.close();
 });
 
+test("iframes: a password field inside a frame is masked, and a denied-origin frame is covered whole", async ({ h }) => {
+  await h.setPolicies({ [h.A]: "full", [h.B]: "deny" }, { devAllowSensitive: true, paused: false });
+  await setRecordSessions(h, true);
+  try {
+    const c = await h.mcp({ label: "rec-frames" });
+    await h.ok(c, "nav.goto", { url: `${h.A}/recording-frames.html?cross=${encodeURIComponent(h.B)}` });
+    await h.ok(c, "nav.wait", { for: "networkidle" });
+    const page = agentPage(h, "recording-frames.html");
+    await page.frameLocator("#same").locator("#fpw").waitFor();
+    await sleep(700);
+    await h.ok(c, "page.snapshot");
+    await expect.poll(() => recordingsOf(h, "rec-frames")[0]?.stepCount ?? 0).toBeGreaterThanOrEqual(3);
+    const snap = store(h).get(recordingsOf(h, "rec-frames")[0].recordingId)!.steps.filter((s) => s.tool === "page.snapshot").at(-1)!;
+    expect(snap.frame).toBeDefined();
+    const geo = await page.evaluate(() => {
+      const r = (el: Element) => {
+        const b = el.getBoundingClientRect();
+        return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      };
+      const same = document.getElementById("same") as HTMLIFrameElement;
+      return { vw: innerWidth, cross: r(document.getElementById("cross")!), framePw: r(same.contentDocument!.getElementById("fpw")!), sameBox: same.getBoundingClientRect().toJSON() };
+    });
+    const pw = { x: geo.framePw.x + geo.sameBox.left, y: geo.framePw.y + geo.sameBox.top };
+    const img = await frameData(h, "rec-frames", snap.frame!);
+    const k = (await imageProbe(page, img, [[0, 0]])).width / geo.vw;
+    const { pixels } = await imageProbe(page, img, [
+      [Math.round(pw.x * k), Math.round(pw.y * k)],
+      [Math.round(geo.cross.x * k), Math.round(geo.cross.y * k)],
+    ]);
+    expect(near(pixels[0], MASK_RGB), `frame password pixel ${pixels[0]}`).toBe(true);
+    expect(near(pixels[1], MASK_RGB), `denied frame pixel ${pixels[1]}`).toBe(true);
+    await c.close();
+  } finally {
+    await h.trustFixtures();
+  }
+});
+
 test("a denylisted page gets a placeholder frame and only its origin is kept", async ({ h }) => {
   await h.trustFixtures();
   await setRecordSessions(h, true);
