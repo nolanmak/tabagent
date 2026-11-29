@@ -888,11 +888,17 @@ function quietDom(_self: unknown, quiet = 100, max = 1000): Promise<{ quiet: boo
 function ownerMetrics(iframe: El) {
   const r = iframe.getBoundingClientRect();
   const s = getComputedStyle(iframe);
-  // A CSS transform (scale) shrinks or grows everything inside the frame: rendered width / layout width.
-  const layoutW = (iframe as HTMLElement).offsetWidth;
-  const k = layoutW > 0 ? r.width / layoutW : 1;
-  const scale = Number.isFinite(k) && k > 0 && Math.abs(k - 1) > 0.001 ? k : undefined;
-  return { rect: { left: r.left, top: r.top }, clientLeft: iframe.clientLeft, clientTop: iframe.clientTop, paddingLeft: parseFloat(s.paddingLeft || "0"), paddingTop: parseFloat(s.paddingTop || "0"), ...(scale ? { scale } : {}) };
+  // A CSS transform (scale) shrinks or grows everything inside the frame: rendered size / layout size.
+  const h = iframe as HTMLElement;
+  const kx = h.offsetWidth > 0 ? r.width / h.offsetWidth : 1;
+  const ky = h.offsetHeight > 0 ? r.height / h.offsetHeight : 1;
+  const k = Number.isFinite(kx) && kx > 0 ? kx : 1;
+  const scale = Math.abs(k - 1) > 0.001 ? k : undefined;
+  // A transform one scale cannot describe (scaleX != scaleY, rotation, skew): coordinates inside are unreliable.
+  const m = /^matrix\(([^)]+)\)$/.exec(s.transform || "");
+  const [a, b, c, d] = m ? m[1].split(",").map(Number) : [1, 0, 0, 1];
+  const nonUniform = Math.abs(kx - ky) > 0.01 || Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6 || Math.abs(a - d) > 1e-6 || /^matrix3d/.test(s.transform || "");
+  return { rect: { left: r.left, top: r.top }, clientLeft: iframe.clientLeft, clientTop: iframe.clientTop, paddingLeft: parseFloat(s.paddingLeft || "0"), paddingTop: parseFloat(s.paddingTop || "0"), ...(scale ? { scale } : {}), ...(nonUniform ? { nonUniform: true } : {}) };
 }
 
 function rectsOf(_self: unknown, ...els: El[]) {

@@ -13,6 +13,8 @@ export * from "./settings";
 export * from "./approvals";
 export * from "./tasks";
 export * from "./recording";
+export * from "./recording-upload";
+export * from "./gmail";
 
 // ---------------------------------------------------------------------------
 // Site policy helpers (shared by extension engine + bridge token limits)

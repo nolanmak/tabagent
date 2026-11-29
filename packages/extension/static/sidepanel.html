@@ -18,6 +18,7 @@
 
 <div class="panel-body">
 <p id="yoloBanner" class="banner yolo-banner" role="status" hidden><span class="banner-text"><strong>YOLO mode is on.</strong> Agents can use every site without asking, and sign in anywhere with your saved accounts (you still approve each account once). Turn it off under Settings. <span id="yoloExpiry" hidden></span></span></p>
+<p id="gmailBanner" class="banner gmail-banner" role="status" hidden><span class="banner-text"><strong>Gmail open to agents.</strong> They can read, write and reply; every send asks you first.</span> <button id="gmailOff" class="sm">Turn off</button></p>
 <div id="pausedBanner" class="banner banner-danger" role="status" hidden><span class="banner-text" id="killNote">Shortcut: Alt+Shift+K</span></div>
 <div id="restartLock" class="banner banner-warn" hidden><span class="banner-text"><span id="restartLockText"></span></span> <button id="endRestartLock" class="sm" title="Only if you reloaded TabAgent yourself and no sign-in page from before the reload is still open">End lock now</button></div>
 
@@ -92,6 +93,15 @@
   </div>
 </details>
 
+<details class="section" id="recordingsBox" data-section="recordings" hidden>
+  <summary><h2>Recordings</h2><span id="recordingsCount" class="count"></span><span class="summary-meta" id="recordingsMeta"></span></summary>
+  <div class="section-body">
+    <p class="section-note">One masked picture per agent action, kept on this computer. Open one to replay it step by step.</p>
+    <ul id="recordings" class="list rec-groups"></ul>
+    <p id="recordingsNotice" class="muted small" role="status" hidden></p>
+  </div>
+</details>
+
 <details class="section" id="workflowsBox" data-section="workflows">
   <summary><h2>Workflows</h2><span id="workflowsCount" class="count"></span><span class="summary-meta" id="workflowsMeta"></span></summary>
   <div class="section-body">
@@ -141,6 +151,11 @@
     <label class="switch-row"><input type="checkbox" id="outsideApprovals" /> <span>Answer prompts outside this panel: <code>tabagent approve</code> with Touch ID or your Mac password, or a one-time phone page on your tailnet</span></label>
     <div class="row" id="phoneLinkRow" hidden><button id="phoneLinkBtn">Phone link for approvals</button></div>
     <pre class="muted small" id="phoneLink" hidden></pre>
+  </div>
+  <div class="settings-group">
+    <h3>Gmail</h3>
+    <p class="section-note">Off: agents cannot open mail.google.com. On: agents can read your mail and write, reply and send, and every send (Send, Ctrl/Cmd+Enter, Schedule send) asks you here first. Saved passwords, your Google account and password managers stay blocked either way. Also <code>tabagent config gmail.allow on|off</code>. Agents cannot turn this on.</p>
+    <label class="switch-row warnish"><input type="checkbox" id="allowGmail" /> <span><strong>Allow agents in Gmail</strong></span></label>
   </div>
   <div class="settings-group" id="recordingGroup" hidden>
     <h3>Recording</h3>

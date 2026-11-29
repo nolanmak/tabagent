@@ -61,8 +61,21 @@ describe("site change validation (#104)", () => {
     for (const changes of [{ auth: true }, { policy: "deny" as const }, { lite: true }]) {
       const e = code(() => checkSiteChange(state({}, []), origin, changes));
       expect(e.code).toBe("PERMISSION_DENIED");
-      expect(e.message).toMatch(/passwords, account or mail/);
+      expect(e.message).toMatch(/passwords, account or mail|Gmail is off/);
     }
+  });
+
+  it("#188: with Gmail allowed, mail.google.com takes a policy like any site; sign-in and the other vault hosts stay refused", () => {
+    const on = { ...state({}, []), allowGmail: true };
+    expect(checkSiteChange(on, "https://mail.google.com", { policy: "full" })).toMatchObject({ origin: "https://mail.google.com", applied: [{ field: "policy", from: "ask", to: "full" }] });
+    expect(() => checkSiteChange(on, "https://mail.google.com", { lite: true })).not.toThrow();
+    expect(code(() => checkSiteChange(on, "https://mail.google.com", { auth: true })).code).toBe("PERMISSION_DENIED");
+    expect(code(() => checkSiteChange(on, "https://mail.google.com", { authAuto: true })).code).toBe("PERMISSION_DENIED");
+    for (const o of ["https://passwords.google.com", "https://myaccount.google.com", "https://vault.bitwarden.com", "https://my.1password.com"]) {
+      expect(code(() => checkSiteChange(on, o, { policy: "read" })).code, o).toBe("PERMISSION_DENIED");
+    }
+    const off = code(() => checkSiteChange(state({}, []), "https://mail.google.com", { policy: "act" }));
+    expect(off.hint).toMatch(/tabagent config gmail\.allow on/);
   });
 
   it("refuses a denylisted host and hints at requesting a denylist change first", () => {

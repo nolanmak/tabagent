@@ -3,7 +3,8 @@
 // in the JPEG (pixel test); a denylisted page gets a placeholder; the panel toggle, the badge and the
 // bridge's replay.record work; agents cannot turn recording on; `tabagent recordings prune` deletes old ones.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { RecordingStore } from "../packages/bridge/src/recordings";
@@ -134,8 +135,9 @@ test("OT2: capturing a masked frame changes nothing a page script can see (no DO
   const probe = () => page.evaluate(() => ({ mut: (window as any).__mut as number, shift: (window as any).__shift as number }));
   const before = await probe();
   await h.ok(c, "page.snapshot");
-  const after = await probe();
+  // The step is written only once the capture finished, so probing after it lands covers the whole capture.
   await expect.poll(() => recordingsOf(h, "rec-ot2")[0]?.stepCount ?? 0).toBe(2);
+  const after = await probe();
   const snap = store(h).get(recordingsOf(h, "rec-ot2")[0].recordingId)!.steps[1];
   expect(snap.tool).toBe("page.snapshot");
   expect(snap.frame).toBeDefined();
@@ -286,6 +288,82 @@ test("bridge replay.record always records without the panel; `tabagent recording
   const pruned = JSON.parse(cli(h, ["recordings", "prune", "--json"]));
   expect(pruned.deleted).toEqual([old.recordingId]);
   expect(store(h).list()).toHaveLength(before - 1);
-  const listed = cli(h, ["recordings", "list", "--json"]).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  expect(listed.map((r: any) => r.recordingId)).not.toContain(old.recordingId);
+  const listed = JSON.parse(cli(h, ["recordings", "list", "--json"]));
+  expect(listed.map((r: any) => r.id)).not.toContain(old.recordingId);
+});
+
+// #176 RD12 exit: a run-tagged agent flow produces a recording listed under that run, its files match the
+// published schemas, and (with R4) it uploads under runs/<runId>/.
+const RUN = "web:e2e_turn-176";
+const SCHEMAS = join(process.cwd(), "docs/schemas");
+const AWS_STUB = join(process.cwd(), "packages/bridge/test/fixtures/aws-stub.cjs");
+
+test("RD12: a run-tagged flow (TABAGENT_RUN_ID) is listed under its run, and its files match docs/schemas", async ({ h }) => {
+  await h.trustFixtures();
+  await setRecordSessions(h, true);
+  try {
+    const c = await h.mcp({ label: "rec-run", env: { TABAGENT_RUN_ID: RUN, TABAGENT_RUN_LABEL: "Café turn ☕" } });
+    await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?run=1` });
+    const snap = await h.ok(c, "page.snapshot");
+    await h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Password"/), text: "hunter2-run" });
+    await h.ok(c, "page.text");
+    await h.ok(c, "session.end");
+    await c.close();
+    // An untagged session in the same bridge stays out of the run.
+    const other = await h.mcp({ label: "rec-norun" });
+    await h.ok(other, "nav.goto", { url: `${h.A}/recording.html?norun=1` });
+    await h.ok(other, "session.end");
+    await other.close();
+  } finally {
+    await setRecordSessions(h, false);
+  }
+  await expect.poll(() => recordingsOf(h, "rec-run")[0]?.endedAt ?? "").not.toBe("");
+  await expect.poll(() => recordingsOf(h, "rec-norun")[0]?.stepCount ?? 0).toBe(1);
+
+  const listed = JSON.parse(cli(h, ["recordings", "list", "--run", RUN, "--json"]));
+  expect(listed).toHaveLength(1);
+  const r = listed[0];
+  expect(r).toMatchObject({ runId: RUN, runLabel: "Café turn ☕", sessionLabel: "rec-run", modes: ["steps"], steps: 4, upload: null, formatVersion: 1 });
+  expect(r.dir).toBe(recordingsOf(h, "rec-run")[0].dir);
+  const all = JSON.parse(cli(h, ["recordings", "list", "--json"]));
+  expect(all.find((x: any) => x.sessionLabel === "rec-norun").runId).toBeUndefined();
+
+  const rec = store(h).get(r.id)!;
+  expect(rec.manifest).toMatchObject({ runId: RUN, runLabel: "Café turn ☕" });
+  expect(rec.steps.map((s) => s.runId)).toEqual([RUN, RUN, RUN, RUN]);
+  const { validate } = await import("../packages/bridge/test/json-schema");
+  const schema = (n: string) => JSON.parse(readFileSync(join(SCHEMAS, n), "utf8"));
+  expect(validate(schema("recording-manifest.schema.json"), JSON.parse(readFileSync(join(r.dir, "manifest.json"), "utf8")), { strict: true })).toEqual([]);
+  for (const l of readFileSync(join(r.dir, "steps.jsonl"), "utf8").trim().split("\n")) expect(validate(schema("recording-step.schema.json"), JSON.parse(l), { strict: true })).toEqual([]);
+  expect(validate(schema("recording-list.schema.json"), all, { strict: true })).toEqual([]);
+  expect(readFileSync(join(r.dir, "steps.jsonl"), "utf8")).not.toContain("hunter2");
+
+  // A bad run id never starts an untagged session silently.
+  let stderr = "";
+  try {
+    execFileSync(process.execPath, [CLI, "nav.goto", "--json", `{"url":"${h.A}/recording.html"}`], { env: { ...process.env, TABAGENT_HOME: h.home, TABAGENT_RUN_ID: "not a run id" }, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) {
+    stderr = String((e as { stderr?: Buffer }).stderr ?? "");
+  }
+  expect(stderr).toMatch(/BAD_REQUEST: TABAGENT_RUN_ID/);
+});
+
+test("RD12: the run-tagged recording uploads under <prefix>/runs/<runId>/ (stub aws, needs R4)", async ({ h }) => {
+  test.skip(!existsSync(AWS_STUB), "R4 (#174) S3 upload is not on this branch yet");
+  const r = JSON.parse(cli(h, ["recordings", "list", "--run", RUN, "--json"]))[0];
+  const stubDir = mkdtempSync(join(tmpdir(), "tabagent-e2e-aws-"));
+  copyFileSync(AWS_STUB, join(stubDir, "aws"));
+  chmodSync(join(stubDir, "aws"), 0o755);
+  const env = { ...process.env, TABAGENT_HOME: h.home, PATH: `${stubDir}:${process.env.PATH}` };
+  execFileSync(process.execPath, [CLI, "config", "replay.s3.bucket", "e2e-replays"], { env });
+  try {
+    execFileSync(process.execPath, [CLI, "recordings", "upload", r.id], { env });
+    const key = join(stubDir, "s3", "e2e-replays", "tabagent", "runs", RUN, r.id);
+    for (const f of ["manifest.json", "steps.jsonl"]) expect(existsSync(join(key, f))).toBe(true);
+    const after = JSON.parse(execFileSync(process.execPath, [CLI, "recordings", "list", "--run", RUN, "--json"], { env }).toString())[0];
+    expect(after.upload).toMatchObject({ state: "uploaded", s3Uri: `s3://e2e-replays/tabagent/runs/${RUN}/${r.id}/` });
+  } finally {
+    // The harness home is shared by the worker: later specs expect no bucket (and must never reach a real aws).
+    execFileSync(process.execPath, [CLI, "config", "replay.s3.bucket", "off"], { env });
+  }
 });

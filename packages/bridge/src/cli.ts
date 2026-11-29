@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync, watchFile } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { getTool, INBOX_EVENT_PATH, TIMEOUTS, toolsForProfiles, type OutputResponse } from "@tabagent/protocol";
+import { getTool, INBOX_EVENT_PATH, runHeaders, runTagFromEnv, TIMEOUTS, toolsForProfiles, type OutputResponse } from "@tabagent/protocol";
 import { parseFlags, toolParamsFromArgs, type Flags } from "./args";
 import { api, ensureDaemon, health, restCall } from "./client";
 import { auditPath, configPath, loadConfig } from "./config";
@@ -15,6 +15,8 @@ import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
 import { approveCommand, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
 import { setupCommand } from "./setup";
+import { AuditWriter } from "./audit";
+import { recordingsS3Command } from "./recordings/s3-cli";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
@@ -31,6 +33,13 @@ function portOf(f: Flags) {
   const cfg = loadConfig();
   if (typeof f.port === "string") cfg.port = Number(f.port);
   return cfg;
+}
+
+/** RD12: TABAGENT_RUN_ID / TABAGENT_RUN_LABEL as request headers. A bad id stops the command. */
+function runTagHeaders(): Record<string, string> {
+  const r = runTagFromEnv(process.env);
+  if (!r.ok) die(`BAD_REQUEST: TABAGENT_RUN_ID: ${r.error}`);
+  return runHeaders(r.tag);
 }
 
 // ---------------------------------------------------------------------------
@@ -65,6 +74,7 @@ async function cmdMcp(f: Flags) {
   } catch (e) {
     die((e as Error).message);
   }
+  const run = runTagHeaders();
   const token = process.env.TABAGENT_TOKEN ?? cfg.secret;
   const sessionId = `${process.pid}-${randomBytes(3).toString("hex")}`;
   let client = typeof f.label === "string" ? f.label : "";
@@ -82,7 +92,7 @@ async function cmdMcp(f: Flags) {
     if (s?.ok && !s.extension && s.pairCode) log(`TabAgent pairing code: ${s.pairCode}  (enter it in the TabAgent side panel; \`tabagent status\` shows it again)`);
   }
 
-  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(client ? { "x-tabagent-client": client } : {}) });
+  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(client ? { "x-tabagent-client": client } : {}), ...run });
   const call = async (tool: string, params: Record<string, unknown>): Promise<OutputResponse> => {
     let r = await restCall({ port: cfg.port, token, headers: headers() }, tool, params);
     if (!r.ok && r.error?.code === "NO_EXTENSION" && /Cannot reach/.test(r.error.message)) {
@@ -224,9 +234,10 @@ async function cmdTool(name: string, args: string[]) {
     die(`BAD_REQUEST: ${(e as Error).message}`);
   }
   const cfg = portOf(f);
+  const run = runTagHeaders();
   if (!(await health(cfg.port))) die("NO_EXTENSION: Bridge is not running. Start it with `tabagent serve`.");
   const resp = await restCall(
-    { port: cfg.port, token: process.env.TABAGENT_TOKEN ?? cfg.secret, headers: typeof f.session === "string" ? { "x-tabagent-session": f.session } : {} },
+    { port: cfg.port, token: process.env.TABAGENT_TOKEN ?? cfg.secret, headers: { ...(typeof f.session === "string" ? { "x-tabagent-session": f.session } : {}), ...run } },
     tool.name,
     params,
   );
@@ -268,7 +279,9 @@ switch (cmd) {
     print(tasksCommand(pos, f));
     break;
   case "recordings":
-    print(recordingsCommand(pos, f));
+    // #174: upload / share run the AWS CLI; everything else is the local store (#171).
+    if (pos[0] === "upload" || pos[0] === "share") print(await recordingsS3Command(pos, f, { audit: new AuditWriter(auditPath()) }));
+    else print(recordingsCommand(pos, f));
     break;
   case "settings":
     print(await settingsCommand(pos, f, await bridgeCall(f)));

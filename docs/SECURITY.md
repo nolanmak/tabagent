@@ -186,8 +186,8 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
   their real scale, and a capture during which the page navigated or the viewport changed is dropped.
   Frames the agent may not touch (denied origins) are covered whole. If any part of the page
   cannot be read, the step stores a "not recorded" placeholder and the manifest is flagged `maskFailed`.
-- **Never recorded.** Pages on the denylist, the vault and mailbox hosts above, and browser or extension
-  pages get a grey "not recorded" placeholder, and the step keeps only the origin. Every stored URL drops
+- **Never recorded.** Pages on the denylist, the vault and mailbox hosts above (the mailbox even with
+  "Allow agents in Gmail" on, #188), and browser or extension pages get a grey "not recorded" placeholder, and the step keeps only the origin. Every stored URL drops
   its query string and fragment (tokens live there).
 - **Where it goes.** Steps and frames travel over the paired socket to the bridge, which writes them under
   `~/.tabagent/recordings/<session>/<recordingId>/` (directories 0700, files 0600). Retention is 14 days
@@ -200,7 +200,7 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 
 **What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
 (an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
-`data-tabagent-mask`. Canvas and video content is not inspected. Use the denylist for sites
+`data-tabagent-mask`. Canvas and video content is not inspected. A field that a script moves away and back between the two box reads around a capture can show unmasked in that frame. Use the denylist for sites
 you never want in a recording.
 
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)
@@ -379,14 +379,52 @@ field from an allowlist: it never returns the pairing secret, bridge tokens or s
 token, and each call is in the audit log. Anything else is refused with a pointer: YOLO and
 `devAllowSensitive` go through `policy.mode_change` (#109), and the denylist and sites through the
 other approval-gated policy tools above. Session recording is refused with a pointer to the side panel
-(#171).
+(#171), and so is "Allow agents in Gmail" (`allowGmail`, #188). `settings.get` reports `allowGmail`
+read-only, and `vaultDenyHosts` as it applies right now.
 
 ### Never reachable
 
 `passwords.google.com`, `myaccount.google.com`, `mail.google.com` and the password-manager vault
 apps are refused for every agent tool. This list is built in and cannot be edited; YOLO does not
-apply to it (DA12). YOLO mode shows a YOLO badge and a banner in the side panel while it is on,
+apply to it (DA12). The one exception is `mail.google.com`, which the user can open to agents (below);
+nothing opens the others. YOLO mode shows a YOLO badge and a banner in the side panel while it is on,
 and turning it (or `devAllowSensitive`) on or off is written to the audit log.
+
+### Gmail opened to agents (opt-in, #188)
+
+Some users want their agents to write and send email for them. "Allow agents in Gmail" takes
+`mail.google.com` off the never-reachable list. It is an accepted risk the user takes on knowingly: with
+it on, agents can read every message in the mailbox, including sign-in codes, password-reset links and
+whatever an attacker mails in.
+
+- **Off by default, and only the user turns it on.** Settings → "Allow agents in Gmail" in the side
+  panel, or `tabagent config gmail.allow on` (the bridge pushes it to the extension within a few seconds
+  and on every connect, so an unattended machine can be set up without the panel). A fresh install of
+  the public package is off. `settings.change` refuses `allowGmail` (and `gmail`, `gmail.allow`) with a
+  pointer to the panel and the CLI, and no agent tool or protocol message an agent can reach sets it:
+  the panel writes it through to the bridge over the paired extension socket, which agent clients never
+  reach. With it off, the refusal for `mail.google.com` tells the agent how the user turns it on.
+- **Only Gmail.** `passwords.google.com`, `myaccount.google.com` and every password-manager host stay
+  refused with the setting on, under YOLO, and whatever policy is stored for them. Sign-in is never
+  automated on `mail.google.com`, and screencasts and session recordings still treat it as never shown
+  (placeholders only).
+- **Every send asks (D18 b).** With no stored policy, `mail.google.com` is `act` while the setting is on,
+  so agents read, type and reply without a site prompt; the user can set any other level for it. Sending
+  is gated as a send: the compose Send button, the reply Send button, "More send options" and "Schedule
+  send", a time choice in the Schedule send dialog (which has no send keyword of its own),
+  Ctrl/Cmd+Enter in a compose or reply box, and Enter or Space on a focused Send control. Undo, Reply,
+  Forward and Discard do not ask. As for any send, "Always" pre-approves sends for that origin, and YOLO
+  and developer mode skip the prompt; a user who opens Gmail and turns those on lets agents send without
+  asking.
+- **Visible while on.** The side panel shows "Gmail open to agents" with a Turn off button for as long as
+  it is on. Turning it on or off (panel or CLI) is audited as `policy.gmail_change` with `via` (`panel`
+  or `bridge`).
+- **Email codes (DA7) are unchanged.** `auth.code` reads codes from the extension's own private tab
+  either way; agent tools never reach that tab.
+
+Accepted risks: prompt injection from mail content is the agent's problem (TabAgent wraps page text but
+does not judge it); an agent with shell access as you can run `tabagent config gmail.allow on`, which is
+why the panel line and the audit event exist.
 
 ## Best-effort heuristics (D18b)
 

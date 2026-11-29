@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nolanmak/tabagent/blob/main/docs/schemas/recording-step.schema.json",
+  "title": "TabAgent recording steps.jsonl line",
+  "description": "One JSON object per line of steps.jsonl, in seq order. formatVersion 1. Readers must ignore fields they do not know (see docs/recording-format.md).",
+  "type": "object",
+  "required": ["seq", "ts", "tabId", "url", "tool", "outcome", "ms"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "ts": { "type": "integer", "minimum": 0, "description": "When the call finished, Unix epoch milliseconds." },
+    "tabId": { "type": ["integer", "null"] },
+    "url": { "type": "string", "maxLength": 2048, "description": "Origin + path; query strings, fragments and credentials are removed. Origin only for a page that is never recorded." },
+    "tool": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Registry tool name, e.g. act.click." },
+    "action": { "type": "string", "maxLength": 64 },
+    "outcome": { "enum": ["ok", "error", "denied"] },
+    "errorCode": { "type": "string", "maxLength": 64 },
+    "ms": { "type": "integer", "minimum": 0 },
+    "frame": { "type": "string", "pattern": "^frames/\\d{6}\\.jpg$", "description": "Masked JPEG for this step, relative to the recording directory. May point at an earlier step's file." },
+    "notRecorded": { "enum": ["denylisted", "vault", "hard-denied", "mask-failed"], "description": "frame is a placeholder picture, and why." },
+    "frameSkipped": { "enum": ["rate", "lite", "no-tab", "capture-failed", "read-only"], "description": "Why no picture was taken." },
+    "masks": { "type": "integer", "minimum": 0, "description": "Mask boxes painted over the frame." },
+    "runId": { "type": "string", "pattern": "^[A-Za-z0-9:_-]{1,128}$" }
+  }
+}

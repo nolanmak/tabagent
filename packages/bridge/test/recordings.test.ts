@@ -4,12 +4,14 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeF
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { MASKING_VERSION, RECORDING_FORMAT_VERSION, type RecordingStart, type RecordingStep } from "@tabagent/protocol";
 import { loadConfig, saveConfig } from "../src/config";
 import { configCommand, recordingsCommand, replayConfigCommand } from "../src/commands";
 import type { Daemon } from "../src/daemon";
 import { ACTIVE_GRACE_MS, newRecordingId, recordModeOf, RecordingStore, retentionOf, sessionDirName } from "../src/recordings";
-import { FakeExt, pairedExt, startDaemon, tempHome } from "./helpers";
+import { FakeExt, okEnvelope, pairedExt, rest, startDaemon, tempHome } from "./helpers";
 
 const DAY = 86_400_000;
 /** The smallest byte string the store accepts as a JPEG, distinguished by a tag. */
@@ -76,7 +78,7 @@ describe("RecordingStore", () => {
     expect(a.frameSkipped).toBe("capture-failed");
     expect(a.frame).toBeUndefined();
     expect(b).toMatchObject({ url: "https://bank.example", notRecorded: "denylisted", frame: "frames/000002.jpg" });
-    expect(c).toMatchObject({ url: "https://shop.example/cart", notRecorded: "mask-failed" });
+    expect(c).toMatchObject({ url: "https://shop.example", notRecorded: "mask-failed" });
     expect(s.list()[0].maskFailed).toBe(true);
   });
 
@@ -278,6 +280,73 @@ describe("daemon wiring", () => {
     e.close();
   });
 
+  it("RD12: a REST caller's x-tabagent-run tags its session's recording; bad run ids are refused; session end forgets it", async () => {
+    const r = await startDaemon();
+    d = r.d;
+    const e = await pairedExt(r.d, undefined, ["recording"]);
+    const sessions: string[] = [];
+    e.onCommand = (m) => {
+      sessions.push(m.session.id);
+      return okEnvelope({ tabs: [] }, "tabs");
+    };
+    const H = { "x-tabagent-session": "turn-1", "x-tabagent-run": "web:turn-1", "x-tabagent-run-label": encodeURIComponent("Café run") };
+    expect((await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, H)).status).toBe(200);
+    const sid = sessions[0];
+    expect(r.d.runIdFor(sid)).toEqual({ runId: "web:turn-1", runLabel: "Café run" });
+
+    const st = start({ sessionId: sid });
+    e.send(st);
+    e.send(step(st.recordingId));
+    // A run id the extension sends itself wins over the bridge's.
+    const own = start({ sessionId: sid, runId: "ext:own" });
+    e.send(own);
+    await new Promise((res) => setTimeout(res, 150));
+    const rec = r.d.recordings.get(st.recordingId)!;
+    expect(rec.manifest).toMatchObject({ runId: "web:turn-1", runLabel: "Café run" });
+    expect(rec.steps[0].runId).toBe("web:turn-1");
+    expect(r.d.recordings.get(own.recordingId)!.manifest.runId).toBe("ext:own");
+    expect(readFileSync(join(r.home, "audit.jsonl"), "utf8")).toContain('"runId":"web:turn-1"');
+
+    // A later run on the same session replaces the tag (for its next recording).
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { ...H, "x-tabagent-run": "web:turn-2", "x-tabagent-run-label": "" });
+    expect(r.d.runIdFor(sid)).toEqual({ runId: "web:turn-2" });
+    // No header leaves the tag alone; an untagged session has none.
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { "x-tabagent-session": "turn-1" });
+    expect(r.d.runIdFor(sid)).toEqual({ runId: "web:turn-2" });
+    await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { "x-tabagent-session": "other" });
+    expect(r.d.runIdFor(sessions.at(-1)!)).toEqual({});
+
+    for (const bad of ["a b", "web/1", "x".repeat(129)]) {
+      const res = await rest(r.base, "/v1/tabs", r.cfg.secret, { action: "list" }, { ...H, "x-tabagent-run": bad });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("BAD_REQUEST");
+      expect(res.body.error.message).toMatch(/x-tabagent-run/);
+    }
+    expect((await rest(r.base, "/mcp", r.cfg.secret, { jsonrpc: "2.0", id: 1, method: "initialize" }, { "x-tabagent-run": "bad id" })).status).toBe(400);
+
+    expect((await rest(r.base, "/v1/session/end", r.cfg.secret, {}, { "x-tabagent-session": "turn-1" })).status).toBe(200);
+    expect(r.d.runIdFor(sid)).toEqual({});
+    e.close();
+  });
+
+  it("RD12: an MCP-over-HTTP client's x-tabagent-run tags its session", async () => {
+    const r = await startDaemon();
+    d = r.d;
+    const e = await pairedExt(r.d, undefined, ["recording"]);
+    const sessions: string[] = [];
+    e.onCommand = (m) => {
+      sessions.push(m.session.id);
+      return okEnvelope({ tabs: [] }, "tabs");
+    };
+    const t = new StreamableHTTPClientTransport(new URL(`${r.base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${r.cfg.secret}`, "x-tabagent-run": "ci:job-7" } } });
+    const c = new Client({ name: "ci", version: "1" });
+    await c.connect(t);
+    await c.callTool({ name: "tabs", arguments: { action: "list" } });
+    expect(r.d.runIdFor(sessions[0])).toEqual({ runId: "ci:job-7" });
+    await c.close();
+    e.close();
+  });
+
   it("ignores malformed recording messages", async () => {
     const r = await startDaemon();
     d = r.d;
@@ -310,8 +379,10 @@ describe("tabagent recordings / config replay.*", () => {
     expect(list.out).toHaveLength(2);
     expect(list.out[0]).toContain(st2.recordingId);
     const json = recordingsCommand(["list"], { json: true, run: "web:1" }, { root: dir });
-    expect(json.out.map((l) => JSON.parse(l).recordingId)).toEqual([st.recordingId]);
-    expect(JSON.parse(json.out[0])).toMatchObject({ runId: "web:1", stepCount: 1, frameCount: 1, dir: expect.stringContaining(st.recordingId) });
+    expect(json.out).toHaveLength(1);
+    const arr = JSON.parse(json.out[0]);
+    expect(arr.map((r: { id: string }) => r.id)).toEqual([st.recordingId]);
+    expect(arr[0]).toMatchObject({ runId: "web:1", steps: 1, frames: 1, upload: null, formatVersion: 1, dir: expect.stringContaining(st.recordingId) });
     expect(recordingsCommand(["list"], { session: "nope" }, { root: dir }).out[0]).toMatch(/No recordings/);
 
     const show = recordingsCommand(["show", st2.recordingId], {}, { root: dir });
@@ -333,6 +404,56 @@ describe("tabagent recordings / config replay.*", () => {
     expect(recordingsCommand(["delete"], {}, { root: dir }).code).toBe(1);
     expect(recordingsCommand(["frobnicate"], {}, { root: dir }).code).toBe(1);
     expect(recordingsCommand([], {}, { root: dir }).out[0]).toMatch(/No recordings/);
+  });
+
+  it("list --json is one array in the RD12 shape, with run label, upload state and every recording of a run", () => {
+    tempHome();
+    const dir = root();
+    const s = new RecordingStore(dir);
+    const ids: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const st = start({ startedAt: Date.now() - (i + 1) * 60_000, runId: i < 22 ? "web:turn-9" : undefined, runLabel: "Book a table", sessionId: `mcp:local:${i}` });
+      s.start(st);
+      s.step(step(st.recordingId, { frame: jpeg(`f${i}`) }));
+      if (i > 0) s.stop({ type: "recording.stop", recordingId: st.recordingId, endedAt: st.startedAt + 1000 });
+      ids.push(st.recordingId);
+    }
+    // R4's upload record next to manifest.json.
+    const uploaded = s.list().find((r) => r.recordingId === ids[1])!;
+    writeFileSync(join(uploaded.dir, "upload.json"), JSON.stringify({ state: "uploaded", s3Uri: "s3://b/tabagent/runs/web:turn-9/" + ids[1] + "/", bucket: "b", key: "k", at: "2026-11-28T10:00:00.000Z", bytes: 10 }));
+    const failed = s.list().find((r) => r.recordingId === ids[2])!;
+    writeFileSync(join(failed.dir, "upload.json"), JSON.stringify({ state: "failed", at: "2026-11-28T10:00:00.000Z", error: "denied" }));
+    const junk = s.list().find((r) => r.recordingId === ids[3])!;
+    writeFileSync(join(junk.dir, "upload.json"), "{not json");
+
+    const run = JSON.parse(recordingsCommand(["list"], { run: "web:turn-9", json: true }, { root: dir }).out[0]);
+    expect(run).toHaveLength(22); // a run is never cut at the human default of 20
+    expect(run.map((r: { id: string }) => r.id)).toEqual(ids.slice(0, 22));
+    const [live, up, fail2, bad] = run;
+    expect(Object.keys(live).sort()).toEqual(["bytes", "dir", "formatVersion", "frames", "id", "maskFailed", "modes", "runId", "runLabel", "sessionId", "sessionLabel", "startedAt", "steps", "upload"].sort());
+    expect(live).toMatchObject({ runId: "web:turn-9", runLabel: "Book a table", modes: ["steps"], steps: 1, frames: 1, maskFailed: false, upload: null, formatVersion: 1 });
+    expect(live.endedAt).toBeUndefined();
+    expect(typeof live.bytes).toBe("number");
+    expect(up.endedAt).toMatch(/Z$/);
+    expect(up.upload).toEqual({ state: "uploaded", s3Uri: `s3://b/tabagent/runs/web:turn-9/${ids[1]}/`, at: "2026-11-28T10:00:00.000Z" });
+    expect(fail2.upload).toEqual({ state: "failed", at: "2026-11-28T10:00:00.000Z" });
+    expect(bad.upload).toBeNull();
+
+    expect(JSON.parse(recordingsCommand(["list"], { json: true }, { root: dir }).out[0])).toHaveLength(25);
+    expect(JSON.parse(recordingsCommand(["list"], { json: true, n: "2" }, { root: dir }).out[0])).toHaveLength(2);
+    expect(recordingsCommand(["list"], {}, { root: dir }).out).toHaveLength(20);
+    expect(JSON.parse(recordingsCommand(["list"], { json: true, run: "web:none" }, { root: dir }).out[0])).toEqual([]);
+    expect(JSON.parse(recordingsCommand(["list"], { json: true, session: "mcp:local:24" }, { root: dir }).out[0]).map((r: { runId?: string }) => r.runId)).toEqual([undefined]);
+    // A malformed run id is an error, not an empty list.
+    expect(recordingsCommand(["list"], { run: "../x", json: true }, { root: dir })).toMatchObject({ code: 1 });
+    expect(recordingsCommand(["list"], { run: true }, { root: dir })).toMatchObject({ code: 1 });
+  });
+
+  it("a run label without a run id is not stored", () => {
+    const s = new RecordingStore(root());
+    const m = s.start(start({ runLabel: "orphan" }));
+    expect(m.runLabel).toBeUndefined();
+    expect(m.runId).toBeUndefined();
   });
 
   it("config replay.record / retentionDays / maxGB", () => {

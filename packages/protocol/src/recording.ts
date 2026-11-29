@@ -37,8 +37,60 @@ export const FRAME_SKIPS = ["rate", "lite", "no-tab", "capture-failed", "read-on
 export type FrameSkip = (typeof FRAME_SKIPS)[number];
 
 export const RECORDING_ID = /^r-[a-z0-9]{8,32}$/;
-/** RD12 run ids (R5 fills them in; the manifest field exists from formatVersion 1). */
+/** RD12 run ids: a caller's tag for its work (Jarvis passes `web:<turn_id>`). */
 export const RUN_ID = /^[A-Za-z0-9:_-]{1,128}$/;
+/** RD12: where a caller puts its run id. Env for `tabagent mcp` and CLI calls; headers on REST and /mcp. */
+export const RUN_ENV = { id: "TABAGENT_RUN_ID", label: "TABAGENT_RUN_LABEL" } as const;
+export const RUN_HEADER = "x-tabagent-run";
+/** The label travels percent-encoded (UTF-8), since HTTP header values are bytes. */
+export const RUN_LABEL_HEADER = "x-tabagent-run-label";
+export const RUN_LABEL_MAX = 200;
+
+export interface RunTag {
+  runId: string;
+  /** Free text for people (a turn title, a job name); never used in paths or keys. */
+  runLabel?: string;
+}
+
+export type RunTagResult = { ok: true; tag?: RunTag } | { ok: false; error: string };
+
+/**
+ * RD12: validate a run id and its optional label. No id (absent or blank) is no tag, and a label without an
+ * id is ignored. A bad id is an error, never silently dropped: a caller that tags its work expects to find it.
+ */
+export function parseRunTag(id: unknown, label?: unknown): RunTagResult {
+  const raw = id == null ? "" : String(id).trim();
+  if (!raw) return { ok: true };
+  if (!RUN_ID.test(raw)) return { ok: false, error: `Run ids are 1-128 characters of A-Z a-z 0-9 : _ - (got ${JSON.stringify(raw.slice(0, 140))})` };
+  const text = label == null ? "" : String(label).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, RUN_LABEL_MAX).trim();
+  return { ok: true, tag: { runId: raw, ...(text ? { runLabel: text } : {}) } };
+}
+
+/** The run tag from `TABAGENT_RUN_ID` / `TABAGENT_RUN_LABEL`. */
+export function runTagFromEnv(env: Record<string, string | undefined>): RunTagResult {
+  return parseRunTag(env[RUN_ENV.id], env[RUN_ENV.label]);
+}
+
+/** The REST headers that carry a run tag (none without one). */
+export function runHeaders(tag: RunTag | undefined): Record<string, string> {
+  if (!tag) return {};
+  return { [RUN_HEADER]: tag.runId, ...(tag.runLabel ? { [RUN_LABEL_HEADER]: encodeURIComponent(tag.runLabel) } : {}) };
+}
+
+/** The run tag a request carries (`x-tabagent-run`, `x-tabagent-run-label`). */
+export function runTagFromHeaders(headers: Record<string, string | string[] | undefined>): RunTagResult {
+  const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  const label = one(headers[RUN_LABEL_HEADER]);
+  let decoded = label;
+  if (label != null) {
+    try {
+      decoded = decodeURIComponent(label);
+    } catch {
+      /* not percent-encoded: keep it as sent */
+    }
+  }
+  return parseRunTag(one(headers[RUN_HEADER]), decoded);
+}
 
 /**
  * RD4: origin + path only. Query strings and fragments are dropped (tokens live there); credentials in the
@@ -99,8 +151,9 @@ export const RecordingStartSchema = z.object({
   startedAt: z.number().int().nonnegative(),
   /** What turned recording on: the panel toggle for this session, the global setting, or the bridge config. */
   source: z.enum(["session", "setting", "config"]),
-  /** RD12 hook (R5): the caller's run id, when the session carries one. */
+  /** RD12: the caller's run id, when the session carries one (the bridge fills it in from its own sessions). */
   runId: z.string().regex(RUN_ID).optional(),
+  runLabel: z.string().max(RUN_LABEL_MAX).optional(),
   maskingVersion: z.number().int().positive(),
 });
 export type RecordingStart = z.infer<typeof RecordingStartSchema>;
@@ -150,6 +203,8 @@ export interface RecordingManifest {
   sessionLabel: string;
   source: RecordingStart["source"];
   runId?: string;
+  /** RD12: the caller's label for the run (free text). */
+  runLabel?: string;
   /** Send-to-agent linked agent (later). */
   agent?: string;
   startedAt: string;
@@ -182,3 +237,79 @@ export interface RecordingStepLine {
   masks?: number;
   runId?: string;
 }
+
+// ---------------------------------------------------------------------------
+// #172 Replay page reads (RD8): extension pages read recordings through the worker and the paired socket only
+// (no REST). Request/response pairs keyed by `id`; the bridge advertises RECORDING_READ_FEATURE.
+// ---------------------------------------------------------------------------
+
+/** Advertised in welcome by a bridge that answers recording.list / get / frame / delete. */
+export const RECORDING_READ_FEATURE = "recording.read";
+/** A frame path inside a recording directory, as steps.jsonl writes it. Nothing else can be read. */
+export const RECORDING_FRAME_PATH = /^frames\/\d{6}\.jpg$/;
+
+const reqId = z.string().min(1).max(200);
+export const RECORDING_READ_CODES = ["NOT_FOUND", "ACTIVE", "BAD_REQUEST", "ERROR"] as const;
+export type RecordingReadCode = (typeof RECORDING_READ_CODES)[number];
+
+export const RecordingSummarySchema = z.object({
+  recordingId: z.string(),
+  sessionId: z.string(),
+  sessionLabel: z.string(),
+  runId: z.string().optional(),
+  startedAt: z.string(),
+  endedAt: z.string().optional(),
+  modes: z.array(z.string()),
+  stepCount: z.number().int().nonnegative(),
+  frameCount: z.number().int().nonnegative(),
+  maskFailed: z.boolean(),
+  /** Bytes on disk. */
+  bytes: z.number().nonnegative(),
+  /** This bridge is still writing it. */
+  active: z.boolean(),
+});
+export type RecordingSummary = z.infer<typeof RecordingSummarySchema>;
+
+export const RecordingStepLineSchema = z.object({
+  seq: z.number().int(),
+  ts: z.number(),
+  tabId: z.number().int().nullable(),
+  url: z.string(),
+  tool: z.string(),
+  action: z.string().optional(),
+  outcome: z.enum(["ok", "error", "denied"]),
+  errorCode: z.string().optional(),
+  ms: z.number(),
+  frame: z.string().optional(),
+  notRecorded: z.enum(NOT_RECORDED_REASONS).optional(),
+  frameSkipped: z.enum(FRAME_SKIPS).optional(),
+  masks: z.number().optional(),
+  runId: z.string().optional(),
+});
+
+export const RecordingListSchema = z.object({ type: z.literal("recording.list"), id: reqId, sessionId: z.string().min(1).max(300).optional() });
+export type RecordingList = z.infer<typeof RecordingListSchema>;
+export const RecordingListedSchema = z.object({ type: z.literal("recording.listed"), id: reqId, recordings: z.array(RecordingSummarySchema) });
+export type RecordingListed = z.infer<typeof RecordingListedSchema>;
+
+export const RecordingGetSchema = z.object({ type: z.literal("recording.get"), id: reqId, recordingId: id });
+export type RecordingGet = z.infer<typeof RecordingGetSchema>;
+export const RecordingGotSchema = z.object({
+  type: z.literal("recording.got"),
+  id: reqId,
+  ok: z.boolean(),
+  recording: RecordingSummarySchema.optional(),
+  steps: z.array(RecordingStepLineSchema).optional(),
+  code: z.enum(RECORDING_READ_CODES).optional(),
+});
+export type RecordingGot = z.infer<typeof RecordingGotSchema>;
+
+export const RecordingFrameSchema = z.object({ type: z.literal("recording.frame"), id: reqId, recordingId: id, frame: z.string().regex(RECORDING_FRAME_PATH) });
+export type RecordingFrame = z.infer<typeof RecordingFrameSchema>;
+export const RecordingFramedSchema = z.object({ type: z.literal("recording.framed"), id: reqId, ok: z.boolean(), data: z.string().optional(), code: z.enum(RECORDING_READ_CODES).optional() });
+export type RecordingFramed = z.infer<typeof RecordingFramedSchema>;
+
+export const RecordingDeleteSchema = z.object({ type: z.literal("recording.delete"), id: reqId, recordingId: id });
+export type RecordingDelete = z.infer<typeof RecordingDeleteSchema>;
+export const RecordingDeletedSchema = z.object({ type: z.literal("recording.deleted"), id: reqId, ok: z.boolean(), code: z.enum(RECORDING_READ_CODES).optional() });
+export type RecordingDeleted = z.infer<typeof RecordingDeletedSchema>;

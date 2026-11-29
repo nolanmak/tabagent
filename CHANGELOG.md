@@ -5,6 +5,14 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Agents in Gmail (opt-in, #188)
+
+- "Allow agents in Gmail" in the side panel's Settings, or `tabagent config gmail.allow on|off`: agents
+  can open mail.google.com to read, write and reply. Off by default; agents cannot turn it on. Every send
+  still asks in the side panel (Send, reply Send, Schedule send, Ctrl/Cmd+Enter). A "Gmail open to agents"
+  line with a Turn off button stays in the panel while it is on, and every change is audited
+  (`policy.gmail_change`). passwords.google.com, myaccount.google.com and password managers stay blocked.
+
 ### Session recording (#171)
 
 - Record what an agent does in a tab, even a tab that is never on screen: one masked picture and one
@@ -17,6 +25,39 @@ the same version (see [docs/release.md](docs/release.md)).
   `data-tabagent-mask` are covered before the picture leaves the extension. Denylisted sites and
   password or mail pages are never recorded; URLs lose their query strings and fragments.
 - `tabagent recordings list | show | delete | prune` (with `--json`).
+- Upload a recording to your own S3 bucket with the AWS CLI (`tabagent recordings upload <id>`,
+  `tabagent config replay.s3.*`), and share it with presigned links for up to 7 days
+  (`tabagent recordings share <id>`). Every copy is server-side encrypted, nothing is ever made
+  public, TabAgent never touches AWS credentials, and recordings with stale or failed masking are
+  refused unless forced from the CLI. See [docs/replay-s3.md](docs/replay-s3.md)
+  ([#174](https://github.com/nolanmak/tabagent/issues/174)).
+
+### Replay page (#172)
+
+- `replay.html?recording=<id>` plays a recording step by step: a list of steps (icon, summary, outcome,
+  time), the picture for each step (placeholders for pages that were never recorded), a scrubber,
+  play/pause at 1×, 2× or 4×, previous/next step and previous/next action, and the keyboard (←/→,
+  Shift+←/→, Space, Home/End). Recordings still being written update live.
+- Open it from the new Recordings section in the side panel (grouped by session, newest first, with
+  size and Delete), from a session's Replay link in Sessions, or from a TabAgent tool row in the agents
+  chat, which opens the replay at the step that call recorded.
+- Recordings are read only over the paired extension socket (`recording.list | get | frame | delete`,
+  advertised as `recording.read`); there is no REST route and no agent tool for them.
+- The Replay page has an **Upload to S3** button when the bridge supports it (#174): it shows the S3 URI,
+  or the refusal and its hint (a masking refusal can only be forced from the CLI).
+
+### Run ids and the replay player for dashboards (#176)
+
+- Tag an agent's work with a run id: `TABAGENT_RUN_ID` (and `TABAGENT_RUN_LABEL`) in the environment of
+  `tabagent mcp` or a CLI call, or the `x-tabagent-run` header on REST and `/mcp`. Recordings store it in
+  `manifest.json` and every step line; `tabagent recordings list --run <id> --json` finds them. Malformed run
+  ids are refused.
+- Breaking: `tabagent recordings list --json` now prints one JSON array (`id`, `runId`, `steps`, `upload`,
+  `formatVersion`, ...) instead of one object per line.
+- The recording format is a published contract: [docs/recording-format.md](docs/recording-format.md) with JSON
+  Schemas under `docs/schemas/`.
+- The npm package ships `dist/replay-player/replay-player.js`, a dependency-free player a dashboard can serve
+  to play a recording from presigned S3 URLs (`TabAgentReplay.mount(el, {...})`).
 
 ### Sign-in
 

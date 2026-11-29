@@ -400,6 +400,23 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
   (#118, #131). Password and card
   values are masked as `••••` in snapshots, diffs, `form.describe`, the live
   feed and the audit record. Screenshots are not masked.
+- **Never-reachable hosts (DA12) and the Gmail opt-in (#188).** `VAULT_DENY_HOSTS`
+  (`passwords.google.com`, `myaccount.google.com`, `mail.google.com`, the
+  password-manager vault apps) is checked right after the hard deny, before
+  the denylist, and is not editable; YOLO and site policy do not apply to it.
+  The one exception: the user setting `allowGmail` ("Allow agents in Gmail",
+  default off) removes `mail.google.com` only. It is set by the side panel
+  toggle or `tabagent config gmail.allow on|off`; the bridge pushes its value
+  (`gmail.config`, `null` when unset, so the panel value stands) after welcome
+  and when `config.json` changes, and the panel writes its changes back
+  (`gmail.set`) so a reconnect agrees. `settings.change` refuses it, and both
+  messages travel only on the paired extension socket (feature `gmail`). While
+  on, `mail.google.com` with no stored policy resolves as `act`; sends are D18 b
+  (`pure/gmailSend.ts`: send-named controls, Schedule send dialog choices,
+  Ctrl/Cmd+Enter, Enter/Space on a focused send control). The strict check
+  (`isVaultDenied(url)` without options) still covers Gmail for screencasts,
+  recordings, sign-in automation and confirm links. The off-state refusal hints
+  at the panel toggle and the CLI. Changes are audited as `policy.gmail_change`.
 - **Sign-in gate (category g, #131).** g never pre-approves. `resolve()` checks,
   in order: auth-deny host (deny), sign-in enabled for the origin (else deny),
   sign-up (always ask), an `authAlways` match for the account (allow), then

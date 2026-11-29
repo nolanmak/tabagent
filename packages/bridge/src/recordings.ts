@@ -5,7 +5,7 @@
 //   frames/*.jpg    masked JPEGs; a repeated identical picture points at the earlier file
 // Retention keeps 14 days / 2 GB by default, oldest first. Everything here is plain fs: unit-tested in-process.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   RECORD_MODES,
@@ -61,11 +61,39 @@ export function newRecordingId(): string {
   return "r-" + randomBytes(8).toString("hex");
 }
 
+/**
+ * RD9/RD12: the upload record R4 writes next to manifest.json after each attempt (never uploaded itself).
+ * Only the fields external viewers need are read here.
+ */
+export { UPLOAD_STATE_FILE } from "./recordings/s3";
+import { UPLOAD_STATE_FILE } from "./recordings/s3";
+
+export interface UploadSummary {
+  state: "uploaded" | "failed";
+  /** s3://bucket/key/ of the recording folder. */
+  s3Uri?: string;
+  /** ISO time of the attempt. */
+  at?: string;
+}
+
+export function readUploadSummary(dir: string): UploadSummary | null {
+  try {
+    const j = JSON.parse(readFileSync(join(dir, UPLOAD_STATE_FILE), "utf8"));
+    if (!j || (j.state !== "uploaded" && j.state !== "failed")) return null;
+    return { state: j.state, ...(typeof j.s3Uri === "string" ? { s3Uri: j.s3Uri } : {}), ...(typeof j.at === "string" ? { at: j.at } : {}) };
+  } catch {
+    return null;
+  }
+}
+
 export interface RecordingInfo {
   recordingId: string;
   sessionId: string;
   sessionLabel: string;
   runId?: string;
+  runLabel?: string;
+  formatVersion: number;
+  upload: UploadSummary | null;
   startedAt: string;
   endedAt?: string;
   modes: string[];
@@ -75,6 +103,48 @@ export interface RecordingInfo {
   /** Bytes on disk (every file in the directory). */
   bytes: number;
   dir: string;
+}
+
+/**
+ * RD12: one element of `tabagent recordings list --json`, the external-viewer contract
+ * (docs/recording-format.md). Fields are only ever added; renaming or removing one bumps formatVersion.
+ */
+export interface RecordingListEntry {
+  id: string;
+  runId?: string;
+  runLabel?: string;
+  sessionId: string;
+  sessionLabel: string;
+  startedAt: string;
+  endedAt?: string;
+  modes: string[];
+  steps: number;
+  frames: number;
+  maskFailed: boolean;
+  bytes: number;
+  dir: string;
+  upload: UploadSummary | null;
+  formatVersion: number;
+}
+
+export function listEntry(r: RecordingInfo): RecordingListEntry {
+  return {
+    id: r.recordingId,
+    ...(r.runId ? { runId: r.runId } : {}),
+    ...(r.runLabel ? { runLabel: r.runLabel } : {}),
+    sessionId: r.sessionId,
+    sessionLabel: r.sessionLabel,
+    startedAt: r.startedAt,
+    ...(r.endedAt ? { endedAt: r.endedAt } : {}),
+    modes: r.modes,
+    steps: r.stepCount,
+    frames: r.frameCount,
+    maskFailed: r.maskFailed,
+    bytes: r.bytes,
+    dir: r.dir,
+    upload: r.upload,
+    formatVersion: r.formatVersion,
+  };
 }
 
 interface Open {
@@ -112,7 +182,13 @@ function dirBytes(dir: string): number {
   for (const e of entries) {
     const p = join(dir, e.name);
     if (e.isDirectory()) n += dirBytes(p);
-    else if (e.isFile()) n += statSync(p).size;
+    else if (e.isFile()) {
+      try {
+        n += statSync(p).size;
+      } catch {
+        /* renamed or removed while we looked (a temp file becoming manifest.json) */
+      }
+    }
   }
   return n;
 }
@@ -178,6 +254,7 @@ export class RecordingStore {
       sessionLabel: m.label,
       source: m.source,
       ...(m.runId ? { runId: m.runId } : {}),
+      ...(m.runId && m.runLabel ? { runLabel: m.runLabel } : {}),
       startedAt: iso(m.startedAt),
       tabs: [],
       modes: ["steps"],
@@ -206,7 +283,7 @@ export class RecordingStore {
     const man = o.manifest;
     const seq = man.stepCount + 1;
     // Defence in depth: the extension strips URLs already; a not-recorded page keeps only its origin.
-    const url = m.notRecorded && m.notRecorded !== "mask-failed" ? originOnly(m.url) : stripUrl(m.url);
+    const url = m.notRecorded ? originOnly(m.url) : stripUrl(m.url);
     const line: RecordingStepLine = { seq, ts: m.ts, tabId: m.tabId, url, tool: m.tool, ...(m.action ? { action: m.action } : {}), outcome: m.outcome, ...(m.errorCode ? { errorCode: m.errorCode } : {}), ms: m.ms };
     if (m.frame) {
       const buf = Buffer.from(m.frame, "base64");
@@ -274,6 +351,9 @@ export class RecordingStore {
           sessionId: m.sessionId,
           sessionLabel: m.sessionLabel,
           ...(m.runId ? { runId: m.runId } : {}),
+          ...(m.runLabel ? { runLabel: m.runLabel } : {}),
+          formatVersion: m.formatVersion,
+          upload: readUploadSummary(dir),
           startedAt: m.startedAt,
           ...(m.endedAt ? { endedAt: m.endedAt } : {}),
           modes: m.modes,
@@ -403,6 +483,8 @@ export class RecordingStore {
       try {
         const v = JSON.parse(l);
         if (typeof v?.seq === "number" && v.seq > maxSeq) maxSeq = v.seq;
+        if (v?.notRecorded === "mask-failed") manifest.maskFailed = true;
+        if (typeof v?.tabId === "number" && !manifest.tabs.includes(v.tabId)) manifest.tabs.push(v.tabId);
       } catch {
         /* blank or torn */
       }
@@ -427,7 +509,8 @@ export class RecordingStore {
   private dropEmptyParent(dir: string) {
     const parent = join(dir, "..");
     try {
-      if (readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true });
+      // rmdir only removes an empty directory, so a recording another process just started there survives.
+      rmdirSync(parent);
     } catch {
       /* gone */
     }

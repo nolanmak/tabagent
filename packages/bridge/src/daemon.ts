@@ -35,14 +35,20 @@ import {
   type SessionMeta,
   TASK_LIMITS,
   TASKS_FEATURE,
+  RECORDING_UPLOAD_FEATURE,
   TasksLabelSchema,
   TasksListSchema,
   type TaskOutcome,
   RECORDING_FEATURE,
+  RECORDING_READ_FEATURE,
+  GMAIL_FEATURE,
+  GmailSetSchema,
   RecordingStartSchema,
   RecordingStepSchema,
   RecordingStopSchema,
+  runTagFromHeaders,
   type RecordMode,
+  type RunTag,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { ApprovalsBridge, approveStatus } from "./approvals";
@@ -51,12 +57,20 @@ import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
 import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
-import { auditPath, configPath, saveConfig, taskIdleMs, type Config } from "./config";
+import { join } from "node:path";
+import { onRecordingUploadMessage } from "./recordings/ext-op";
+import { uploadRecording } from "./recordings/s3";
+import { findRecordingDir } from "./recordings/s3-cli";
+import { readS3Config } from "./recordings/s3-config";
+import { execRunner } from "./setup";
+import { auditPath, configPath, home, saveConfig, taskIdleMs, type Config } from "./config";
 import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
 import { recordModeOf, RecordingStore, retentionOf } from "./recordings";
+import { gmailAllowOf, saveGmailAllow } from "./gmail";
+import { onRecordingReadMessage } from "./recordingsRead";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
 import { authenticate, bearerOf, principalMeta, type Principal } from "./tokens";
 import { BRIDGE_VERSION } from "./version";
@@ -124,7 +138,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, GMAIL_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -190,6 +204,12 @@ export class Daemon {
   /** #171: masked step recordings streamed by the extension (RD1). */
   readonly recordings: RecordingStore;
   private recordMode: RecordMode = "off";
+  /** #188: config gmail.allow (null = not set). */
+  private gmailAllow: boolean | null = null;
+  /** RD12: the run tag each session last carried (x-tabagent-run), keyed by SessionMeta.id. */
+  private runs = new Map<string, RunTag>();
+  /** #174: auto-uploads in flight (tests await them). */
+  readonly uploads = new Set<Promise<void>>();
   private wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private ext: ExtConn | null = null;
   private pending = new Map<string, Pending>();
@@ -212,6 +232,7 @@ export class Daemon {
     this.tasks = this.initTasks();
     this.recordings = opts.recordings ?? new RecordingStore();
     this.recordMode = recordModeOf(cfg);
+    this.gmailAllow = gmailAllowOf(cfg);
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
     this.captcha = createCaptcha({ log: this.log, now: this.now, ...opts.captcha, inFlight: (id) => this.pending.get(id), audit: this.audit });
     this.port = cfg.port;
@@ -297,9 +318,10 @@ export class Daemon {
       const start = RecordingStartSchema.safeParse(msg);
       if (start.success) {
         this.pruneRecordings();
-        // R5 hook: a run id the bridge knows for this session (TABAGENT_RUN_ID / x-tabagent-run) goes here.
+        // RD12: the run the caller tagged this session with (TABAGENT_RUN_ID / x-tabagent-run). It is fixed for
+        // the life of the recording; a session that switches runs gets the new one on its next recording.
         const m = this.recordings.start({ ...start.data, ...(start.data.runId ? {} : this.runIdFor(start.data.sessionId)) });
-        this.audit.event("recording.started", { recordingId: m.recordingId, session: m.sessionId, source: m.source }, { caller: "extension", session: m.sessionId });
+        this.audit.event("recording.started", { recordingId: m.recordingId, session: m.sessionId, source: m.source, ...(m.runId ? { runId: m.runId } : {}) }, { caller: "extension", session: m.sessionId });
         return true;
       }
       const step = RecordingStepSchema.safeParse(msg);
@@ -311,6 +333,7 @@ export class Daemon {
       if (stop.success) {
         const m = this.recordings.stop(stop.data);
         if (m) this.audit.event("recording.stopped", { recordingId: m.recordingId, session: m.sessionId, steps: m.stepCount, frames: m.frameCount, bytes: m.bytes.total, maskFailed: m.maskFailed }, { caller: "extension", session: m.sessionId });
+        if (m) void this.autoUpload(m.recordingId);
       }
     } catch (e) {
       this.log(`recording: ${(e as Error).message}`);
@@ -318,9 +341,32 @@ export class Daemon {
     return true;
   }
 
-  /** RD12 / R5: the run id of a session, once callers can tag one. None yet. */
-  private runIdFor(_sessionId: string): { runId?: string } {
-    return {};
+  /** RD12: the run tag of a session, if its caller sent one. */
+  runIdFor(sessionId: string): Partial<RunTag> {
+    const t = this.runs.get(sessionId);
+    return t ? { ...t } : {};
+  }
+
+  /** RD12: remember the run tag a request carries for its session (the latest one wins). */
+  private noteRun(sessionId: string, headers: IncomingMessage["headers"]) {
+    const r = runTagFromHeaders(headers);
+    if (r.ok && r.tag) this.runs.set(sessionId, r.tag);
+  }
+
+  /** #174 (RD9): replay.s3.auto uploads a recording when it ends. Never forced; refusals and failures are audited. */
+  autoUpload(recordingId: string): Promise<void> {
+    const cfg = readS3Config();
+    if (!cfg.auto || !cfg.bucket) return Promise.resolve();
+    const dir = findRecordingDir(recordingId, this.recordings.root);
+    if (!dir) return Promise.resolve();
+    const done = uploadRecording(dir, { cfg, caller: "auto" }, { run: execRunner, audit: this.audit, checkedPath: join(home(), "replay-s3-checked.json") })
+      .then((r) => {
+        this.log(`uploaded recording ${r.id} to ${r.s3Uri}`);
+        for (const w of r.warnings) this.log(`recording upload: ${w}`);
+      })
+      .catch((e) => this.log(`recording upload ${recordingId}: ${(e as Error).message}`));
+    this.uploads.add(done);
+    return done.finally(() => this.uploads.delete(done));
   }
 
   /** RD7: delete recordings past the configured age or size (never one being written). */
@@ -336,6 +382,28 @@ export class Daemon {
   /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
   private sendRecordingConfig() {
     if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode });
+  }
+
+  /** #188: tell a Gmail-capable extension the bridge's gmail.allow. */
+  private sendGmailConfig() {
+    if (this.extensionConnected && this.ext!.features.has(GMAIL_FEATURE)) this.sendTo(this.ext!.ws, { type: "gmail.config", allow: this.gmailAllow });
+  }
+
+  /**
+   * #188: the panel toggle (paired socket only). Saved as gmail.allow so the next connect agrees with
+   * the panel. Agent clients never reach this socket, so this is not a path for agents.
+   */
+  private onGmailSet(msg: unknown): boolean {
+    const r = GmailSetSchema.safeParse(msg);
+    if (!r.success) return false;
+    try {
+      this.cfg.gmail = saveGmailAllow(r.data.allow).gmail;
+      this.gmailAllow = r.data.allow;
+      this.cfgMtime = statSync(configPath()).mtimeMs;
+    } catch (e) {
+      this.log(`gmail.allow: ${(e as Error).message}`);
+    }
+    return true;
   }
 
   /** #158: tools the bridge answers itself (task.start / task.end). */
@@ -498,6 +566,7 @@ export class Daemon {
       this.attachExt(ws, extId, hello.extensionVersion, hello.features);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, features: BRIDGE_FEATURES });
       this.sendRecordingConfig();
+      this.sendGmailConfig();
       return true;
     }
     if (hello.pairCode) {
@@ -517,6 +586,7 @@ export class Daemon {
       this.attachExt(ws, extId, hello.extensionVersion, hello.features);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, secret: this.cfg.secret, features: BRIDGE_FEATURES });
       this.sendRecordingConfig();
+      this.sendGmailConfig();
       this.log(`Paired with extension ${extId}`);
       return true;
     }
@@ -596,7 +666,12 @@ export class Daemon {
     // AD2/AD14: agents.* only on the current paired extension socket.
     if (this.ext?.ws === ws && this.agents.onExtMessage(msg, (m) => this.sendTo(ws, m))) return;
     if (this.ext?.ws === ws && this.onTasksMessage(ws, msg)) return;
+    // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
+    if (this.ext?.ws === ws && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
+    if (this.ext?.ws === ws && this.onGmailSet(msg)) return;
+    // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
+    if (this.ext?.ws === ws && onRecordingReadMessage(msg, { store: this.recordings, send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });
@@ -758,6 +833,7 @@ export class Daemon {
   }
 
   endSession(sessionId: string) {
+    this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
     if (this.extensionConnected) this.sendTo(this.ext!.ws, { type: "session.closed", sessionId });
@@ -803,6 +879,14 @@ export class Daemon {
       if (mode !== this.recordMode) {
         this.recordMode = mode;
         this.sendRecordingConfig();
+      }
+      // #188: `tabagent config gmail.allow on|off` reaches the extension without waiting for a request.
+      if (raw.gmail && typeof raw.gmail === "object") this.cfg.gmail = raw.gmail;
+      else delete this.cfg.gmail;
+      const gmail = gmailAllowOf(this.cfg);
+      if (gmail !== this.gmailAllow) {
+        this.gmailAllow = gmail;
+        this.sendGmailConfig();
       }
     } catch {
       /* keep current */
@@ -855,6 +939,9 @@ export class Daemon {
     if (!who) return this.err(res, "UNAUTHORIZED", "Missing or invalid bearer token", 401);
 
     if (path.startsWith("/v1/admin/")) return this.auth.onAdmin(req, res, who.kind === "secret", path, () => this.readBody(req));
+    // RD12: a malformed run id is refused, not dropped: the caller expects to find its recordings by it.
+    const run = runTagFromHeaders(req.headers);
+    if (!run.ok) return this.err(res, "BAD_REQUEST", `x-tabagent-run: ${run.error}`);
     if (path === "/mcp") return this.onMcp(req, res, who, url);
     if (path === INBOX_PATH && req.method === "GET") return this.onInbox(req, res, who, url);
 
@@ -1016,6 +1103,7 @@ export class Daemon {
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    this.noteRun(s.meta.id, req.headers);
     return s.meta;
   }
 
@@ -1056,6 +1144,7 @@ export class Daemon {
       await server.connect(transport);
       entry = { transport, meta };
     }
+    this.noteRun(entry.meta.id, req.headers);
     await entry.transport.handleRequest(req, res, body);
   }
 }

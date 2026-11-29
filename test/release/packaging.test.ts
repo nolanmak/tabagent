@@ -3,7 +3,7 @@
 // `tabagent skill install` (temp HOME) work from the installed copy.
 // Needs registry access for the runtime dependencies.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLI, freePort, readJson, requireBuilt, ROOT, tempHome } from "./helpers";
@@ -31,6 +31,20 @@ describe("npm package", () => {
     expect(existsSync(bin)).toBe(true);
     expect(existsSync(join(installed, "skill", "SKILL.md"))).toBe(true);
     expect(existsSync(join(installed, "dist", "extension", "manifest.json"))).toBe(true);
+  });
+
+  it("tarball ships the standalone replay player (RD12): one browser IIFE with no imports, plus its CSS", () => {
+    const dir = join(project, "node_modules", "@nolmak", "tabagent", "dist", "replay-player");
+    const js = readFileSync(join(dir, "replay-player.js"), "utf8");
+    expect(readFileSync(join(dir, "replay-player.css"), "utf8")).toContain(".tar-frame");
+    expect(js).toMatch(/var TabAgentReplay = \(\(\) => \{/);
+    expect(js).not.toMatch(/\brequire\(|^\s*import\s|from\s+["']/m);
+    // Runs with no DOM at all, defining the API without touching the page.
+    const g: Record<string, any> = {};
+    new Function("globalThis", "window", `${js}\n;globalThis.TabAgentReplay = TabAgentReplay;`)(g, g);
+    expect(typeof g.TabAgentReplay.mount).toBe("function");
+    expect(g.TabAgentReplay.formatVersion).toBe(1);
+    expect(g.TabAgentReplay.parseSteps('{"seq":2,"tool":"b"}\n{"seq":1,"tool":"a"}\n').map((s: any) => s.tool)).toEqual(["a", "b"]);
   });
 
   it("installed `tabagent --version` prints the package version", () => {

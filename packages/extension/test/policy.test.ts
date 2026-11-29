@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applySensitiveAnswer, applySiteAnswer, clearSessionGrants, effectiveLevel, hostMatches, isHardDenied, resolve, type Level, type PolicyRequest, type PolicyState, type StoredPolicy } from "../src/background/policy";
+import { applySensitiveAnswer, applySiteAnswer, clearSessionGrants, effectiveLevel, GMAIL_OFF_HINT, hostMatches, isHardDenied, isVaultDenied, resolve, VAULT_DENY_HOSTS, vaultDenyHosts, type Level, type PolicyRequest, type PolicyState, type StoredPolicy } from "../src/background/policy";
 
 const A = "https://a.example";
 const base = (over: Partial<PolicyState> = {}): PolicyState => ({ paused: false, sites: {}, denylist: ["*.bank.example"], grants: {}, ...over });
@@ -278,7 +278,7 @@ describe("sign in without asking: authAuto (#131)", () => {
     ["https://www.chase.com", ["*.chase.com"], "denylist"],
     ["https://app.mercury.com", ["*.mercury.com"], "denylist"],
     ["https://my.1password.com", [], "never lets agents open"],
-    ["https://mail.google.com", [], "never lets agents open"],
+    ["https://mail.google.com", [], "Gmail is off"],
     ["https://shop.example.com", ["*.example.com"], "denylist"],
   ])("a stored flag on blocked host %s never auto-allows", (o, denylist, why) => {
     const st = base({ denylist, sites: { [o]: { policy: "full", auth: true, authAuto: true } } });
@@ -350,6 +350,39 @@ describe("YOLO mode (allow every site without asking)", () => {
       expect(effectiveLevel(st, { sessionId: "s1", cap: "full", sites: [], url }).level, url).toBe("deny");
     }
     expect(resolve(y({ denylist: [] }), req({ url: "https://docs.google.com/" })).decision).toBe("allow");
+  });
+  it("#188: Allow agents in Gmail opens mail.google.com only; passwords, account and password managers stay denied", () => {
+    const gmail = "https://mail.google.com/mail/u/0/#inbox";
+    const strict = ["https://passwords.google.com/", "https://myaccount.google.com/security", "https://vault.bitwarden.com/", "https://my.1password.com/", "https://x.lastpass.com/", "https://app.dashlane.com/", "https://keepersecurity.eu/"];
+    // Off (the default): denied with a hint that says how the user turns it on.
+    expect(resolve(y({ denylist: [] }), req({ url: gmail }))).toMatchObject({ decision: "deny", code: "PERMISSION_DENIED", hint: GMAIL_OFF_HINT });
+    expect(GMAIL_OFF_HINT).toBe('Turn on "Allow agents in Gmail" in TabAgent Settings or run: tabagent config gmail.allow on');
+    // On: open, defaulting to act with no stored policy; full still asks.
+    const on = base({ denylist: [], allowGmail: true });
+    expect(resolve(on, req({ url: gmail, level: "act" })).decision).toBe("allow");
+    expect(resolve(on, req({ url: gmail, level: "full" }))).toMatchObject({ decision: "ask", kind: "site", level: "full" });
+    expect(effectiveLevel(on, { sessionId: "s1", cap: "full", sites: [], url: gmail }).level).toBe("act");
+    // The user can still set any level for it, deny included.
+    expect(resolve(base({ denylist: [], allowGmail: true, sites: { "https://mail.google.com": { policy: "deny" } } }), req({ url: gmail })).decision).toBe("deny");
+    expect(resolve(base({ denylist: [], allowGmail: true, sites: { "https://mail.google.com": { policy: "read" } } }), req({ url: gmail, level: "act" })).decision).toBe("ask");
+    // Sends (D18 b) still ask with Gmail on, unless the user said Always for that origin.
+    expect(resolve(on, req({ url: gmail, level: "act", sensitive: "b" }))).toMatchObject({ decision: "ask", kind: "sensitive", category: "b" });
+    // The user's denylist still wins.
+    expect(resolve(base({ denylist: ["mail.google.com"], allowGmail: true }), req({ url: gmail })).decision).toBe("deny");
+    // The other vault hosts: denied with the setting on, under YOLO and with a stored full policy.
+    for (const url of strict) {
+      const origin = new URL(url).origin;
+      const st = y({ denylist: [], allowGmail: true, sites: { [origin]: { policy: "full" } } });
+      expect(resolve(st, req({ url })), url).toMatchObject({ decision: "deny", code: "PERMISSION_DENIED" });
+      expect(effectiveLevel(st, { sessionId: "s1", cap: "full", sites: [], url }).level, url).toBe("deny");
+      expect(isVaultDenied(url, { allowGmail: true }), url).toBe(true);
+    }
+    // The strict check (screencasts, recordings, sign-in automation) still counts Gmail as a vault host.
+    expect(isVaultDenied(gmail)).toBe(true);
+    expect(isVaultDenied(gmail, { allowGmail: true })).toBe(false);
+    expect(isVaultDenied("https://evilmail.google.com.example/", { allowGmail: true })).toBe(false);
+    expect(isVaultDenied("https://x.mail.google.com/", { allowGmail: false })).toBe(false);
+    expect(vaultDenyHosts({ allowGmail: true })).toEqual(VAULT_DENY_HOSTS.filter((h) => h !== "mail.google.com"));
   });
   it("effectiveLevel reports the token cap with source yolo", () => {
     expect(effectiveLevel(y(), { sessionId: "s1", cap: "act", sites: [], url: `${A}/` })).toMatchObject({ level: "act", source: expect.stringContaining("YOLO") });

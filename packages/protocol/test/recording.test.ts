@@ -8,7 +8,15 @@ import {
   originOnly,
   RECORDING_ID,
   RecordingStepSchema,
+  parseRunTag,
+  RUN_ENV,
+  RUN_HEADER,
   RUN_ID,
+  RUN_LABEL_HEADER,
+  RUN_LABEL_MAX,
+  runHeaders,
+  runTagFromEnv,
+  runTagFromHeaders,
   stripUrl,
   TabAgentError,
 } from "../src/index";
@@ -78,6 +86,36 @@ describe("ids", () => {
     expect(RUN_ID.test("web:turn_42-a")).toBe(true);
     expect(RUN_ID.test("a b")).toBe(false);
     expect(RUN_ID.test("x".repeat(129))).toBe(false);
+  });
+});
+
+describe("run tags (RD12)", () => {
+  it("parseRunTag: no id is no tag, a bad id is an error, the label is cleaned and capped", () => {
+    expect(parseRunTag(undefined)).toEqual({ ok: true });
+    expect(parseRunTag("  ", "orphan label")).toEqual({ ok: true });
+    expect(parseRunTag("web:turn_42-a")).toEqual({ ok: true, tag: { runId: "web:turn_42-a" } });
+    expect(parseRunTag(" web:1 ", " Fix the\nbuild\u0007 ")).toEqual({ ok: true, tag: { runId: "web:1", runLabel: "Fix the build" } });
+    expect(parseRunTag("web:1", "x".repeat(500))).toMatchObject({ ok: true, tag: { runLabel: "x".repeat(RUN_LABEL_MAX) } });
+    expect(parseRunTag("web:1", "  ")).toEqual({ ok: true, tag: { runId: "web:1" } });
+    for (const bad of ["a b", "../x", "web/1", "x".repeat(129), "é"]) {
+      const r = parseRunTag(bad);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/Run ids are/);
+    }
+  });
+
+  it("env and headers round-trip, including a non-ASCII label", () => {
+    expect(runTagFromEnv({ [RUN_ENV.id]: "web:7", [RUN_ENV.label]: "Turn 7" })).toEqual({ ok: true, tag: { runId: "web:7", runLabel: "Turn 7" } });
+    expect(runTagFromEnv({})).toEqual({ ok: true });
+    expect(runHeaders(undefined)).toEqual({});
+    const h = runHeaders({ runId: "web:7", runLabel: "Café ☕ run" });
+    expect(h[RUN_HEADER]).toBe("web:7");
+    expect(h[RUN_LABEL_HEADER]).toMatch(/^[\x20-\x7e]+$/);
+    expect(runTagFromHeaders(h)).toEqual({ ok: true, tag: { runId: "web:7", runLabel: "Café ☕ run" } });
+    expect(runHeaders({ runId: "web:7" })).toEqual({ [RUN_HEADER]: "web:7" });
+    // A plain label (not encoded), a malformed escape and repeated headers are all accepted as sent.
+    expect(runTagFromHeaders({ [RUN_HEADER]: ["web:8", "web:9"], [RUN_LABEL_HEADER]: "100% done" })).toEqual({ ok: true, tag: { runId: "web:8", runLabel: "100% done" } });
+    expect(runTagFromHeaders({ [RUN_HEADER]: "bad id" }).ok).toBe(false);
   });
 });
 

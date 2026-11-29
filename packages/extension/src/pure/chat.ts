@@ -5,6 +5,8 @@ import { agentRowView, connectionState, remoteUrl, type AgentRowView, type Conne
 import { esc } from "./html";
 import { icon, toolIcon } from "./icons";
 import { renderMarkdown } from "./markdown";
+import { replayHref } from "./replay";
+import type { StepLink } from "./replayLinks";
 import { sessionItems, sessionLinkHtml } from "./sessionPicker";
 
 /** Entries kept in memory; older ones are dropped (and can be loaded again). */
@@ -242,8 +244,11 @@ function toolLineHtml(item: Extract<ChatItem, { kind: "tool" }>): string {
   return sum ? `<span class="tool-name">${esc(item.name)}:</span> <span class="tool-arg">${esc(sum)}</span>` : `<span class="tool-name">${esc(item.name)}</span>`;
 }
 
-/** One message bubble or tool chip. `open`: the chip was expanded by the user (kept across re-renders). */
-export function chatItemHtml(item: ChatItem, open = false): string {
+/**
+ * One message bubble or tool chip. `open`: the chip was expanded by the user (kept across re-renders).
+ * `replay` (#172): the recorded step this TabAgent call became; the chip links to the Replay page there.
+ */
+export function chatItemHtml(item: ChatItem, open = false, replay?: StepLink): string {
   if (item.kind === "msg") {
     const who = item.role === "user" ? "You" : "Claude";
     const via = item.fromTabAgent ? ` <span class="via">via TabAgent</span>` : "";
@@ -255,7 +260,8 @@ export function chatItemHtml(item: ChatItem, open = false): string {
   const body = hasBody
     ? `${item.summary.trim() ? `<pre class="tool-pre">${esc(item.summary)}</pre>` : ""}${item.result?.summary.trim() ? `<div class="tool-label">Result</div><pre class="tool-pre">${esc(item.result.summary)}</pre>` : ""}`
     : `<div class="tool-label">No details</div>`;
-  return `<details class="tool-chip${item.result?.error ? " tool-chip-err" : ""}" data-key="${esc(item.key)}"${open ? " open" : ""}><summary><span class="tool-icon" aria-hidden="true">${icon(toolIcon(item.name))}</span><span class="tool-text" title="${esc(toolLine(item))}">${toolLineHtml(item)}</span>${err}</summary><div class="tool-body">${body}</div></details>`;
+  const rp = replay ? `<a class="tool-replay" href="${esc(replayHref({ recordingId: replay.recordingId, step: replay.seq }))}" target="_blank" rel="noopener" data-replay-step="${Number(replay.seq)}" title="Open the recording at this step" aria-label="Replay this step">${icon("film")}<span>Replay</span></a>` : "";
+  return `<details class="tool-chip${item.result?.error ? " tool-chip-err" : ""}" data-key="${esc(item.key)}"${open ? " open" : ""}><summary><span class="tool-icon" aria-hidden="true">${icon(toolIcon(item.name))}</span><span class="tool-text" title="${esc(toolLine(item))}">${toolLineHtml(item)}</span>${err}${rp}</summary><div class="tool-body">${body}</div></details>`;
 }
 
 const PENDING_WORDS: Record<PendingSend["state"], string> = {

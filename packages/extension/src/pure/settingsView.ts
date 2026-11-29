@@ -1,10 +1,10 @@
 /** Pure agent-facing views of the extension settings: the settings.get snapshot (#105) and settings.change patches (#106). */
 import { PREFERENCE_KEYS, type PreferenceChanges, type PreferenceKey, type SettingsSnapshot } from "@tabagent/protocol";
-import { AUTH_DENY_HOSTS, authAutoAllowed, authEnabled, VAULT_DENY_HOSTS, type SiteEntry } from "../background/policy";
+import { AUTH_DENY_HOSTS, authAutoAllowed, authEnabled, vaultDenyHosts, type SiteEntry } from "../background/policy";
 import type { StoredShape } from "../background/settingsModel";
 
 /** The stored fields the snapshot reads. Anything else (the pairing secret, the port, future keys) is never touched. */
-export type SnapshotSource = Pick<StoredShape, "denylist" | "sites" | "yolo" | "devAllowSensitive" | "onSessionEnd" | "beforeUnload" | "showOverlay" | "forceLite" | "liteSites"> & { yoloExpiresAt?: number | null };
+export type SnapshotSource = Pick<StoredShape, "denylist" | "sites" | "yolo" | "devAllowSensitive" | "onSessionEnd" | "beforeUnload" | "showOverlay" | "forceLite" | "liteSites"> & { yoloExpiresAt?: number | null; allowGmail?: boolean };
 
 function siteView(entry: SiteEntry, origin: string, yolo: boolean, denylist: readonly string[]): SettingsSnapshot["sites"][string] {
   const out: SettingsSnapshot["sites"][string] = { policy: entry.policy ?? "ask", auth: authEnabled(entry, origin, yolo), lite: !!entry.lite };
@@ -34,7 +34,9 @@ export function settingsSnapshot(s: SnapshotSource): SettingsSnapshot {
     forceLite: !!s.forceLite,
     liteSites: [...s.liteSites],
     authDenyHosts: [...AUTH_DENY_HOSTS],
-    vaultDenyHosts: [...VAULT_DENY_HOSTS],
+    // #188: read-only here; settings.change refuses allowGmail.
+    allowGmail: !!s.allowGmail,
+    vaultDenyHosts: vaultDenyHosts({ allowGmail: !!s.allowGmail }),
   };
 }
 

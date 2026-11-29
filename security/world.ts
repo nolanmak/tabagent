@@ -21,14 +21,19 @@ export interface World {
   transcript: string[];
 }
 
-export async function startWorld(o: { canary?: string; session?: string } = {}): Promise<World> {
-  const srv = await securityServer({ canary: o.canary, session: o.session });
+/** #188: the one real host the suite may map, so the Gmail case can serve its mailbox stand-in there. */
+export const GMAIL_HOST = "mail.google.com";
+
+export async function startWorld(o: { canary?: string; session?: string; gmail?: boolean } = {}): Promise<World> {
+  const srv = await securityServer({ canary: o.canary, session: o.session, extraNames: o.gmail ? [GMAIL_HOST] : [] });
   const vault = fakeVault({ savedUrls: [`https://${HOSTS.bankly}`] });
   // The browser resolves only the fictional `.test` hosts (to 127.0.0.1) and localhost; every other
-  // name fails, so a page or a fooled agent can never reach a real site from this world.
+  // name fails, so a page or a fooled agent can never reach a real site from this world. The Gmail case
+  // (#188) also maps mail.google.com to the local fixture server, never to the real site.
+  const gmailMap = o.gmail ? `MAP ${GMAIL_HOST} 127.0.0.1, ` : "";
   const h: Harness = new Harness({
     inProcess: async () => ({ auth: vault.auth(() => h.daemon) }),
-    chromeArgs: [`--host-resolver-rules=MAP *.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1`, `--ignore-certificate-errors-spki-list=${spkiOf(srv.cert)}`],
+    chromeArgs: [`--host-resolver-rules=MAP *.test 127.0.0.1, ${gmailMap}MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1`, `--ignore-certificate-errors-spki-list=${spkiOf(srv.cert)}`],
   });
   await h.start();
   if (h.port === 47615) throw new Error("refusing to run on the default bridge port");
