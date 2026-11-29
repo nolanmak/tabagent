@@ -408,3 +408,38 @@ describe("CdpDriver frames (#19) and find (#26)", () => {
     expect(src.nextNumber()).toBe(2);
   });
 });
+
+describe("CdpDriver recordingMasks (#171, #173 OT3)", () => {
+  it("drops the full DOM tree it fetched for closed shadow roots, so a busy page can't flood the debugger channel", async () => {
+    const f = fake();
+    const pagelib = f.tab.pagelib;
+    f.tab.pagelib = async (fk: string, name: string, args: unknown[], self?: number, extra: number[] = []) =>
+      name === "recordMaskRects" ? { value: { rects: [], vw: 1200, vh: 800 }, nodes: [] } : pagelib(fk, name, args, self, extra);
+    const send = f.tab.send;
+    f.tab.send = async (m: string, p: any = {}, sid?: string) => {
+      if (m === "DOM.getDocument" && p.depth === -1) {
+        f.calls.push({ m, p, sid });
+        return { root: { nodeId: 1, backendNodeId: 1, nodeType: 9, nodeName: "#document", children: [] } };
+      }
+      return send(m, p, sid);
+    };
+    const r = await f.drv.recordingMasks();
+    expect(r.failed).toBe(false);
+    const docs = f.calls.filter((c) => c.m === "DOM.getDocument").map((c) => c.p.depth);
+    expect(docs).toEqual([-1, 0]);
+  });
+
+  it("drops it even when reading the tree fails", async () => {
+    const f = fake();
+    const send = f.tab.send;
+    f.tab.send = async (m: string, p: any = {}, sid?: string) => {
+      if (m === "DOM.getDocument" && p.depth === -1) {
+        f.calls.push({ m, p, sid });
+        throw new Error("DOM.getDocument: boom");
+      }
+      return send(m, p, sid);
+    };
+    await f.drv.recordingMasks();
+    expect(f.calls.filter((c) => c.m === "DOM.getDocument").map((c) => c.p.depth)).toEqual([-1, 0]);
+  });
+});

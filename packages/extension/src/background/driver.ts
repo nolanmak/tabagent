@@ -687,6 +687,12 @@ export class CdpDriver implements Driver {
         }
       } catch {
         failed = true;
+      } finally {
+        // A full DOM.getDocument makes Chrome push every later DOM change of the page to the worker as an
+        // event. A page that changes all the time then floods the debugger channel, and every other command
+        // (motion drains, snapshots) queues behind the flood. Fetching the document again at depth 0 drops
+        // those bindings; nothing here keeps a DOM nodeId (masks use backendNodeIds).
+        await this.tab.send("DOM.getDocument", { depth: 0 }, sid || undefined).catch(() => {});
       }
     }
     for (const n of extraMain) {

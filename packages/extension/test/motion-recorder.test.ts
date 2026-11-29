@@ -250,6 +250,24 @@ describe("OT3 caps", () => {
     expect(await drain()).toEqual([]);
   });
 
+  it("a page changing faster than maxRecordsPerSecond for rateSeconds stops with a rate event, even though drains keep up", async () => {
+    let t = 0;
+    const { start, drain } = setup(`<div id="busy"></div>`, { now: () => t, limits: { maxRecordsPerSecond: 20, rateSeconds: 3 } });
+    start();
+    const busy = document.getElementById("busy")!;
+    const second = async () => {
+      for (let k = 0; k < 4; k++) {
+        t += 250;
+        for (let i = 0; i < 10; i++) busy.appendChild(document.createElement("i"));
+        busy.textContent = "";
+        await tick();
+      }
+      return drain();
+    };
+    for (let s = 0; s < 2; s++) expect((await second()).some((e) => e.k === "x")).toBe(false);
+    expect(await second()).toEqual([expect.objectContaining({ k: "x", reason: "rate" })]);
+  });
+
   it("a page bigger than maxNodes stops with a size event instead of a snapshot", () => {
     const { start } = setup(`<ul>${"<li>x</li>".repeat(50)}</ul>`, { limits: { maxNodes: 20 } });
     expect(start()).toEqual([expect.objectContaining({ k: "x", reason: "size" })]);

@@ -309,7 +309,10 @@ test("OT3: a page that changes too fast stops motion with a notice; steps carry 
   expect(rec.stepCount).toBe(3);
   const p = await h.ctx.newPage();
   await p.goto(`${REPLAY}?recording=${rec.recordingId}`);
+  // Keys do nothing until the steps have loaded.
+  await expect(p.locator("#steps .rp-step")).toHaveCount(3);
   await p.keyboard.press("End");
+  await expect(p.locator("#steps .rp-step").last()).toHaveClass(/current/);
   await expect(p.locator("#caption")).toContainText("changed too fast", { timeout: 15_000 });
   await expect(p.locator("#motionBox")).toBeHidden();
   await p.close();
