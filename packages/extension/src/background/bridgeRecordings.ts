@@ -1,10 +1,7 @@
 // #172 Replay page reads, worker side (docs/specs/session-replay.md RD8): recording.list / get / frame /
 // delete and #174's recording.upload as request -> reply over the paired bridge socket. Extension pages ask
 // the worker (ui.recordings_*); nothing here is a tool, and nothing is read over REST. Chrome-free.
-import { RECORDING_READ_FEATURE, RecordingDeletedSchema, RecordingFramedSchema, RecordingGotSchema, RecordingListedSchema, TabAgentError } from "@tabagent/protocol";
-
-/** #174 advertises this when the bridge answers recording.upload (the Replay page's Upload to S3 button). */
-export const RECORDING_UPLOAD_FEATURE = "recording.upload";
+import { RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingDeletedSchema, RecordingFramedSchema, RecordingGotSchema, RecordingListedSchema, RecordingUploadedSchema, TabAgentError } from "@tabagent/protocol";
 
 type Sender = (msg: unknown) => boolean;
 let sender: Sender | null = null;
@@ -16,8 +13,9 @@ export function setRecordingsSender(fn: Sender) {
 export function recordingsReadSupported(bridgeFeatures: readonly string[]): boolean {
   return bridgeFeatures.includes(RECORDING_READ_FEATURE);
 }
-export function recordingsUploadSupported(bridgeFeatures: readonly string[]): boolean {
-  return bridgeFeatures.includes(RECORDING_UPLOAD_FEATURE);
+/** Upload to S3 needs both sides to advertise recording.upload (the extension always does, from #172). */
+export function recordingsUploadSupported(bridgeFeatures: readonly string[], extFeatures: readonly string[] = [RECORDING_UPLOAD_FEATURE]): boolean {
+  return extFeatures.includes(RECORDING_UPLOAD_FEATURE) && bridgeFeatures.includes(RECORDING_UPLOAD_FEATURE);
 }
 
 type Waiter = { reply: string; resolve: (r: any) => void; reject: (e: unknown) => void; timer: ReturnType<typeof setTimeout> };
@@ -28,8 +26,8 @@ const REPLIES: Record<string, { reply: string; parse: (m: unknown) => { success:
   "recording.get": { reply: "recording.got", parse: (m) => RecordingGotSchema.safeParse(m) },
   "recording.frame": { reply: "recording.framed", parse: (m) => RecordingFramedSchema.safeParse(m) },
   "recording.delete": { reply: "recording.deleted", parse: (m) => RecordingDeletedSchema.safeParse(m) },
-  // #174's shape: {id, ok, result?: {s3Uri, bytes, zipBytes, warnings}, error?: {code, message, hint?}}.
-  "recording.upload": { reply: "recording.uploaded", parse: (m) => (m && typeof m === "object" && typeof (m as any).ok === "boolean" ? { success: true, data: m } : { success: false }) },
+  // #174: {id, ok, result?: {id, s3Uri, bytes, zipBytes, warnings}, error?: {code, message, hint?}}.
+  "recording.upload": { reply: "recording.uploaded", parse: (m) => RecordingUploadedSchema.safeParse(m) },
 };
 
 export function recordingRequest(msg: { type: keyof typeof REPLIES & string } & Record<string, unknown>, timeoutMs = 10_000): Promise<any> {

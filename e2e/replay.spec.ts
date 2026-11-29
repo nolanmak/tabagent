@@ -143,12 +143,17 @@ test("open at a step, open a session's newest recording, and an unknown recordin
   await p.goto(`${REPLAY}?recording=r-00000000deadbeef`);
   await expect(p.locator("#notice")).toContainText("deleted");
   await expect(p.locator("#controls")).toBeHidden();
-  // Upload to S3 shows only when the bridge advertises recording.upload.
+  // Upload to S3 (#174): the bridge advertises recording.upload; with no bucket configured (or no AWS CLI)
+  // the refusal shows inline, and nothing was forced.
   await p.goto(`${REPLAY}?recording=${recordingId}`);
   await expect(p.locator("#steps .rp-step")).toHaveCount(5);
-  const upload = await h.sw.evaluate(() => (globalThis as any).__tabagent.bridgeFeatures?.() ?? []);
-  if (!upload.includes("recording.upload")) await expect(p.locator("#uploadBtn")).toBeHidden();
-  else await expect(p.locator("#uploadBtn")).toBeVisible();
+  expect(await h.sw.evaluate(() => (globalThis as any).__tabagent.bridgeFeatures())).toContain("recording.upload");
+  await expect(p.locator("#uploadBtn")).toBeVisible();
+  await p.locator("#uploadBtn").click();
+  await expect(p.locator("#uploadNote")).toContainText(/Upload failed \((BAD_REQUEST|UNSUPPORTED)\)/, { timeout: 20_000 });
+  await expect(p.locator("#uploadNote")).toHaveClass(/err/);
+  await expect(p.locator("#uploadBtn")).toHaveText("Upload to S3");
+  await noHorizontalScroll(p);
   await p.close();
 });
 

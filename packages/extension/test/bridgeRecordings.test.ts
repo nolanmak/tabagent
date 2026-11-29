@@ -28,6 +28,7 @@ describe("bridgeRecordings", () => {
     expect(recordingsReadSupported(["recording"])).toBe(false);
     expect(recordingsUploadSupported(["recording.upload"])).toBe(true);
     expect(recordingsUploadSupported([])).toBe(false);
+    expect(recordingsUploadSupported(["recording.upload"], ["recording"])).toBe(false);
   });
 
   it("list, get, frame and delete resolve with the bridge's reply", async () => {
@@ -61,8 +62,11 @@ describe("bridgeRecordings", () => {
     expect(sent[0]).not.toHaveProperty("force");
     onRecordingsBridgeMessage({ type: "recording.uploaded", id: sent[0].id, ok: true, result: { id: "r", s3Uri: "s3://b/k/", bytes: 1, zipBytes: 1, warnings: [] } });
     expect((await up).result.s3Uri).toBe("s3://b/k/");
+    const refused = uploadRecording("r-0123456789abcdef");
+    onRecordingsBridgeMessage({ type: "recording.uploaded", id: sent[1].id, ok: false, error: { code: "PERMISSION_DENIED", message: "masking failed", hint: "tabagent recordings upload <id> --force" } });
+    expect((await refused).error).toMatchObject({ code: "PERMISSION_DENIED", hint: expect.stringContaining("--force") });
     const bad = uploadRecording("r-0123456789abcdef");
-    onRecordingsBridgeMessage({ type: "recording.uploaded", id: sent[1].id });
+    onRecordingsBridgeMessage({ type: "recording.uploaded", id: sent[2].id });
     await expect(bad).rejects.toThrow(/Malformed recording.uploaded/);
   });
 

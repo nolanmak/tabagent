@@ -15,6 +15,8 @@ import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
 import { approveCommand, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
 import { setupCommand } from "./setup";
+import { AuditWriter } from "./audit";
+import { recordingsS3Command } from "./recordings/s3-cli";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
@@ -268,7 +270,9 @@ switch (cmd) {
     print(tasksCommand(pos, f));
     break;
   case "recordings":
-    print(recordingsCommand(pos, f));
+    // #174: upload / share run the AWS CLI; everything else is the local store (#171).
+    if (pos[0] === "upload" || pos[0] === "share") print(await recordingsS3Command(pos, f, { audit: new AuditWriter(auditPath()) }));
+    else print(recordingsCommand(pos, f));
     break;
   case "settings":
     print(await settingsCommand(pos, f, await bridgeCall(f)));

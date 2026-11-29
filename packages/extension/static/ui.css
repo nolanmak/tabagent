@@ -759,6 +759,8 @@ button.rp-step.current { background: var(--surface); box-shadow: var(--shadow-sm
 .rp-out.denied { color: var(--warn-text); background: var(--warn-soft); }
 .rp-main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .rp-meta { font-family: var(--font-sans); font-size: var(--text-xs); }
+.rp-note.ok { color: var(--ok-text); }
+.rp-note.err { color: var(--danger-text); }
 .rp-note { margin: 0; padding: 0 var(--s-6) 8px; color: var(--muted); overflow-wrap: anywhere; }
 .rp-stage { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--s-4) var(--s-6); display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .rp-frame { margin: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }

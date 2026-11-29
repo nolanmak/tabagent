@@ -308,6 +308,7 @@ $("uploadBtn").addEventListener("click", async () => {
   try {
     const r = await send({ type: "ui.recording_upload", recordingId });
     if (r?.ok && r.result) {
+      note.className = "rp-note small ok";
       note.textContent = `Uploaded to ${r.result.s3Uri}${r.result.warnings?.length ? ` · ${r.result.warnings.join(" · ")}` : ""}`;
     } else {
       const err = r?.error ?? {};

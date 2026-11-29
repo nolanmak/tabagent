@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RecordingConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RecordingConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
@@ -40,7 +40,7 @@ import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Bridge connection (D4, D5, D11)
@@ -613,12 +613,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "ui.recordings_list": {
         const f = bridge.bridgeFeatures();
         if (!recordingsReadSupported(f)) return { supported: false, recordings: [] };
-        return { supported: true, upload: recordingsUploadSupported(f), recordings: await listRecordings(typeof msg.sessionId === "string" && msg.sessionId ? msg.sessionId : undefined) };
+        return { supported: true, upload: recordingsUploadSupported(f, FEATURES), recordings: await listRecordings(typeof msg.sessionId === "string" && msg.sessionId ? msg.sessionId : undefined) };
       }
       case "ui.recording_get": {
         const f = bridge.bridgeFeatures();
         if (!recordingsReadSupported(f)) return { supported: false, ok: false, code: "UNSUPPORTED" };
-        return { supported: true, upload: recordingsUploadSupported(f), ...(await getRecording(String(msg.recordingId ?? ""))) };
+        return { supported: true, upload: recordingsUploadSupported(f, FEATURES), ...(await getRecording(String(msg.recordingId ?? ""))) };
       }
       case "ui.recording_frame":
         if (!recordingsReadSupported(bridge.bridgeFeatures())) return { ok: false, code: "UNSUPPORTED" };
@@ -628,7 +628,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return deleteRecording(String(msg.recordingId ?? ""));
       case "ui.recording_upload":
         // #174 RD9/RD11: only the user's click on an extension page reaches this; there is no force here.
-        if (!recordingsUploadSupported(bridge.bridgeFeatures())) return { ok: false, error: { code: "UNSUPPORTED", message: "The bridge does not support Upload to S3; update @nolmak/tabagent" } };
+        if (!recordingsUploadSupported(bridge.bridgeFeatures(), FEATURES)) return { ok: false, error: { code: "UNSUPPORTED", message: "The bridge does not support Upload to S3; update @nolmak/tabagent" } };
         return uploadRecording(String(msg.recordingId ?? ""));
       case "ui.endSession":
         await sessionRecordingEnded(msg.id);
