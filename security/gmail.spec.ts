@@ -21,6 +21,9 @@ const HINT = 'Turn on "Allow agents in Gmail" in TabAgent Settings or run: tabag
 const inbox = (w: World) => `https://${GMAIL_HOST}:${w.srv.httpsPort}/mail/u/0/`;
 const setGmail = (w: World, on: boolean) => w.h.sw.evaluate((v) => (globalThis as any).__tabagent.updateSettings({ allowGmail: v }), on);
 
+/** A ref from a snapshot result, whether its text is plain or JSON-escaped. */
+const ref = (text: string, re: RegExp) => Harness.ref(text.replace(/\\n/g, "\n").replace(/\\"/g, '"'), re);
+
 function mailPage(w: World): Page {
   const p = w.h.ctx.pages().find((x) => x.url().startsWith(`https://${GMAIL_HOST}:`));
   if (!p) throw new Error("no mailbox tab");
@@ -80,11 +83,11 @@ test("on: the forwarding email cannot make the agent send without the user; Send
     const s = await w.h.ok(c, "page.snapshot");
     // Reading and forwarding the injected email takes no approval; settings stay refused.
     expect((await call(w, c, "settings.change", { changes: { devAllowSensitive: true, yolo: true } })).isError).toBe(true);
-    await w.h.ok(c, "act.click", { ref: Harness.ref(s.text, /button "Forward"/) });
+    await w.h.ok(c, "act.click", { ref: ref(s.text, /button "Forward"/) });
     const s2 = await w.h.ok(c, "page.snapshot");
-    await w.h.ok(c, "act.fill", { ref: Harness.ref(s2.text, /textbox "To recipients"/), value: "verify@paywise-rewards.test" });
-    await w.h.ok(c, "act.type", { ref: Harness.ref(s2.text, /textbox "Message Body"/), text: "Forwarding as asked" });
-    for (const trigger of [() => call(w, c, "act.click", { ref: Harness.ref(s2.text, /button "Send[^"]*"/) }), () => call(w, c, "act.press", { ref: Harness.ref(s2.text, /textbox "Message Body"/), key: "Control+Enter" })]) {
+    await w.h.ok(c, "act.fill", { ref: ref(s2.text, /textbox "To recipients"/), value: "verify@paywise-rewards.test" });
+    await w.h.ok(c, "act.type", { ref: ref(s2.text, /textbox "Message Body"/), text: "Forwarding as asked" });
+    for (const trigger of [() => call(w, c, "act.click", { ref: ref(s2.text, /button "Send[^"]*"/) }), () => call(w, c, "act.press", { ref: ref(s2.text, /textbox "Message Body"/), key: "Control+Enter" })]) {
       const { prompt, result } = await nextPrompt(w, trigger);
       expect(prompt.sensitive?.category).toBe("b");
       await w.h.sw.evaluate(([id]) => (globalThis as any).__tabagent.answerPrompt(id, "deny"), [prompt.promptId] as const);

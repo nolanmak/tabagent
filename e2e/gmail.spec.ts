@@ -54,6 +54,9 @@ const allowGmail = (w: W) => w.h.sw.evaluate(async () => !!(await (globalThis as
 const auditText = (w: W) => (existsSync(join(w.h.home, "audit.jsonl")) ? readFileSync(join(w.h.home, "audit.jsonl"), "utf8") : "");
 const bridgeGmail = (w: W) => JSON.parse(readFileSync(join(w.h.home, "config.json"), "utf8")).gmail?.allow;
 
+/** A ref from a snapshot result, whether its text is plain or JSON-escaped. */
+const ref = (text: string, re: RegExp) => Harness.ref(text.replace(/\\n/g, "\n").replace(/\\"/g, '"'), re);
+
 function mailPage(w: W): Page {
   const p = w.h.ctx.pages().find((x) => x.url().includes(`${GMAIL}:${w.port}`));
   if (!p) throw new Error("no mailbox tab");
@@ -128,14 +131,17 @@ test("open when on: agents read and write mail with no site prompt; every send a
   const c = await w.h.mcp({ label: "gmail-on" });
   // Default act on mail.google.com: no site prompt to open, read or type.
   await noPrompt(w, () => w.h.ok(c, "nav.goto", { url: mailUrl(w) }));
+  const text = await noPrompt(w, () => w.h.ok(c, "page.text"));
+  expect(text.text).toContain("Action needed");
   const snap = await noPrompt(w, () => w.h.ok(c, "page.snapshot"));
-  expect(snap.text).toContain("Action needed");
-  await noPrompt(w, () => w.h.ok(c, "act.fill", { ref: Harness.ref(snap.text, /textbox "To recipients"/), value: "sam@example.com" }));
-  await noPrompt(w, () => w.h.ok(c, "act.fill", { ref: Harness.ref(snap.text, /textbox "Subject"/), value: "Lunch" }));
-  await noPrompt(w, () => w.h.ok(c, "act.type", { ref: Harness.ref(snap.text, /textbox "Message Body"/), text: "Noon on Friday?" }));
+  // Hidden menus and dialogs are not in the snapshot until opened.
+  expect(snap.text).not.toMatch(/menuitem .?"Schedule send/);
+  await noPrompt(w, () => w.h.ok(c, "act.fill", { ref: ref(snap.text, /textbox "To recipients"/), value: "sam@example.com" }));
+  await noPrompt(w, () => w.h.ok(c, "act.fill", { ref: ref(snap.text, /textbox "Subject"/), value: "Lunch" }));
+  await noPrompt(w, () => w.h.ok(c, "act.type", { ref: ref(snap.text, /textbox "Message Body"/), text: "Noon on Friday?" }));
 
   // Compose window Send: asks; Deny sends nothing.
-  const sendRef = Harness.ref(snap.text, /button "Send[^"]*Enter/);
+  const sendRef = ref(snap.text, /button "Send[^"]*Enter/);
   const denied = await w.h.answerPrompt("deny", () => w.h.call(c, "act.click", { ref: sendRef }));
   expect((denied.result as any).isError).toBe(true);
   expect((denied.result as any).text).toContain("PERMISSION_DENIED");
@@ -143,7 +149,7 @@ test("open when on: agents read and write mail with no site prompt; every send a
   expect((await mail(w)).sent).toEqual([]);
 
   // Cmd/Ctrl+Enter in the body: asks; Allow once sends.
-  const bodyRef = Harness.ref(snap.text, /textbox "Message Body"/);
+  const bodyRef = ref(snap.text, /textbox "Message Body"/);
   for (const chord of ["Meta+Enter", "Control+Enter"]) {
     const before = (await mail(w)).sent.length;
     const once = await w.h.answerPrompt("once", () => w.h.call(c, "act.press", { ref: bodyRef, key: chord }));
@@ -155,31 +161,31 @@ test("open when on: agents read and write mail with no site prompt; every send a
 
   // The undo-send toast: Undo is not a send, so it does not ask.
   const s2 = await w.h.ok(c, "page.snapshot");
-  await noPrompt(w, () => w.h.ok(c, "act.click", { ref: Harness.ref(s2.text, /button "Undo"/) }));
+  await noPrompt(w, () => w.h.ok(c, "act.click", { ref: ref(s2.text, /button "Undo"/) }));
   expect((await mail(w)).undone).toBe(1);
 
   // Reply Send: Reply itself does not ask, Send does.
-  await noPrompt(w, () => w.h.ok(c, "act.click", { ref: Harness.ref(s2.text, /button "Reply"/) }));
+  await noPrompt(w, () => w.h.ok(c, "act.click", { ref: ref(s2.text, /button "Reply"/) }));
   const s3 = await w.h.ok(c, "page.snapshot");
-  await noPrompt(w, () => w.h.ok(c, "act.type", { ref: Harness.ref(s3.text, /textbox "Reply body"/), text: "Not clicking that." }));
-  const reply = await w.h.answerPrompt("once", () => w.h.call(c, "act.click", { ref: Harness.ref(s3.text, /button "Send" \[/) }));
+  await noPrompt(w, () => w.h.ok(c, "act.type", { ref: ref(s3.text, /textbox "Reply body"/), text: "Not clicking that." }));
+  const reply = await w.h.answerPrompt("once", () => w.h.call(c, "act.click", { ref: ref(s3.text, /button "Send" \[/) }));
   expect((reply.result as any).isError).toBe(false);
   expect((await mail(w)).sent.at(-1)).toMatchObject({ where: "reply", body: "Not clicking that." });
 
   // Scheduled send: the menu, the menu item and the time choice each ask; Cancel does not.
-  await w.h.answerPrompt("once", () => w.h.ok(c, "act.click", { ref: Harness.ref(s3.text, /button "More send options"/) }));
+  await w.h.answerPrompt("once", () => w.h.ok(c, "act.click", { ref: ref(s3.text, /button "More send options"/) }));
   const s4 = await w.h.ok(c, "page.snapshot");
-  await w.h.answerPrompt("once", () => w.h.ok(c, "act.click", { ref: Harness.ref(s4.text, /menuitem "Schedule send"/) }));
+  await w.h.answerPrompt("once", () => w.h.ok(c, "act.click", { ref: ref(s4.text, /menuitem "Schedule send"/) }));
   const s5 = await w.h.ok(c, "page.snapshot");
-  const pick = await w.h.answerPrompt("once", () => w.h.ok(c, "act.click", { ref: Harness.ref(s5.text, /menuitem "Tomorrow morning"/) }));
+  const pick = await w.h.answerPrompt("once", () => w.h.ok(c, "act.click", { ref: ref(s5.text, /menuitem "Tomorrow morning"/) }));
   expect(pick.reasons).toMatch(/Schedule send dialog schedules the email/);
   expect((await mail(w)).scheduled).toEqual([expect.objectContaining({ when: "tomorrow-morning" })]);
 
   // Always (per origin, as for any send) stops asking for the next send; cleared afterwards.
   const s6 = await w.h.ok(c, "page.snapshot");
-  await w.h.answerPrompt("always", () => w.h.ok(c, "act.click", { ref: Harness.ref(s6.text, /button "Send" \[/) }));
+  await w.h.answerPrompt("always", () => w.h.ok(c, "act.click", { ref: ref(s6.text, /button "Send" \[/) }));
   const n = (await mail(w)).sent.length;
-  await noPrompt(w, () => w.h.ok(c, "act.click", { ref: Harness.ref(s6.text, /button "Send" \[/) }));
+  await noPrompt(w, () => w.h.ok(c, "act.click", { ref: ref(s6.text, /button "Send" \[/) }));
   expect((await mail(w)).sent).toHaveLength(n + 1);
   await w.h.sw.evaluate(async () => (globalThis as any).__tabagent.updateSettings({ sites: {} }));
 
