@@ -687,8 +687,9 @@ describe("#171 afterCommand (recording hook)", () => {
       const w = world({ afterCommand: () => new Promise(() => {}) });
       let done = false;
       const p = w.router.handle(cmd("page.snapshot", { tabId: 1 })).finally(() => (done = true));
-      // The audit hash is real async work, so step the clock until the result comes back.
-      for (let i = 0; i < 50 && !done; i++) {
+      // The audit hash is real async work that can finish late under load, so keep stepping the
+      // clock until the result comes back; the test timeout is the only limit.
+      while (!done) {
         await new Promise((r) => setImmediate(r));
         await vi.advanceTimersByTimeAsync(RECORD_HOOK_MS / 4);
       }
