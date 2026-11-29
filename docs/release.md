@@ -31,6 +31,7 @@ to update (D5), so a bump means users must update **both** the npm package and t
 - [ ] `npm run lint && npm run typecheck && npm run test:coverage`
 - [ ] `npm run build && npm run test:release` (packaging, examples, manifest permissions)
 - [ ] `npm run e2e`
+- [ ] `npm run security`
 - [ ] `npm run tool-budget`
 - [ ] `npm run docs:gen` leaves no diff (`docs/tools.md`, `docs/lite-mode.md`)
 - [ ] New permissions are justified in [store/permissions.md](store/permissions.md) (the release
