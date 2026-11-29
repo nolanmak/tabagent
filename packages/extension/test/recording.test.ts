@@ -269,6 +269,46 @@ describe("recorder", () => {
     expect(sent[0].recordingId).toBe("r-00000001");
   });
 
+  it("a page that navigated to a denylisted site before the capture gets a placeholder, not the picture", async () => {
+    const r = rig({ capture: async () => ({ data: "/9j/BANK", masks: 0, url: "https://www.chase.com/acct?x=1" }) });
+    await r.rec.afterCommand(r.cmd());
+    expect(r.steps()[0]).toMatchObject({ url: "https://www.chase.com", notRecorded: "denylisted", frame: "PLACEHOLDER:denylisted" });
+    const moved = rig({ capture: async () => ({ data: "/9j/NEXT", masks: 0, url: "https://shop.example/next?q=1" }) });
+    await moved.rec.afterCommand(moved.cmd());
+    expect(moved.steps()[0]).toMatchObject({ url: "https://shop.example/next", frame: "/9j/NEXT" });
+  });
+
+  it("switching recording off while a capture is in flight sends nothing more for that session", async () => {
+    let release!: () => void;
+    const r = rig({
+      capture: () =>
+        new Promise((res) => {
+          release = () => res({ data: "/9j/LATE", masks: 0 });
+        }),
+    });
+    const p = r.rec.afterCommand(r.cmd());
+    await new Promise((res) => setTimeout(res, 0));
+    r.setWanted(false);
+    await r.rec.sync();
+    release();
+    await p;
+    expect(r.sent.map((m) => m.type)).toEqual(["recording.start", "recording.stop"]);
+  });
+
+  it("concurrent first calls share one state load", async () => {
+    let loads = 0;
+    const r = rig({
+      load: async () => {
+        loads++;
+        await new Promise((res) => setTimeout(res, 5));
+        return {};
+      },
+    });
+    await Promise.all([r.rec.afterCommand(r.cmd()), r.rec.activeSessions(), r.rec.afterCommand(r.cmd({ tabId: 2 }))]);
+    expect(loads).toBe(1);
+    expect(await r.rec.activeSessions()).toEqual(["s1"]);
+  });
+
   it("never throws, even when every dependency fails", async () => {
     const r = rig({
       wanted: async () => {

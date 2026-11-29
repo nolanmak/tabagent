@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // #171 RD3: which fields a recorded frame covers, read in the page without changing it.
 import { describe, expect, it } from "vitest";
-import { isRecordMasked, recordMaskRects, RECORD_MASK_ATTR } from "../src/pagelib/recordMask";
+import { closedShadowMasks, isRecordMasked, maskedByAttributes, recordMaskRects, RECORD_MASK_ATTR } from "../src/pagelib/recordMask";
 
 function el(html: string): Element {
   const d = document.createElement("div");
@@ -69,5 +69,58 @@ describe("recordMaskRects", () => {
     document.body.innerHTML = `<input id="pw" type="password">`;
     const gone = document.createElement("input");
     expect(recordMaskRects(document, () => false, [gone]).rects).toEqual([]);
+  });
+});
+
+describe("marked containers without a box", () => {
+  it("cover their contents (display: contents)", () => {
+    document.body.innerHTML = `<div id="m" data-tabagent-mask><span>SECRET</span></div>`;
+    const m = document.getElementById("m")!;
+    m.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    const orig = document.createRange.bind(document);
+    document.createRange = () => {
+      const r = orig();
+      r.getBoundingClientRect = () => ({ left: 5, top: 6, width: 70, height: 20, right: 75, bottom: 26, x: 5, y: 6, toJSON() {} }) as DOMRect;
+      return r;
+    };
+    try {
+      expect(recordMaskRects(document, () => false).rects).toEqual([{ x: 5, y: 6, w: 70, h: 20 }]);
+    } finally {
+      document.createRange = orig;
+    }
+  });
+});
+
+describe("closedShadowMasks (CDP nodes)", () => {
+  const input = (id: number, attrs: string[]) => ({ nodeType: 1, localName: "input", backendNodeId: id, attributes: attrs });
+  it("finds masked fields inside closed shadow roots only, attributed to their frame", () => {
+    const root = {
+      nodeType: 9,
+      backendNodeId: 1,
+      children: [
+        input(2, ["type", "password"]), // light DOM: the page-side walk covers it
+        {
+          nodeType: 1,
+          localName: "x-login",
+          backendNodeId: 3,
+          shadowRoots: [{ nodeType: 11, backendNodeId: 4, shadowRootType: "closed", children: [input(5, ["type", "password"]), input(6, ["name", "email"]), { nodeType: 1, localName: "div", backendNodeId: 7, attributes: ["data-tabagent-mask", ""] }] }],
+        },
+        { nodeType: 1, localName: "x-open", backendNodeId: 8, shadowRoots: [{ nodeType: 11, backendNodeId: 9, shadowRootType: "open", children: [input(10, ["autocomplete", "cc-number"])] }] },
+        {
+          nodeType: 1,
+          localName: "iframe",
+          backendNodeId: 11,
+          frameId: "child",
+          contentDocument: { nodeType: 9, backendNodeId: 12, children: [{ nodeType: 1, localName: "x-pay", backendNodeId: 13, shadowRoots: [{ nodeType: 11, backendNodeId: 14, shadowRootType: "closed", children: [input(15, ["AUTOCOMPLETE", "cc-csc"])] }] }] },
+        },
+      ],
+    };
+    expect(Object.fromEntries(closedShadowMasks(root, "main"))).toEqual({ main: [5, 7], child: [15] });
+  });
+
+  it("maskedByAttributes applies the same rule as isRecordMasked", () => {
+    expect(maskedByAttributes("INPUT", (n) => (n === "type" ? "password" : null))).toBe(true);
+    expect(maskedByAttributes("input", () => null)).toBe(false);
+    expect(maskedByAttributes("span", (n) => (n === "data-tabagent-mask" ? "" : null))).toBe(true);
   });
 });

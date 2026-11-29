@@ -177,7 +177,9 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
   or code, elements marked `data-tabagent-mask`, and every field TabAgent filled during sign-in (DA2).
   The worker paints opaque boxes over those areas on the captured image and only then encodes the JPEG.
   The boxes are read before and after the capture and joined, so a field that moved is covered at both
-  places. Frames the agent may not touch (denied origins) are covered whole. If any part of the page
+  places, fields inside closed shadow roots are found through CDP, iframes scaled with CSS are mapped at
+  their real scale, and a capture during which the page navigated or the viewport changed is dropped.
+  Frames the agent may not touch (denied origins) are covered whole. If any part of the page
   cannot be read, the step stores a "not recorded" placeholder and the manifest is flagged `maskFailed`.
 - **Never recorded.** Pages on the denylist, the vault and mailbox hosts above, and browser or extension
   pages get a grey "not recorded" placeholder, and the step keeps only the origin. Every stored URL drops
@@ -193,7 +195,7 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 
 **What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
 (an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
-`data-tabagent-mask`. Canvas, video and closed shadow roots are not inspected. Use the denylist for sites
+`data-tabagent-mask`. Canvas and video content is not inspected. Use the denylist for sites
 you never want in a recording.
 
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)

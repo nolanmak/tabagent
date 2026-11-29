@@ -22,7 +22,8 @@ export interface RecordedCommand {
   ms: number;
 }
 
-export type CaptureResult = { data: string; masks: number } | { notRecorded: "mask-failed" };
+/** `url`: the page the picture shows, read after the capture (it may have navigated since the command). */
+export type CaptureResult = { data: string; masks: number; url?: string } | { notRecorded: "mask-failed" };
 
 export interface RecorderDeps {
   /** bridge.send; false when the bridge is not connected (the step is dropped). */
@@ -48,12 +49,16 @@ export interface RecorderDeps {
 
 export function createRecorder(deps: RecorderDeps) {
   const rate = new FrameRate();
-  let active: Record<string, ActiveRecording> | null = null;
+  let loading: Promise<Record<string, ActiveRecording>> | null = null;
   const starting = new Map<string, Promise<ActiveRecording | null>>();
 
-  async function state(): Promise<Record<string, ActiveRecording>> {
-    active ??= await deps.load().catch(() => ({}));
-    return active;
+  /** One shared load: concurrent first callers must not each replace the state with their own snapshot. */
+  function state(): Promise<Record<string, ActiveRecording>> {
+    loading ??= deps.load().then(
+      (a) => ({ ...(a ?? {}) }),
+      () => ({}),
+    );
+    return loading;
   }
 
   async function persist() {
@@ -67,10 +72,13 @@ export function createRecorder(deps: RecorderDeps) {
     const pending = starting.get(c.sessionId);
     if (pending) return pending;
     const p = (async () => {
+      const s = await state();
+      // Re-check right before sending: the user may have switched recording off meanwhile.
+      if (!(await deps.wanted(c.sessionId)).on) return null;
       const rec = { recordingId: deps.newId(), startedAt: deps.now() };
       const sent = deps.send({ type: "recording.start", recordingId: rec.recordingId, sessionId: c.sessionId, label: c.label, startedAt: rec.startedAt, source, maskingVersion: MASKING_VERSION });
       if (!sent) return null;
-      (await state())[c.sessionId] = rec;
+      s[c.sessionId] = rec;
       await persist();
       return rec;
     })().finally(() => starting.delete(c.sessionId));
@@ -90,7 +98,11 @@ export function createRecorder(deps: RecorderDeps) {
     try {
       const shot = await deps.capture(c.tabId, rawUrl);
       if ("notRecorded" in shot) return { notRecorded: "mask-failed", frame: await deps.placeholder("mask-failed") };
-      return { frame: shot.data, ...(shot.masks ? { masks: shot.masks } : {}) };
+      // The tab may have moved on to a page that is never recorded while the command finished.
+      const shown = shot.url ?? rawUrl;
+      const late = notRecordedReason(shown, await deps.denylist().catch(() => []));
+      if (late) return { url: originOnly(shown), notRecorded: late, frame: await deps.placeholder(late) };
+      return { url: stripUrl(shown), frame: shot.data, ...(shot.masks ? { masks: shot.masks } : {}) };
     } catch {
       return { frameSkipped: "capture-failed" };
     }
@@ -123,7 +135,10 @@ export function createRecorder(deps: RecorderDeps) {
           ms: Math.max(0, Math.round(c.ms)),
           ...(await framePart(c, rawUrl)),
         };
-        deps.send(step);
+        // Nothing is sent once recording was switched off or this recording was stopped during the capture.
+        const s = await state();
+        const still = (await deps.wanted(c.sessionId)).on;
+        if (still && s[c.sessionId]?.recordingId === rec.recordingId) deps.send(step);
       } catch {
         /* recording never breaks a command */
       }

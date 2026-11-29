@@ -127,6 +127,22 @@ function readManifest(dir: string): RecordingManifest | null {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+/** An unended recording written to this recently is still being recorded (prune leaves it alone). */
+export const ACTIVE_GRACE_MS = 60 * 60_000;
+
+/** When anything in a recording directory was last written. */
+function lastWrite(dir: string): number {
+  let t = 0;
+  for (const f of ["manifest.json", "steps.jsonl"]) {
+    try {
+      t = Math.max(t, statSync(join(dir, f)).mtimeMs);
+    } catch {
+      /* missing */
+    }
+  }
+  return t;
+}
 const pad = (n: number) => String(n).padStart(6, "0");
 
 export class RecordingStore {
@@ -137,7 +153,7 @@ export class RecordingStore {
     private now: () => number = Date.now,
   ) {}
 
-  /** Ids of recordings this bridge is writing (never pruned). */
+  /** Ids of recordings this process has open for writing. */
   active(): string[] {
     return [...this.open.keys()];
   }
@@ -182,6 +198,11 @@ export class RecordingStore {
   step(m: RecordingStep): RecordingStepLine | null {
     const o = this.open.get(m.recordingId) ?? this.reopen(m.recordingId);
     if (!o) return null;
+    if (!existsSync(join(o.dir, "manifest.json"))) {
+      // Deleted or pruned from under us (another process, e.g. `tabagent recordings delete`).
+      this.open.delete(m.recordingId);
+      return null;
+    }
     const man = o.manifest;
     const seq = man.stepCount + 1;
     // Defence in depth: the extension strips URLs already; a not-recorded page keeps only its origin.
@@ -302,13 +323,15 @@ export class RecordingStore {
 
   /**
    * RD7: delete recordings older than maxAgeMs (by end time, else start), then the oldest until the total is
-   * under maxBytes. Recordings being written are never deleted.
+   * under maxBytes. A recording that has not ended and was written to within ACTIVE_GRACE_MS is being
+   * recorded, by this process or another bridge, and is never deleted; one abandoned longer than that
+   * (the extension went away without stopping it) is treated like any other.
    */
   prune(r: Retention, o: { dryRun?: boolean; keep?: string[] } = {}): { deleted: RecordingInfo[]; freedBytes: number; totalBytes: number } {
-    const keep = new Set([...(o.keep ?? []), ...this.active()]);
-    const all = this.list().sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
-    let total = all.reduce((n, x) => n + x.bytes, 0);
     const now = this.now();
+    const all = this.list().sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+    const keep = new Set([...(o.keep ?? []), ...all.filter((x) => !x.endedAt && now - lastWrite(x.dir) < ACTIVE_GRACE_MS).map((x) => x.recordingId)]);
+    let total = all.reduce((n, x) => n + x.bytes, 0);
     const deleted: RecordingInfo[] = [];
     const drop = (x: RecordingInfo) => {
       deleted.push(x);
@@ -354,12 +377,48 @@ export class RecordingStore {
     return null;
   }
 
-  /** A recording on disk that has not ended (the bridge restarted while it ran). */
+  /**
+   * A recording on disk that has not ended (the bridge restarted while it ran). The step journal is the
+   * truth: the manifest may lag behind it by the last step, so counts are rebuilt from steps.jsonl and
+   * frames/ before more steps are accepted, and a torn last line is closed off.
+   */
   private reopen(id: string, dir = RECORDING_ID.test(id) ? this.locate(id) : null): Open | null {
     if (!dir) return null;
     const manifest = readManifest(dir);
     if (!manifest || manifest.endedAt || manifest.recordingId !== id) return null;
     ensureDir(join(dir, "frames"));
+    const stepsPath = join(dir, "steps.jsonl");
+    let text = "";
+    try {
+      text = readFileSync(stepsPath, "utf8");
+    } catch {
+      /* none yet */
+    }
+    if (text && !text.endsWith("\n")) {
+      appendFileSync(stepsPath, "\n", { mode: 0o600 });
+      text += "\n";
+    }
+    let maxSeq = manifest.stepCount;
+    for (const l of text.split("\n")) {
+      try {
+        const v = JSON.parse(l);
+        if (typeof v?.seq === "number" && v.seq > maxSeq) maxSeq = v.seq;
+      } catch {
+        /* blank or torn */
+      }
+    }
+    // A frame written for a step whose line never landed still owns its number.
+    let frames: string[] = [];
+    try {
+      frames = readdirSync(join(dir, "frames")).filter((f) => /^\d{6}\.jpg$/.test(f));
+    } catch {
+      /* none */
+    }
+    for (const f of frames) maxSeq = Math.max(maxSeq, Number(f.slice(0, 6)));
+    manifest.stepCount = maxSeq;
+    manifest.frameCount = frames.length;
+    manifest.bytes.frames = frames.reduce((n, f) => n + statSync(join(dir, "frames", f)).size, 0);
+    manifest.bytes.steps = Buffer.byteLength(text);
     const o: Open = { dir, manifest, last: new Map() };
     this.open.set(id, o);
     return o;

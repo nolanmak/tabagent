@@ -105,18 +105,19 @@ test("recording on: steps.jsonl and frames are written, and secret fields are op
       const b = document.getElementById(id)!.getBoundingClientRect();
       return { x: b.left + b.width / 2, y: b.top + b.height / 2, right: b.right, top: b.top };
     };
-    return { vw: innerWidth, pw: r("pw"), card: r("card"), secret: r("secret"), note: r("note"), control: r("control") };
+    return { vw: innerWidth, pw: r("pw"), card: r("card"), secret: r("secret"), note: r("note"), control: r("control"), closed: r("closedhost") };
   });
   const img = await frameData(h, "rec-on", click.frame!);
   const probe0 = await imageProbe(page, img, [[0, 0]]);
   expect(probe0.width).toBeLessThanOrEqual(1280);
   const k = probe0.width / geo.vw;
   const at = (p: { x: number; y: number }): [number, number] => [Math.round(p.x * k), Math.round(p.y * k)];
-  const { pixels } = await imageProbe(page, img, [at(geo.pw), at(geo.card), at(geo.secret), at(geo.control), at({ x: geo.note.right - 6, y: geo.note.top + 6 })]);
-  const [pw, card, secret, control, note] = pixels;
+  const { pixels } = await imageProbe(page, img, [at(geo.pw), at(geo.card), at(geo.secret), at(geo.control), at({ x: geo.note.right - 6, y: geo.note.top + 6 }), at(geo.closed)]);
+  const [pw, card, secret, control, note, closed] = pixels;
   expect(near(pw, MASK_RGB), `password field pixel ${pw}`).toBe(true);
   expect(near(card, MASK_RGB), `card field pixel ${card}`).toBe(true);
   expect(near(secret, MASK_RGB), `data-tabagent-mask pixel ${secret}`).toBe(true);
+  expect(near(closed, MASK_RGB), `closed shadow root password pixel ${closed}`).toBe(true);
   // The capture is real: unmasked parts keep their colour.
   expect(near(control, MAGENTA, 40), `control swatch pixel ${control}`).toBe(true);
   expect(near(note, MAGENTA, 40), `plain field pixel ${note}`).toBe(true);
@@ -143,7 +144,7 @@ test("OT2: capturing a masked frame changes nothing a page script can see (no DO
   await c.close();
 });
 
-test("iframes: a password field inside a frame is masked, and a denied-origin frame is covered whole", async ({ h }) => {
+test("iframes: a password field inside a frame (also a CSS-scaled one) is masked, and a denied-origin frame is covered whole", async ({ h }) => {
   await h.setPolicies({ [h.A]: "full", [h.B]: "deny" }, { devAllowSensitive: true, paused: false });
   await setRecordSessions(h, true);
   try {
@@ -152,6 +153,7 @@ test("iframes: a password field inside a frame is masked, and a denied-origin fr
     await h.ok(c, "nav.wait", { for: "networkidle" });
     const page = agentPage(h, "recording-frames.html");
     await page.frameLocator("#same").locator("#fpw").waitFor();
+    await page.frameLocator("#scaled").locator("#fpw").waitFor();
     await sleep(700);
     await h.ok(c, "page.snapshot");
     await expect.poll(() => recordingsOf(h, "rec-frames")[0]?.stepCount ?? 0).toBeGreaterThanOrEqual(3);
@@ -163,7 +165,11 @@ test("iframes: a password field inside a frame is masked, and a denied-origin fr
         return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
       };
       const same = document.getElementById("same") as HTMLIFrameElement;
-      return { vw: innerWidth, cross: r(document.getElementById("cross")!), framePw: r(same.contentDocument!.getElementById("fpw")!), sameBox: same.getBoundingClientRect().toJSON() };
+      const scaled = document.getElementById("scaled") as HTMLIFrameElement;
+      const sb = scaled.getBoundingClientRect();
+      const k = sb.width / scaled.offsetWidth;
+      const inner = r(scaled.contentDocument!.getElementById("fpw")!);
+      return { vw: innerWidth, cross: r(document.getElementById("cross")!), framePw: r(same.contentDocument!.getElementById("fpw")!), sameBox: same.getBoundingClientRect().toJSON(), scaledPw: { x: sb.left + inner.x * k, y: sb.top + inner.y * k } };
     });
     const pw = { x: geo.framePw.x + geo.sameBox.left, y: geo.framePw.y + geo.sameBox.top };
     const img = await frameData(h, "rec-frames", snap.frame!);
@@ -171,7 +177,9 @@ test("iframes: a password field inside a frame is masked, and a denied-origin fr
     const { pixels } = await imageProbe(page, img, [
       [Math.round(pw.x * k), Math.round(pw.y * k)],
       [Math.round(geo.cross.x * k), Math.round(geo.cross.y * k)],
+      [Math.round(geo.scaledPw.x * k), Math.round(geo.scaledPw.y * k)],
     ]);
+    expect(near(pixels[2], MASK_RGB), `scaled frame password pixel ${pixels[2]}`).toBe(true);
     expect(near(pixels[0], MASK_RGB), `frame password pixel ${pixels[0]}`).toBe(true);
     expect(near(pixels[1], MASK_RGB), `denied frame pixel ${pixels[1]}`).toBe(true);
     await c.close();
@@ -187,7 +195,7 @@ test("a denylisted page gets a placeholder frame and only its origin is kept", a
   await h.sw.evaluate(async (d) => (globalThis as any).__tabagent.updateSettings({ denylist: [...d, "127.0.0.1"] }), before);
   try {
     const c = await h.mcp({ label: "rec-deny" });
-    await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?deny=1` });
+    await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?deny=1&cross=${encodeURIComponent(h.B)}` });
     const snap = await h.ok(c, "page.snapshot");
     await sleep(700);
     await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /link "Go to the other site"/) });
@@ -196,7 +204,7 @@ test("a denylisted page gets a placeholder frame and only its origin is kept", a
     const click = rec.steps.find((s) => s.tool === "act.click")!;
     expect(click.notRecorded).toBe("denylisted");
     // Only the origin of a page that is never recorded (no path).
-    expect(click.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(click.url).toBe(h.B);
     const page = h.ctx.pages()[0];
     const { pixels } = await imageProbe(page, await frameData(h, "rec-deny", click.frame!), [[4, 4]]);
     expect(near(pixels[0], PLACEHOLDER_GREY, 12), `placeholder pixel ${pixels[0]}`).toBe(true);

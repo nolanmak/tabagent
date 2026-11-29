@@ -25,11 +25,17 @@ export async function captureMaskedFrame(tabId: number, url: string): Promise<Ca
   if (!(drv instanceof CdpDriver)) throw new Error("no debugger on this tab");
   const extra = authMaskedNodes(tabId);
   // Read the boxes before and after the capture: a field that moved in between is covered at both places.
+  const epoch = drv.navEpoch();
   const before = await drv.recordingMasks(extra);
   if (before.failed) return { notRecorded: "mask-failed" };
   const png = await drv.captureViewport();
   const after = await drv.recordingMasks(extra);
   if (after.failed) return { notRecorded: "mask-failed" };
+  // A navigation in between means the picture may show a document neither read covered: drop it.
+  if (drv.navEpoch() !== epoch) throw new Error("the page navigated during the capture");
+  // A resized viewport would put every box in the wrong place on the image.
+  if (before.viewport.w !== after.viewport.w || before.viewport.h !== after.viewport.h) return { notRecorded: "mask-failed" };
+  const shownUrl = await drv.currentUrl().catch(() => url);
   const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" }));
   try {
     const plan = planFrame({ w: bmp.width, h: bmp.height }, before.viewport, coverBoxes(before.boxes, after.boxes));
@@ -39,7 +45,7 @@ export async function captureMaskedFrame(tabId: number, url: string): Promise<Ca
     ctx.drawImage(bmp, 0, 0, plan.width, plan.height);
     ctx.fillStyle = MASK_COLOR;
     for (const b of plan.boxes) ctx.fillRect(b.x, b.y, b.w, b.h);
-    return { data: await jpeg(canvas), masks: plan.boxes.length };
+    return { data: await jpeg(canvas), masks: plan.boxes.length, url: shownUrl };
   } finally {
     bmp.close();
   }

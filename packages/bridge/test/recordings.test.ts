@@ -1,6 +1,6 @@
 // #171 recording store (RD1, RD4, RD7), its daemon wiring (recording.* on the paired socket, replay.record
 // pushed to the extension, audit events) and `tabagent recordings` / `tabagent config replay.*`.
-import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import { MASKING_VERSION, RECORDING_FORMAT_VERSION, type RecordingStart, type Re
 import { loadConfig, saveConfig } from "../src/config";
 import { configCommand, recordingsCommand, replayConfigCommand } from "../src/commands";
 import type { Daemon } from "../src/daemon";
-import { newRecordingId, recordModeOf, RecordingStore, retentionOf, sessionDirName } from "../src/recordings";
+import { ACTIVE_GRACE_MS, newRecordingId, recordModeOf, RecordingStore, retentionOf, sessionDirName } from "../src/recordings";
 import { FakeExt, pairedExt, startDaemon, tempHome } from "./helpers";
 
 const DAY = 86_400_000;
@@ -100,6 +100,39 @@ describe("RecordingStore", () => {
     expect(new RecordingStore(dir).start(st2).stepCount).toBe(1);
   });
 
+  it("reopening rebuilds counts from the journal, so a manifest that lags never makes a step overwrite a frame", () => {
+    const dir = root();
+    const s = new RecordingStore(dir);
+    const st = start();
+    s.start(st);
+    s.step(step(st.recordingId, { frame: jpeg("one") }));
+    const rec = s.list()[0];
+    const manifestAfterOne = readFileSync(join(rec.dir, "manifest.json"), "utf8");
+    s.step(step(st.recordingId, { frame: jpeg("two") }));
+    // The bridge died after appending step 2 but before saving its manifest, mid-way through a third line.
+    writeFileSync(join(rec.dir, "manifest.json"), manifestAfterOne);
+    appendFileSync(join(rec.dir, "steps.jsonl"), '{"seq":3,"ts":');
+    const s2 = new RecordingStore(dir);
+    expect(s2.step(step(st.recordingId, { frame: jpeg("three") }))?.seq).toBe(3);
+    expect(readFileSync(join(rec.dir, "frames/000002.jpg"))).toEqual(Buffer.from(jpeg("two"), "base64"));
+    expect(readFileSync(join(rec.dir, "frames/000003.jpg"))).toEqual(Buffer.from(jpeg("three"), "base64"));
+    const parsed = s2.get(st.recordingId)!;
+    expect(parsed.steps.map((l) => l.seq)).toEqual([1, 2, 3]);
+    expect(parsed.manifest).toMatchObject({ stepCount: 3, frameCount: 3 });
+  });
+
+  it("a recording deleted by another process stops taking steps", () => {
+    const dir = root();
+    const s = new RecordingStore(dir);
+    const st = start();
+    s.start(st);
+    s.step(step(st.recordingId));
+    expect(new RecordingStore(dir).delete(st.recordingId)).toBe(true);
+    expect(s.step(step(st.recordingId))).toBeNull();
+    expect(s.active()).toEqual([]);
+    expect(existsSync(join(dir, sessionDirName(st.sessionId)))).toBe(false);
+  });
+
   it("stores the run id (RD12) on the manifest and every step line", () => {
     const s = new RecordingStore(root());
     const st = start({ runId: "web:turn_1" });
@@ -170,6 +203,19 @@ describe("retention (RD7)", () => {
     s.prune({ maxAgeMs: DAY / 2, maxBytes: 1 });
     expect(s.list().map((x) => x.recordingId)).toEqual([live.recordingId]);
     expect(ids).not.toContain(live.recordingId);
+  });
+
+  it("another process (the CLI) never prunes a recording that is being written, but does prune an abandoned one", () => {
+    const dir = root();
+    const writer = new RecordingStore(dir);
+    const live = start({ startedAt: Date.now() - 30 * DAY });
+    writer.start(live);
+    writer.step(step(live.recordingId, { frame: jpeg("live", 2000) }));
+    const cli = new RecordingStore(dir);
+    expect(cli.prune({ maxAgeMs: DAY, maxBytes: 1 }).deleted).toEqual([]);
+    // Two hours of silence and no recording.stop: the extension went away.
+    const later = new RecordingStore(dir, () => Date.now() + ACTIVE_GRACE_MS + 60_000);
+    expect(later.prune({ maxAgeMs: DAY, maxBytes: 1 }).deleted.map((x) => x.recordingId)).toEqual([live.recordingId]);
   });
 
   it("retentionOf / recordModeOf read the config with defaults", () => {

@@ -13,6 +13,7 @@ import { effectivePolicy } from "./permissions";
 import { baselines, refTable } from "./refstore";
 import type { RefTable, RefTarget } from "./refs";
 import { marksInView, planCapture, type Metrics, type Target } from "./screenshot-plan";
+import { closedShadowMasks, type CdpNode } from "../pagelib/recordMask";
 import { getSettings, liteForUrl } from "./settings";
 import { render, type FrameTree, type RefSource, type RenderResult, type AXNode } from "./snapshot";
 import { capMatches, toMatches, type FindMatch, type FindSpec } from "./wait";
@@ -642,6 +643,22 @@ export class CdpDriver implements Driver {
         for (const b of r.rects) boxes.push(translateBox(b, chain));
       } catch {
         if (!f.parentKey || !(await coverWhole(f))) failed = true;
+      }
+    }
+    // Closed shadow roots are out of reach of the page-side walk; CDP sees into them.
+    for (const sid of new Set(allowed.map((f) => f.sessionId ?? ""))) {
+      try {
+        const { root } = await this.tab.send<{ root: CdpNode }>("DOM.getDocument", { depth: -1, pierce: true }, sid || undefined);
+        const rootFrame = sid ? allowed.find((f) => (f.sessionId ?? "") === sid && !allowed.some((p) => p.key === f.parentKey && (p.sessionId ?? "") === sid))?.frameId : this.tab.mainFrameId;
+        if (!rootFrame) continue;
+        for (const [frameId, nodes] of closedShadowMasks(root, rootFrame)) {
+          const f = allowed.find((x) => (x.sessionId ?? "") === sid && x.frameId === frameId);
+          if (!f) continue; // a denied frame: already covered whole
+          const chain = await this.offsetChain(f.key);
+          for (const b of (await this.tab.pagelib(f.key, "rectsOf", [], undefined, nodes)).value as ({ x: number; y: number; w: number; h: number } | null)[]) if (b) boxes.push(translateBox(b, chain));
+        }
+      } catch {
+        failed = true;
       }
     }
     for (const n of extraMain) {
