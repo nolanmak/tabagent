@@ -11,6 +11,7 @@ import type { Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { claudeRecord, StubClaude, tx } from "../packages/bridge/test/agents-fakes";
+import { claudeNameKey } from "../packages/bridge/src/agents/discovery";
 import { DEV_EXTENSION_ID } from "../packages/protocol/src/index";
 import { Harness } from "./harness";
 
@@ -506,7 +507,7 @@ test("#189: rename a session from the chat header and the panel; the name shows 
     await expect(chat.locator("#title")).toHaveText("Quarterly taxes");
     await expect(chat.locator(`#railList [data-rail-agent="${idOne}"]`)).toContainText("Quarterly taxes", { timeout: 15_000 });
     // Stored on the bridge by Claude's session id.
-    await expect.poll(() => JSON.parse(readFileSync(join(w.h.home, "session-names.json"), "utf8")).names[`claude:${one.sid}`]).toBe("Quarterly taxes");
+    await expect.poll(() => JSON.parse(readFileSync(join(w.h.home, "session-names.json"), "utf8")).names[claudeNameKey(one.sid)]).toBe("Quarterly taxes");
     // A reload (and the 5 s list) keep it.
     await chat.reload();
     await expect(chat.locator("#title")).toHaveText("Quarterly taxes", { timeout: 15_000 });

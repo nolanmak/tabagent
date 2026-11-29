@@ -18,9 +18,13 @@ export function sessionNameKey(s: { id: string; label: string }): string {
   return s.id.startsWith("rest:") ? `session:${s.id}` : `client:${s.label}`;
 }
 
-/** The stable key of an agent: Claude's session id (its agent id has the pid in it), else the agent id (Codex threads). */
-export function agentNameKey(a: { id: string; vendor: string; sessionId?: string }): string {
-  if (a.vendor === "claude") return a.sessionId ? `claude:${a.sessionId}` : `agent:${a.id}`;
+/**
+ * The stable key of an agent. Claude: `claude:h-<digest>`, a digest of Claude's session id computed by the bridge
+ * (the agent id has the pid in it, and the session id itself never goes on the wire, AD3), passed in as
+ * `claudeDigest`. Codex: the agent id (`codex:<thread>`).
+ */
+export function agentNameKey(a: { id: string; vendor: string }, claudeDigest?: string): string {
+  if (a.vendor === "claude") return claudeDigest ? `claude:h-${claudeDigest}` : `agent:${a.id}`;
   return a.id;
 }
 

@@ -1,5 +1,6 @@
 // Pure rules for agent discovery (spec AD3, AD10, §5): ids, vendor status maps, record parsing, merge.
 // The process and socket I/O lives in discovery-service.ts and codex.ts.
+import { createHash } from "node:crypto";
 import { agentNameKey, type Agent, type AgentStatus } from "@tabagent/protocol";
 import { chooseRoute } from "./route";
 
@@ -7,6 +8,14 @@ import { chooseRoute } from "./route";
 export type AgentBase = Omit<Agent, "linked" | "canDriveTab" | "delivery"> & { sessionId?: string };
 
 export type ParsedAgentId = { vendor: "claude"; pid: number; startedAt: number } | { vendor: "codex"; threadId: string };
+
+/**
+ * #189: the rename key of a Claude session: a digest of its session id, so the key is stable across restarts and
+ * resumes while the session id itself never reaches the wire (AD3).
+ */
+export function claudeNameKey(sessionId: string): string {
+  return agentNameKey({ id: "", vendor: "claude" }, createHash("sha256").update(`tabagent-session-name:${sessionId}`).digest("hex").slice(0, 32));
+}
 
 /** AD3: pid plus start time, because pids get reused and two live pids can share a sessionId. */
 export function claudeAgentId(pid: number, startedAt: number): string {
@@ -129,7 +138,7 @@ export function toAgent(a: AgentBase, link: AgentLink | null = null): Agent {
     ...rest,
     ...(title ? { title } : {}),
     // #189: renames are stored under this key, so they outlive the process (Claude) and the bridge.
-    nameKey: agentNameKey(a),
+    nameKey: a.vendor === "claude" && a.sessionId ? claudeNameKey(a.sessionId) : agentNameKey(a),
     linked,
     canDriveTab: linked && link.canDriveTab,
     delivery: chooseRoute({ vendor: a.vendor, status: a.status, linked, channels: link?.channels }),

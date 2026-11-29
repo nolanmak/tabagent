@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agentNameKey, cleanSessionName, MASKING_VERSION, SESSION_NAMES_FEATURE, TOOLS, sessionNameKey, validNameKey } from "@tabagent/protocol";
 import { withNames } from "../src/agents";
-import { toAgent } from "../src/agents/discovery";
+import { claudeNameKey, toAgent } from "../src/agents/discovery";
 import { claudeSessionIdOf, sessionIdFromRecord } from "../src/agents/remote";
 import { recordingsCommand, sessionsCommand } from "../src/commands";
 import type { Daemon } from "../src/daemon";
@@ -25,9 +25,14 @@ describe("keys and names (protocol)", () => {
     expect(sessionNameKey({ id: "mcp:local:42-abc", label: "claude-code" })).toBe("client:claude-code");
     expect(sessionNameKey({ id: "mcp-1a2b3c4d", label: "claude-code" })).toBe("client:claude-code");
   });
-  it("agents are keyed by Claude's session id (not the pid) or the Codex thread", () => {
-    expect(agentNameKey({ id: "claude:10:1000", vendor: "claude", sessionId: "abc-1" })).toBe("claude:abc-1");
+  it("agents are keyed by a digest of Claude's session id (not the pid; the id never goes on the wire) or the Codex thread", () => {
+    expect(agentNameKey({ id: "claude:10:1000", vendor: "claude" }, "d1")).toBe("claude:h-d1");
     expect(agentNameKey({ id: "claude:10:1000", vendor: "claude" })).toBe("agent:claude:10:1000");
+    expect(claudeNameKey("abc-1")).toMatch(/^claude:h-[0-9a-f]{32}$/);
+    expect(claudeNameKey("abc-1")).not.toContain("abc-1");
+    expect(claudeNameKey("abc-1")).toBe(claudeNameKey("abc-1"));
+    expect(claudeNameKey("abc-2")).not.toBe(claudeNameKey("abc-1"));
+    expect(validNameKey(claudeNameKey("abc-1"))).toBe(true);
     expect(agentNameKey({ id: "codex:t-1", vendor: "codex" })).toBe("codex:t-1");
   });
   it("keys are validated; names are cleaned and an empty one means reset", () => {
@@ -153,10 +158,11 @@ describe("over the paired socket", () => {
 describe("agents carry their key and the user's name", () => {
   it("toAgent adds nameKey; withNames adds userName only where the key has a name", () => {
     const a = toAgent({ id: "claude:10:1000", vendor: "claude", name: "x", cwd: "/w", startedAt: 1000, status: "idle", sessionId: "sid-1" });
-    expect(a.nameKey).toBe("claude:sid-1");
+    expect(a.nameKey).toBe(claudeNameKey("sid-1"));
+    expect(JSON.stringify(a)).not.toContain("sid-1");
     expect(a).not.toHaveProperty("sessionId");
     const c = toAgent({ id: "codex:t", vendor: "codex", name: null, cwd: "/w", startedAt: 1, status: "idle" });
-    const out = withNames([a, c], (k) => (k === "claude:sid-1" ? "Renamed" : undefined));
+    const out = withNames([a, c], (k) => (k === claudeNameKey("sid-1") ? "Renamed" : undefined));
     expect(out[0].userName).toBe("Renamed");
     expect(out[1]).not.toHaveProperty("userName");
     expect(withNames([a], undefined)).toEqual([a]);
@@ -176,14 +182,15 @@ describe("agents carry their key and the user's name", () => {
 
   it("agents.listed: activeAt from the transcript's last write, and the rename by Claude session id", async () => {
     const home = tempHome();
-    writeFileSync(join(home, "session-names.json"), JSON.stringify({ names: { "claude:sid-a": "My chat" } }));
+    writeFileSync(join(home, "session-names.json"), JSON.stringify({ names: { [claudeNameKey("sid-a")]: "My chat" } }));
     claude.transcript("/work/a", "sid-a", [{ type: "ai-title", aiTitle: "Generated" }]);
     claude.agents([claudeRecord(10, 1000, { cwd: "/work/a", sessionId: "sid-a" })]);
     ({ d } = await startDaemon({ agents: { claudeBin: claude.bin, codexSocket: join(claude.dir, "none.sock"), claudeProjectsDir: claude.projectsDir } }, home));
     e = await pairedExt(d, undefined, ["agents"]);
     e.send({ type: "agents.list", id: "L" });
     const r = await e.next("agents.listed", (m) => m.id === "L", 8000);
-    expect(r.agents[0]).toMatchObject({ title: "Generated", nameKey: "claude:sid-a", userName: "My chat" });
+    expect(r.agents[0]).toMatchObject({ title: "Generated", nameKey: claudeNameKey("sid-a"), userName: "My chat" });
+    expect(JSON.stringify(r)).not.toContain("sid-a");
     expect(r.agents[0].activeAt).toBeGreaterThan(Date.now() - 60_000);
   });
 });
@@ -227,10 +234,11 @@ describe("tabagent sessions", () => {
     expect(sessionsCommand(["rename", "rest:local:default", "Taxes"], {}, o).code).toBe(0);
     expect(sessionsCommand(["rename", "claude:10:1000", "Chat"], {}, o).code).toBe(0);
     expect(sessionsCommand(["rename", "codex:t-1", "Thread"], {}, o).code).toBe(0);
-    expect(names.all()).toEqual({ "client:claude-code": "Daily standup", "session:rest:local:default": "Taxes", "claude:sid-10": "Chat", "codex:t-1": "Thread" });
-    expect(JSON.parse(sessionsCommand(["list"], { json: true }, o).out[0])).toContainEqual({ key: "claude:sid-10", name: "Chat" });
-    expect(sessionsCommand(["rename", "claude:sid-10", ""], {}, o).out[0]).toBe("Reset the name of claude:sid-10.");
-    expect(names.get("claude:sid-10")).toBeUndefined();
+    expect(names.all()).toEqual({ "client:claude-code": "Daily standup", "session:rest:local:default": "Taxes", [claudeNameKey("sid-10")]: "Chat", "codex:t-1": "Thread" });
+    expect(JSON.parse(sessionsCommand(["list"], { json: true }, o).out[0])).toContainEqual({ key: claudeNameKey("sid-10"), name: "Chat" });
+    // Claude's session id as typed reaches the same key as the agent id.
+    expect(sessionsCommand(["rename", "claude:sid-10", ""], {}, o).out[0]).toBe(`Reset the name of ${claudeNameKey("sid-10")}.`);
+    expect(names.get(claudeNameKey("sid-10"))).toBeUndefined();
     // Errors: unknown ids, a dead agent, missing arguments, unknown subcommands.
     expect(sessionsCommand(["rename", "mcp-ffffffff", "x"], {}, o).code).toBe(1);
     expect(sessionsCommand(["rename", "claude:99:1", "x"], {}, o).err[0]).toMatch(/No running Claude session/);

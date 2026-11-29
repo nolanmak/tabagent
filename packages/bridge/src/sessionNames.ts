@@ -5,6 +5,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cleanSessionName, sessionNameKey, SessionRenameSchema, validNameKey } from "@tabagent/protocol";
+import { claudeNameKey } from "./agents/discovery";
 import { home } from "./config";
 
 export const SESSION_NAMES_MAX = 2000;
@@ -137,7 +138,7 @@ export interface ResolveCtx {
 }
 
 /**
- * A key as typed (`claude:<session uuid>`, `codex:<thread>`, `session:…`, `client:<label>`, `agent:…`), a TabAgent
+ * A key as typed (`claude:<session id>` (stored as its digest), `claude:h-<digest>`, `codex:<thread>`, `session:…`, `client:<label>`, `agent:…`), a TabAgent
  * session id (`rest:…`, or a recorded `mcp:…` / `mcp-…`), or an agent id from the side panel (`claude:<pid>:<startedAt>`).
  */
 export function resolveSessionKey(id: string, ctx: ResolveCtx): { key: string } | { error: string } {
@@ -145,9 +146,12 @@ export function resolveSessionKey(id: string, ctx: ResolveCtx): { key: string } 
   const agent = /^claude:(\d+):(\d+)$/.exec(raw);
   if (agent) {
     const sid = ctx.claudeSessionId?.(Number(agent[1]), Number(agent[2]));
-    return sid ? { key: `claude:${sid}` } : { error: `No running Claude session ${raw}. Use its session id: tabagent sessions rename claude:<session id> <name>` };
+    return sid ? { key: claudeNameKey(sid) } : { error: `No running Claude session ${raw}. Use its session id: tabagent sessions rename claude:<session id> <name>` };
   }
   if (raw.startsWith("rest:")) return { key: sessionNameKey({ id: raw, label: "" }) };
+  // Claude's own session id, as `claude --resume` shows it: stored under its digest, like the panel's renames.
+  const claudeSid = /^claude:(?!h-)([A-Za-z0-9-]{1,100})$/.exec(raw);
+  if (claudeSid) return { key: claudeNameKey(claudeSid[1]) };
   if (validNameKey(raw)) return { key: raw };
   // An MCP session id names its client only through its label: find it among the recorded sessions.
   const rec = ctx.recordings.find((r) => r.sessionId === raw);
