@@ -22,6 +22,13 @@ import {
   type RecordMode,
 } from "@tabagent/protocol";
 import { home, type Config } from "./config";
+import { readUploadState, type UploadState } from "./recordings/s3";
+
+/** #174: upload.json, reduced to what `recordings list --json` reports. */
+function uploadOf(dir: string): { upload?: RecordingInfo["upload"] } {
+  const u = readUploadState(dir);
+  return u ? { upload: { state: u.state, s3Uri: u.s3Uri, at: u.at, bytes: u.bytes, ...(u.error ? { error: u.error } : {}) } } : {};
+}
 
 export function recordingsDir(): string {
   return join(home(), "recordings");
@@ -75,6 +82,8 @@ export interface RecordingInfo {
   /** Bytes on disk (every file in the directory). */
   bytes: number;
   dir: string;
+  /** #174: the last S3 upload attempt (upload.json), when there was one. */
+  upload?: Pick<UploadState, "state" | "s3Uri" | "at" | "bytes"> & { error?: string };
 }
 
 interface Open {
@@ -282,6 +291,7 @@ export class RecordingStore {
           maskFailed: !!m.maskFailed,
           bytes: dirBytes(dir),
           dir,
+          ...uploadOf(dir),
         });
       }
     }

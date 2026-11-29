@@ -35,6 +35,7 @@ import {
   type SessionMeta,
   TASK_LIMITS,
   TASKS_FEATURE,
+  RECORDING_UPLOAD_FEATURE,
   TasksLabelSchema,
   TasksListSchema,
   type TaskOutcome,
@@ -51,7 +52,13 @@ import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
 import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
-import { auditPath, configPath, saveConfig, taskIdleMs, type Config } from "./config";
+import { join } from "node:path";
+import { onRecordingUploadMessage } from "./recordings/ext-op";
+import { uploadRecording } from "./recordings/s3";
+import { findRecordingDir } from "./recordings/s3-cli";
+import { readS3Config } from "./recordings/s3-config";
+import { execRunner } from "./setup";
+import { auditPath, configPath, home, saveConfig, taskIdleMs, type Config } from "./config";
 import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
@@ -124,7 +131,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -190,6 +197,8 @@ export class Daemon {
   /** #171: masked step recordings streamed by the extension (RD1). */
   readonly recordings: RecordingStore;
   private recordMode: RecordMode = "off";
+  /** #174: auto-uploads in flight (tests await them). */
+  readonly uploads = new Set<Promise<void>>();
   private wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private ext: ExtConn | null = null;
   private pending = new Map<string, Pending>();
@@ -311,11 +320,28 @@ export class Daemon {
       if (stop.success) {
         const m = this.recordings.stop(stop.data);
         if (m) this.audit.event("recording.stopped", { recordingId: m.recordingId, session: m.sessionId, steps: m.stepCount, frames: m.frameCount, bytes: m.bytes.total, maskFailed: m.maskFailed }, { caller: "extension", session: m.sessionId });
+        if (m) void this.autoUpload(m.recordingId);
       }
     } catch (e) {
       this.log(`recording: ${(e as Error).message}`);
     }
     return true;
+  }
+
+  /** #174 (RD9): replay.s3.auto uploads a recording when it ends. Never forced; refusals and failures are audited. */
+  autoUpload(recordingId: string): Promise<void> {
+    const cfg = readS3Config();
+    if (!cfg.auto || !cfg.bucket) return Promise.resolve();
+    const dir = findRecordingDir(recordingId, this.recordings.root);
+    if (!dir) return Promise.resolve();
+    const done = uploadRecording(dir, { cfg, caller: "auto" }, { run: execRunner, audit: this.audit, checkedPath: join(home(), "replay-s3-checked.json") })
+      .then((r) => {
+        this.log(`uploaded recording ${r.id} to ${r.s3Uri}`);
+        for (const w of r.warnings) this.log(`recording upload: ${w}`);
+      })
+      .catch((e) => this.log(`recording upload ${recordingId}: ${(e as Error).message}`));
+    this.uploads.add(done);
+    return done.finally(() => this.uploads.delete(done));
   }
 
   /** RD12 / R5: the run id of a session, once callers can tag one. None yet. */
@@ -596,6 +622,8 @@ export class Daemon {
     // AD2/AD14: agents.* only on the current paired extension socket.
     if (this.ext?.ws === ws && this.agents.onExtMessage(msg, (m) => this.sendTo(ws, m))) return;
     if (this.ext?.ws === ws && this.onTasksMessage(ws, msg)) return;
+    // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
+    if (this.ext?.ws === ws && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
     switch (msg?.type) {
       case "ping":
