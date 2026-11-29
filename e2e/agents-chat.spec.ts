@@ -471,3 +471,78 @@ test("#172: a TabAgent tool row in the chat opens the Replay page at the step it
     await w.h.sw.evaluate(async () => (globalThis as any).__tabagent.updateSettings({ recordSessions: false }));
   }
 });
+
+test("#189: rename a session from the chat header and the panel; the name shows in the header, rail and Agents row, and an empty name resets it", async ({ w }) => {
+  const one = { pid: 4501, startedAt: 1_795_639_900_000, sid: "ffffffff-1111-4222-8333-444444444451" };
+  const two = { pid: 4502, startedAt: 1_795_639_800_000, sid: "ffffffff-1111-4222-8333-444444444452" };
+  w.claude.transcript(w.claude.dir, two.sid, [tx.title("Rename two"), tx.user("older session"), tx.assistant([tx.text("two")])]);
+  w.claude.transcript(w.claude.dir, one.sid, [tx.title("Rename one"), tx.user("newer session"), tx.assistant([tx.text("one")])]);
+  w.claude.agents([
+    claudeRecord(one.pid, one.startedAt, { cwd: w.claude.dir, sessionId: one.sid, name: "rename-one" }),
+    claudeRecord(two.pid, two.startedAt, { cwd: w.claude.dir, sessionId: two.sid, name: "rename-two" }),
+  ]);
+  const idOne = `claude:${one.pid}:${one.startedAt}`;
+  const idTwo = `claude:${two.pid}:${two.startedAt}`;
+  const pages: Page[] = [];
+  try {
+    const chat = await w.h.ctx.newPage();
+    pages.push(chat);
+    await chat.setViewportSize({ width: 1100, height: 760 });
+    await chat.goto(`${CHAT}?agent=${encodeURIComponent(idOne)}`);
+    await expect(chat.locator("#title")).toHaveText("Rename one", { timeout: 15_000 });
+    // Pencil in the header: Esc cancels.
+    await chat.locator("#renameBtn").click();
+    const input = chat.locator(".chat-head input[data-rename-input]");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Rename one");
+    await input.fill("Not this");
+    await input.press("Escape");
+    await expect(input).toHaveCount(0);
+    await expect(chat.locator("#title")).toHaveText("Rename one");
+    // Double-click on the title, Enter saves.
+    await chat.locator("#title").dblclick();
+    await input.fill("Quarterly taxes");
+    await input.press("Enter");
+    await expect(chat.locator("#title")).toHaveText("Quarterly taxes");
+    await expect(chat.locator(`#railList [data-rail-agent="${idOne}"]`)).toContainText("Quarterly taxes", { timeout: 15_000 });
+    // Stored on the bridge by Claude's session id.
+    await expect.poll(() => JSON.parse(readFileSync(join(w.h.home, "session-names.json"), "utf8")).names[`claude:${one.sid}`]).toBe("Quarterly taxes");
+    // A reload (and the 5 s list) keep it.
+    await chat.reload();
+    await expect(chat.locator("#title")).toHaveText("Quarterly taxes", { timeout: 15_000 });
+
+    // The panel's Agents row shows it; rename the other session from the panel pencil.
+    const panel = await w.h.openPanel();
+    pages.push(panel);
+    await panel.setViewportSize({ width: 320, height: 800 });
+    const rowOne = panel.locator(`#agents [data-agent-id="${idOne}"]`);
+    await expect(rowOne.locator(".agent-title")).toHaveText("Quarterly taxes", { timeout: 15_000 });
+    const rowTwo = panel.locator(`#agents [data-agent-id="${idTwo}"]`);
+    await rowTwo.hover();
+    await rowTwo.locator("button[data-rename]").click();
+    const pInput = rowTwo.locator("input[data-rename-input]");
+    await expect(pInput).toBeFocused();
+    await pInput.fill("Side project");
+    await pInput.press("Enter");
+    await expect(rowTwo.locator(".agent-title")).toHaveText("Side project", { timeout: 15_000 });
+    // The rename did not open the chat page.
+    expect(w.h.ctx.pages().filter((p) => p.url().includes(`agent=${encodeURIComponent(idTwo)}`))).toHaveLength(0);
+    await noHorizontalScroll(panel);
+    // The filter finds sessions by name.
+    await panel.mouse.move(0, 0);
+    await panel.getByLabel("Filter agents").fill("side");
+    await expect(panel.locator("#agents li.agent")).toHaveCount(1);
+    await expect(panel.locator("#agents li.agent .agent-title")).toHaveText("Side project");
+    await panel.getByLabel("Filter agents").press("Escape");
+    await expect(panel.locator("#agents li.agent")).toHaveCount(2);
+
+    // An empty name resets to the default title.
+    await chat.locator("#renameBtn").click();
+    await chat.locator(".chat-head input[data-rename-input]").fill("");
+    await chat.locator(".chat-head input[data-rename-input]").press("Enter");
+    await expect(chat.locator("#title")).toHaveText("Rename one", { timeout: 15_000 });
+    await expect(rowOne.locator(".agent-title")).toHaveText("Rename one", { timeout: 15_000 });
+  } finally {
+    for (const p of pages) await p.close().catch(() => {});
+  }
+});

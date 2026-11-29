@@ -30,7 +30,9 @@ test("side panel never scrolls horizontally with long content", async ({ h }) =>
     ...over,
   });
   const rows =
-    agentRowHtml(agentRowView(longAgent({ title: `A readable session title that goes on and on ${"z".repeat(90)}`, delivery: "channel" }), now), true) +
+    agentRowHtml(agentRowView(longAgent({ title: `A readable session title that goes on and on ${"z".repeat(90)}`, delivery: "channel", nameKey: "claude:abc", userName: `Renamed ${"r".repeat(70)}`, activeAt: now - 3_600_000 }), now), true, { now }) +
+    // #189: a row mid-rename (the inline input) with a long value.
+    agentRowHtml(agentRowView(longAgent({ id: "claude:3:3", nameKey: "claude:def" }), now), false, { now, editing: "e".repeat(80) }) +
     agentRowHtml(agentRowView(longAgent({ id: "claude:2:2", linked: false, canDriveTab: false, delivery: "none", remoteControlUrl: "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv" }), now), false) +
     agentRowHtml(agentRowView(longAgent({ id: "codex:t", vendor: "codex", name: null, delivery: "none", status: "error" }), now), false);
   const spawnLabel = agentRowView(longAgent({ linked: false, delivery: "none" }), now).spawnLabel!;
@@ -57,6 +59,13 @@ test("side panel never scrolls horizontally with long content", async ({ h }) =>
       // The selection preview (#92) is truncated in display, but must also wrap an unbroken run.
       document.getElementById("agentSelectionPreview")!.textContent = `“${long.slice(0, 79)}…”`;
       document.getElementById("agentComposerNote")!.textContent = "The tab URL is 2,001 characters; the limit is 2,000. Untick Share this tab to send without it.";
+      // #189: both filter rows, with long queries and counts.
+      for (const p of ["agent", "session"]) {
+        document.getElementById(`${p}FilterRow`)!.hidden = false;
+        (document.getElementById(`${p}Filter`) as HTMLInputElement).value = long;
+        document.getElementById(`${p}FilterClear`)!.hidden = false;
+        document.getElementById(`${p}FilterCount`)!.textContent = "12 of 345 sessions";
+      }
       document.querySelectorAll("details").forEach((d) => ((d as HTMLDetailsElement).open = true));
     },
     { long: LONG, rows, feed, spawnLabel },

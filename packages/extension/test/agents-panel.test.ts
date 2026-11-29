@@ -191,17 +191,52 @@ describe("agent rows (§7)", () => {
     expect(agentRowHtml(agentRowView(agent({ linked: true, canDriveTab: true }), NOW), false)).toContain("can drive tab");
   });
 
-  it("#137: sorts linked first, then most recent; collapses not-connected untitled sessions", () => {
+  it("#189: sorts by latest activity (newest first), busy pinned on top; #137 collapses not-connected untitled sessions", () => {
     const rows = [
       agent({ id: "claude:1:1", name: "old-untitled", startedAt: NOW - 9_000 }),
       agent({ id: "claude:2:2", name: "n-2", title: "Titled but not connected", startedAt: NOW - 1_000 }),
-      agent({ id: "claude:3:3", name: "linked-old", linked: true, delivery: "piggyback", startedAt: NOW - 99_000 }),
+      // Started long ago but active a moment ago: its transcript was just written.
+      agent({ id: "claude:3:3", name: "linked-old", linked: true, delivery: "piggyback", startedAt: NOW - 99_000, activeAt: NOW - 50 }),
       agent({ id: "codex:t", vendor: "codex", name: null, delivery: "queue", startedAt: NOW - 500 }),
       agent({ id: "claude:4:4", name: "new-untitled", startedAt: NOW - 100 }),
+      // Busy (running) beats any recent activity.
+      agent({ id: "claude:5:5", name: "busy-one", title: "Busy", linked: true, delivery: "channel", status: "busy", startedAt: NOW - 500_000 }),
     ].map((a) => agentRowView(a, NOW));
     const g = groupAgents(rows);
-    expect(g.main.map((v) => v.id)).toEqual(["claude:3:3", "codex:t", "claude:2:2"]);
+    expect(g.main.map((v) => v.id)).toEqual(["claude:5:5", "claude:3:3", "codex:t", "claude:2:2"]);
     expect(g.other.map((v) => v.id)).toEqual(["claude:4:4", "claude:1:1"]);
+  });
+
+  it("#189: a session awaiting an approval is pinned like a running one", () => {
+    const rows = [agent({ id: "claude:1:1", title: "Fresh", startedAt: NOW - 10 }), agent({ id: "claude:2:2", title: "Waiting", startedAt: NOW - 90_000 })];
+    const views = rows.map((a) => agentRowView(a, NOW, { awaiting: a.id === "claude:2:2" }));
+    expect(groupAgents(views).main.map((v) => v.id)).toEqual(["claude:2:2", "claude:1:1"]);
+  });
+
+  it("#189: a renamed session shows the user's name, keeps the default for reset, and offers the pencil", () => {
+    const v = agentRowView(agent({ title: "Generated title", nameKey: "claude:abc", userName: "My <work>" }), NOW);
+    expect(v.title).toBe("My <work>");
+    expect(v.defaultTitle).toBe("Generated title");
+    expect(v.titled).toBe(true);
+    const html = agentRowHtml(v, false, { now: NOW });
+    expect(html).toContain("My &lt;work&gt;");
+    expect(html).toContain('data-rename="claude:abc"');
+    expect(html).toContain('data-rename-name="claude:abc"');
+    expect(html).toContain("active 5m ago");
+    // Editing: the input replaces the name and the pencil.
+    const editing = agentRowHtml(v, false, { now: NOW, editing: "typed" });
+    expect(editing).toContain('data-rename-input="claude:abc"');
+    expect(editing).toContain('value="typed"');
+    expect(editing).not.toContain('data-rename="claude:abc"');
+    // An older bridge sends no key: no rename offered.
+    expect(agentRowHtml(agentRowView(agent(), NOW), false)).not.toContain("data-rename");
+  });
+
+  it("#189: list HTML follows a held order when given one", () => {
+    const rows = [agent({ id: "claude:1:1", title: "A", startedAt: NOW - 10 }), agent({ id: "claude:2:2", title: "B", startedAt: NOW - 20 })].map((a) => agentRowView(a, NOW));
+    const ids = (html: string) => [...html.matchAll(/data-agent-id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids(agentListHtml(rows, null, false))).toEqual(["claude:1:1", "claude:2:2"]);
+    expect(ids(agentListHtml(rows, null, false, { order: ["claude:2:2", "claude:1:1"] }))).toEqual(["claude:2:2", "claude:1:1"]);
   });
 
   it("#137: list HTML puts collapsed sessions under an 'N other sessions' disclosure, open when asked or when one is selected", () => {

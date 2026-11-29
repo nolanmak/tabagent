@@ -95,7 +95,11 @@ test("session rows with long labels and tab titles do not overflow at 320px", as
   const panel = await h.openPanel();
   await panel.setViewportSize({ width: 320, height: 900 });
   const long = `A very long tab title https://www.example-really-long-subdomain-name.co.uk/${"x".repeat(120)}`;
-  const html = sessionRowHtml(sessionView({ id: "s", label: `label-${"y".repeat(80)}`, color: "purple", cap: "full", lastUsed: 0, tabs: 3, tabIds: [1, 2, 3], active: 3 }, { 1: long, 2: long, 3: long }));
+  const base = { id: "s", label: `label-${"y".repeat(80)}`, color: "purple", cap: "full", lastUsed: Date.now() - 7_200_000, tabs: 3, tabIds: [1, 2, 3], active: 3 };
+  // #189: a renamed row (name, label and "active 2h ago" in the meta line) and a row mid-rename.
+  const html =
+    sessionRowHtml(sessionView(base, { 1: long, 2: long, 3: long }, true, { names: { [`client:${base.label}`]: `Renamed ${"n".repeat(80)}` } }), true, { now: Date.now() }) +
+    sessionRowHtml(sessionView({ ...base, id: "t" }, { 1: long }), false, { now: Date.now(), editing: "e".repeat(80) });
   await panel.evaluate((html) => (document.getElementById("sessions")!.innerHTML = html), html);
   const { scrollWidth, clientWidth } = await panel.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
   expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
