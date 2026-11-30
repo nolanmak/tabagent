@@ -123,3 +123,32 @@ run("#199: a second run id on the same session closes the first run's recording 
   // And B's closes on idle too.
   await expect.poll(() => ofRun(h, B)[0]?.endedAt ?? "", { timeout: 15_000 }).not.toBe("");
 });
+
+// #203: every call that completes while its session records writes a step, even when its frame capture
+// cannot finish. A fresh run-tagged REST session whose first call is nav.goto to a page that loads slowly
+// (3 s server delay) and then keeps its main thread busy, so the capture stalls past the router's hook
+// cut-off; the client ends the session right after the call answers. The recording still starts with the
+// nav.goto step (no frame, and why), written before the stop.
+run("#203: a slow first nav.goto whose capture stalls still gets its step before the session ends", async ({ h }) => {
+  await h.trustFixtures();
+  cli(h, ["config", "replay.record", "always"]);
+  await fetch(`http://127.0.0.1:${h.port}/v1/status`, { headers: { authorization: `Bearer ${h.daemon.cfg.secret}` } });
+  const RUN = "web:turn_lost-step";
+  const headers = { authorization: `Bearer ${h.daemon.cfg.secret}`, "content-type": "application/json", "x-tabagent-session": "jarvis-lost-step", "x-tabagent-run": RUN };
+  const r = await fetch(`http://127.0.0.1:${h.port}/v1/call/nav.goto`, { method: "POST", headers, body: JSON.stringify({ params: { url: `${h.A}/slow/recording-slow.html?ms=3000&busy=7000` } }) });
+  const body = (await r.json()) as any;
+  expect(body.ok, JSON.stringify(body)).toBe(true);
+  const end = await fetch(`http://127.0.0.1:${h.port}/v1/session/end`, { method: "POST", headers, body: "{}" });
+  expect(end.status).toBe(200);
+
+  await expect.poll(() => ofRun(h, RUN)[0]?.endedAt ?? "", { timeout: 20_000 }).not.toBe("");
+  const rec = ofRun(h, RUN);
+  expect(rec).toHaveLength(1);
+  const steps = store(h).get(rec[0].recordingId)!.steps;
+  expect(steps.map((s) => s.tool)).toEqual(["nav.goto"]);
+  expect(steps[0]).toMatchObject({ outcome: "ok", url: `${h.A}/slow/recording-slow.html`, runId: RUN });
+  // The capture could not finish in its budget: the step says so instead of carrying a picture.
+  expect(steps[0].frame).toBeUndefined();
+  expect(steps[0].frameSkipped).toBe("capture-failed");
+  expect(audit(h).find((e) => e.event === "recording.stopped" && e.data?.recordingId === rec[0].recordingId)?.data.steps).toBe(1);
+});
