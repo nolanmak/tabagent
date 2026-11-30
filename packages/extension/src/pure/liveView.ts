@@ -104,6 +104,60 @@ export function browserBadgeHtml(b: AgentBrowser | undefined): string {
 }
 
 // ---------------------------------------------------------------------------
+// #202: open the tab a session is using (view only: focusing a tab never changes who owns it)
+// ---------------------------------------------------------------------------
+
+export type BrowserTabItem = AgentBrowser["tabs"][number] & { active: boolean };
+
+/** The session's tabs for the pick list: the one it is on first (focusTab), then the rest newest first. */
+export function browserTabList(b: AgentBrowser | undefined): BrowserTabItem[] {
+  if (!b?.tabs.length) return [];
+  const lead = focusTab(b)!;
+  const rest = b.tabs.filter((t) => t.tabId !== lead.tabId).reverse();
+  return [{ ...lead, active: true }, ...rest.map((t) => ({ ...t, active: false }))];
+}
+
+/** What a click opens: the picked tab while the session still has it, else (no pick) the tab it is on. */
+export function openTabTarget(b: AgentBrowser | undefined, tabId?: number): AgentBrowser["tabs"][number] | undefined {
+  if (!b) return undefined;
+  return tabId == null ? focusTab(b) : b.tabs.find((t) => t.tabId === tabId);
+}
+
+export const TAB_CLOSED = "Tab closed";
+
+/**
+ * The note after ui.focusTab, or null when the tab came to the front. The worker answers "Tab closed" for a tab
+ * that is gone, and "not a TabAgent session tab" once its session already dropped it: both mean the same here.
+ */
+export function openTabNote(res: { ok?: boolean; error?: unknown; [k: string]: unknown } | undefined | null): string | null {
+  if (res?.ok) return null;
+  const err = typeof res?.error === "string" ? res.error : "";
+  if (err === TAB_CLOSED || err.endsWith("is not a TabAgent session tab")) return TAB_CLOSED;
+  return err ? `Could not open the tab: ${err}` : "Could not open the tab";
+}
+
+const openLabel = (title: string) => `Open ${title} tab`;
+
+/**
+ * The badge as a button that brings the session's tab to the front, plus (several tabs) a toggle for a list of
+ * every tab by title. `key` names the row for the toggle (the agent id); `menuOpen` shows the list. Titles are
+ * page data: always escaped. A busy badge with no tab yet stays plain (nothing to open).
+ */
+export function browserOpenHtml(b: AgentBrowser | undefined, key: string, menuOpen: boolean): string {
+  const badge = browserBadgeHtml(b);
+  const target = openTabTarget(b);
+  if (!badge || !b || !target) return badge;
+  const open = `<button type="button" class="browser-open" data-open-tab="${Number(target.tabId)}" aria-label="${esc(openLabel(target.title))}">${badge}</button>`;
+  if (b.tabs.length < 2) return open;
+  const toggle = `<button type="button" class="browser-tabs-toggle" data-tabs-menu="${esc(key)}" aria-expanded="${menuOpen}" aria-label="Show this session's tabs" title="Show this session's tabs">▾</button>`;
+  if (!menuOpen) return open + toggle;
+  const items = browserTabList(b)
+    .map((t) => `<button type="button" class="browser-tab-item${t.active ? " active" : ""}" data-open-tab="${Number(t.tabId)}" aria-label="${esc(openLabel(t.title))}" title="${esc(t.url || t.title)}"${t.active ? ' aria-current="true"' : ""}>${esc(t.title)}</button>`)
+    .join("");
+  return `${open}${toggle}<span class="browser-tab-list" role="group" aria-label="This session's tabs">${items}</span>`;
+}
+
+// ---------------------------------------------------------------------------
 // The live view strip (chat page): off -> starting -> live, or ended / unavailable
 // ---------------------------------------------------------------------------
 
@@ -188,7 +242,9 @@ export function liveStripHtml(s: LiveState, b: AgentBrowser | undefined): string
     b.tabs.length > 1
       ? `<select class="live-pick" data-live-pick aria-label="Tab to watch">${b.tabs.map((t) => `<option value="${t.tabId}"${t.tabId === s.tabId ? " selected" : ""}>${esc(t.title.slice(0, 80))}</option>`).join("")}</select>`
       : `<span class="live-title" title="${esc(cur?.url ?? "")}">${esc(cur?.title ?? "")}</span>`;
-  const head = `<div class="live-head"><button type="button" class="live-toggle" data-live-toggle aria-expanded="${s.open}" aria-controls="liveBody"><span class="live-label">Live view</span></button>${dot}<span class="live-state" role="status">${esc(words)}</span>${picker}${s.open ? `<button type="button" class="link live-expand" data-live-expand aria-pressed="${s.expanded}">${s.expanded ? "Smaller" : "Larger"}</button>` : ""}</div>`;
+  // #202: bring the watched tab to the front (view only; the agent keeps it).
+  const openBtn = cur ? `<button type="button" class="link live-open" data-open-tab="${Number(cur.tabId)}" aria-label="${esc(openLabel(cur.title))}">Open tab</button>` : "";
+  const head = `<div class="live-head"><button type="button" class="live-toggle" data-live-toggle aria-expanded="${s.open}" aria-controls="liveBody"><span class="live-label">Live view</span></button>${dot}<span class="live-state" role="status">${esc(words)}</span>${picker}${openBtn}${s.open ? `<button type="button" class="link live-expand" data-live-expand aria-pressed="${s.expanded}">${s.expanded ? "Smaller" : "Larger"}</button>` : ""}</div>`;
   if (!s.open) return `<div class="live-strip collapsed">${head}</div>`;
   const showImg = s.state === "live" || s.state === "starting";
   const body = `<div id="liveBody" class="live-body"><img id="liveImg" class="live-img" alt="${esc(cur ? `Live view of ${cur.title}` : "Live view")}" data-live-expand${showImg ? "" : " hidden"} />${showImg ? "" : `<div class="live-empty muted small">${esc(words)}</div>`}</div>`;
