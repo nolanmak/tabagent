@@ -42,6 +42,9 @@ the same version (see [docs/release.md](docs/release.md)).
   the meantime lost it; the step is now written with no picture (`frameSkipped: capture-failed`), and a
   recording closes only after the steps already on their way
   ([#203](https://github.com/nolanmak/tabagent/issues/203)).
+- Fewer steps without a picture on a busy computer: a frame capture that gets no answer within a second
+  is asked again once, which Chrome answers at once. Nothing is brought to the front
+  ([#207](https://github.com/nolanmak/tabagent/issues/207)).
 
 ### Replay page (#172)
 
