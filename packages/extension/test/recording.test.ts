@@ -2,8 +2,8 @@
 // the 2-per-second cap (RD5), mask geometry (RD3), and the recorder that streams steps to the bridge.
 import { describe, expect, it } from "vitest";
 import { MASKING_VERSION, RECORDING_IDLE_DEFAULT_MS, type NotRecordedReason } from "@tabagent/protocol";
-import { createRecorder, type ActiveRecording, type CaptureResult, type RecorderDeps } from "../src/background/recorder";
-import { coverBoxes, FrameRate, MASK_PAD, notRecordedReason, placeholderText, planFrame, recordingWanted } from "../src/pure/recording";
+import { createRecorder, RECORD_CAPTURE_MS, type ActiveRecording, type CaptureResult, type RecorderDeps } from "../src/background/recorder";
+import { CAPTURE_NUDGE_MS, captureWithNudge, coverBoxes, FrameRate, MASK_PAD, notRecordedReason, placeholderText, planFrame, recordingWanted } from "../src/pure/recording";
 import { BADGE, badgeState } from "../src/background/badge";
 import { sessionRowHtml, sessionView } from "../src/pure/sessionsView";
 import { migrateSettings, settingsAuditEvents } from "../src/background/settingsModel";
@@ -54,6 +54,130 @@ describe("FrameRate (RD5: at most 2 frames per second per tab)", () => {
     let n = 0;
     for (let t = 0; t < 1000; t += 100) if (r.take(5, t)) n++;
     expect(n).toBe(2);
+  });
+});
+
+// #207: on a loaded Linux box a capture of a background tab now and then never answers. A second request
+// after a nudge answers, so the recorder asks again once instead of spending the whole frame budget waiting.
+describe("captureWithNudge (#207)", () => {
+  /** A capture that settles only when told to. */
+  function pending<T>() {
+    let resolve!: (v: T) => void, reject!: (e: unknown) => void;
+    const p = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+    return { p, resolve, reject };
+  }
+  /** A wait the test fires by hand. */
+  function manualWait() {
+    const waits: { ms: number; fire: () => void }[] = [];
+    const wait = (ms: number) => new Promise<void>((r) => waits.push({ ms, fire: r }));
+    return { waits, wait };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("returns a capture that answers in time, without a nudge or a second request", async () => {
+    const caps: string[] = [];
+    const nudges: number[] = [];
+    const w = manualWait();
+    const r = await captureWithNudge(
+      async () => (caps.push("cap"), "A"),
+      async () => void nudges.push(1),
+      w.wait,
+    );
+    expect(r).toBe("A");
+    expect(caps).toEqual(["cap"]);
+    expect(nudges).toEqual([]);
+  });
+
+  it("past the nudge delay: nudges, asks again, and the second answer wins", async () => {
+    const first = pending<string>();
+    const order: string[] = [];
+    const w = manualWait();
+    let n = 0;
+    const out = captureWithNudge(
+      () => (order.push(`cap${++n}`), n === 1 ? first.p : Promise.resolve("second")),
+      async () => void order.push("nudge"),
+      w.wait,
+    );
+    await tick();
+    expect(w.waits.map((x) => x.ms)).toEqual([CAPTURE_NUDGE_MS]);
+    w.waits[0].fire();
+    expect(await out).toBe("second");
+    expect(order).toEqual(["cap1", "nudge", "cap2"]);
+  });
+
+  it("the first request still wins when it answers after the nudge", async () => {
+    const first = pending<string>();
+    const second = pending<string>();
+    const w = manualWait();
+    let n = 0;
+    const out = captureWithNudge(() => (++n === 1 ? first.p : second.p), async () => {}, w.wait);
+    await tick();
+    w.waits[0].fire();
+    await tick();
+    first.resolve("first");
+    expect(await out).toBe("first");
+    second.resolve("late");
+  });
+
+  it("one request failing after the nudge waits for the other", async () => {
+    const first = pending<string>();
+    const w = manualWait();
+    let n = 0;
+    const out = captureWithNudge(() => (++n === 1 ? first.p : Promise.reject(new Error("busy"))), async () => {}, w.wait);
+    await tick();
+    w.waits[0].fire();
+    await tick();
+    first.resolve("first");
+    expect(await out).toBe("first");
+  });
+
+  it("both requests failing rejects with the first request's error", async () => {
+    const first = pending<string>();
+    const w = manualWait();
+    let n = 0;
+    const out = captureWithNudge(() => (++n === 1 ? first.p : Promise.reject(new Error("second failed"))), async () => {}, w.wait);
+    await tick();
+    w.waits[0].fire();
+    await tick();
+    first.reject(new Error("first failed"));
+    await expect(out).rejects.toThrow("first failed");
+  });
+
+  it("a capture that fails before the nudge delay rejects at once (no second request)", async () => {
+    let n = 0;
+    const w = manualWait();
+    await expect(captureWithNudge(() => (n++, Promise.reject(new Error("detached"))), async () => {}, w.wait)).rejects.toThrow("detached");
+    expect(n).toBe(1);
+  });
+
+  it("a nudge that fails still asks again", async () => {
+    const first = pending<string>();
+    const w = manualWait();
+    let n = 0;
+    const out = captureWithNudge(
+      () => (++n === 1 ? first.p : Promise.resolve("second")),
+      async () => {
+        throw new Error("emulation not allowed");
+      },
+      w.wait,
+    );
+    await tick();
+    w.waits[0].fire();
+    expect(await out).toBe("second");
+  });
+
+  it("asks again only once, and the nudge delay leaves most of the frame budget for the second request", async () => {
+    const w = manualWait();
+    let n = 0;
+    const out = captureWithNudge(() => (n++, new Promise<string>(() => {})), async () => {}, w.wait);
+    await tick();
+    w.waits[0].fire();
+    await tick();
+    await tick();
+    expect(n).toBe(2);
+    expect(w.waits).toHaveLength(1);
+    expect(CAPTURE_NUDGE_MS * 2).toBeLessThanOrEqual(RECORD_CAPTURE_MS);
+    void out;
   });
 });
 

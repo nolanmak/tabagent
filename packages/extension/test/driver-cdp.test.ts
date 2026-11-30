@@ -279,6 +279,63 @@ describe("CdpDriver actions (#7)", () => {
   });
 });
 
+// #207: on a loaded Linux box a recording capture of a background tab now and then never answers.
+describe("CdpDriver captureViewport (#207)", () => {
+  /** The first Page.captureScreenshot never answers; later ones answer with "BBBB". */
+  function stalling(f: ReturnType<typeof fake>) {
+    const send = f.tab.send;
+    let caps = 0;
+    f.tab.send = async (m: string, p: any = {}, sid?: string) => {
+      if (m === "Page.captureScreenshot" && ++caps === 1) {
+        f.calls.push({ m, p, sid });
+        return new Promise(() => {});
+      }
+      if (m === "Page.captureScreenshot") {
+        f.calls.push({ m, p, sid });
+        return { data: "BBBB" };
+      }
+      return send(m, p, sid);
+    };
+  }
+  const methods = (f: ReturnType<typeof fake>) => f.calls.map((c) => c.m).filter((m) => m.startsWith("Page.capture") || m.startsWith("Emulation."));
+
+  it("a capture that answers is returned as is, with no emulation change (the page sees nothing)", async () => {
+    const f = fake();
+    expect(await f.drv.captureViewport()).toBe("AAAA");
+    expect(methods(f)).toEqual(["Page.captureScreenshot"]);
+    expect(f.calls.find((c) => c.m === "Page.captureScreenshot")!.p).toEqual({ format: "png", fromSurface: true });
+  });
+
+  it("a stalled capture of a tab that was never woken: focus emulation on (Chrome draws a new frame), then asks again", async () => {
+    const f = fake();
+    f.drv.captureNudgeMs = 5;
+    stalling(f);
+    expect(await f.drv.captureViewport()).toBe("BBBB");
+    expect(methods(f)).toEqual(["Page.captureScreenshot", "Emulation.setFocusEmulationEnabled", "Page.captureScreenshot"]);
+    expect(f.calls.filter((c) => c.m === "Emulation.setFocusEmulationEnabled").map((c) => c.p.enabled)).toEqual([true]);
+  });
+
+  it("a stalled capture of a woken tab toggles focus emulation off and on, and leaves it on", async () => {
+    const f = fake();
+    await f.drv.snapshot({}); // wakes the tab
+    f.calls.length = 0;
+    f.drv.captureNudgeMs = 5;
+    stalling(f);
+    expect(await f.drv.captureViewport()).toBe("BBBB");
+    expect(f.calls.filter((c) => c.m === "Emulation.setFocusEmulationEnabled").map((c) => c.p.enabled)).toEqual([false, true]);
+    // The tab counts as woken still: the next read does not wake it again.
+    f.calls.length = 0;
+    await f.drv.snapshot({});
+    expect(f.calls.some((c) => c.m === "Emulation.setFocusEmulationEnabled")).toBe(false);
+  });
+
+  it("a capture refused because the user cancelled debugging fails at once", async () => {
+    const f = fake();
+    f.tab.cancelByUser();
+    await expect(f.drv.captureViewport()).rejects.toMatchObject({ code: "DEBUGGER_DETACHED" });
+  });
+});
+
 describe("CdpDriver screenshot (#8)", () => {
   it("target=ref clips to the element's box in page coordinates", async () => {
     const f = fake();
