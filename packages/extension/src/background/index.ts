@@ -1044,6 +1044,8 @@ chrome.runtime.onInstalled.addListener(() => bridge.connect());
   checkYoloExpiry,
   advanceClock: (ms: number) => setSettingsClockOffset(ms),
   activeRecordings: () => recorder.activeSessions(),
+  /** #207 OT1 spike: the recorder's masked capture of a tab, as a step would take it. */
+  recordFrame: (tabId: number, url: string) => captureMaskedFrame(tabId, url),
   recordingFor: (id: string) => recordingFor(id).on,
   sessionNames: () => sessionNames(),
   /** #189 e2e: drop the worker's copy of the names, so only the bridge can bring them back. */

@@ -14,6 +14,7 @@ import { baselines, refTable } from "./refstore";
 import type { RefTable, RefTarget } from "./refs";
 import { marksInView, planCapture, type Metrics, type Target } from "./screenshot-plan";
 import { closedShadowMasks, type CdpNode } from "../pagelib/recordMask";
+import { CAPTURE_NUDGE_MS, captureWithNudge } from "../pure/recording";
 import { getSettings, liteForUrl } from "./settings";
 import { render, type FrameTree, type RefSource, type RenderResult, type AXNode } from "./snapshot";
 import { capMatches, toMatches, type FindMatch, type FindSpec } from "./wait";
@@ -717,12 +718,36 @@ export class CdpDriver implements Driver {
     return this.tab.pagelibValue(this.tab.mainKey(), name, []);
   }
 
-  /** #171: a PNG of the viewport for the recorder. It is masked in the worker before it goes anywhere. */
+  /** #207: how long captureViewport waits before it nudges the tab and asks again (tests shorten it). */
+  captureNudgeMs = CAPTURE_NUDGE_MS;
+
+  /**
+   * #171: a PNG of the viewport for the recorder. It is masked in the worker before it goes anywhere.
+   *
+   * #207: on a loaded Linux box a capture of a tab that is not on screen now and then never answers. Past
+   * captureNudgeMs the tab is nudged with focus emulation (switched on, or off and on again when the tab is
+   * already woken): a visibility change Chrome answers with a new frame, without bringing the tab or its
+   * window forward (D10). Then it asks again, and the first answer wins. A capture that answers in time
+   * changes nothing the page can see.
+   */
   async captureViewport(): Promise<string> {
     await this.tab.ensure();
     this.tab.assertNoDialog();
-    const r = await this.tab.guard(this.tab.send<{ data: string }>("Page.captureScreenshot", { format: "png", fromSurface: true }));
+    const r = await captureWithNudge(
+      () => this.tab.guard(this.tab.send<{ data: string }>("Page.captureScreenshot", { format: "png", fromSurface: true })),
+      () => this.nudgeFrame(),
+      (ms) => sleep(ms) as Promise<void>,
+      this.captureNudgeMs,
+    );
     return r.data;
+  }
+
+  /** #207: make Chrome draw a new frame for a hidden tab. The tab stays woken afterwards (see wake). */
+  private async nudgeFrame() {
+    const seq = this.tab.attachSeq ?? 0;
+    if (this.wokeSeq === seq) await this.tab.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
+    await this.tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    this.wokeSeq = seq;
   }
 
   /** #8: D30 result; overlay hidden during capture (D40); marks label only refs from the shared table. */
