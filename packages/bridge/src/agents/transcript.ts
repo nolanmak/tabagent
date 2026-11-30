@@ -20,12 +20,12 @@ export const APPEND_READ_MAX = 4 * 1024 * 1024;
 
 const TRUNCATED = "\n… (truncated)";
 
-function clip(s: string, max: number): string {
+export function clip(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + TRUNCATED : s;
 }
 
 /** Drop control characters other than tab and newline. */
-function clean(s: string): string {
+export function clean(s: string): string {
   return s.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\r\n?/g, "\n");
 }
 
@@ -243,6 +243,9 @@ export function parseCursor(c: string | undefined): number | null | undefined {
 // File adapter: byte-offset readers
 // ---------------------------------------------------------------------------
 
+/** One raw transcript line at a byte offset as entries (Claude: normalizeLine; Codex: normalizeCodexLine). */
+export type LineNormalizer = (line: Buffer | string, offset: number) => AgentEntry[];
+
 export interface HistoryPage {
   /** Oldest first. */
   entries: AgentEntry[];
@@ -255,7 +258,8 @@ export interface HistoryPage {
  * Up to about `limit` entries from the lines ending before byte `before` (default: the end of the file),
  * reading backwards. A line is never split across pages, so a page may hold a few more than `limit`.
  */
-export async function readHistoryPage(path: string, o: { before?: number; limit: number; chunk?: number; scanMax?: number }): Promise<HistoryPage> {
+export async function readHistoryPage(path: string, o: { before?: number; limit: number; chunk?: number; scanMax?: number; normalize?: LineNormalizer }): Promise<HistoryPage> {
+  const normalize = o.normalize ?? normalizeLine;
   const chunk = o.chunk ?? HISTORY_CHUNK;
   const scanMax = o.scanMax ?? HISTORY_SCAN_MAX;
   const fh = await open(path, "r");
@@ -275,7 +279,7 @@ export async function readHistoryPage(path: string, o: { before?: number; limit:
         oversize = false;
         return;
       }
-      const e = normalizeLine(buf, offset);
+      const e = normalize(buf, offset);
       if (e.length) {
         lines.push(e);
         count += e.length;

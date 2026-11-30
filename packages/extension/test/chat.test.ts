@@ -166,7 +166,9 @@ describe("header, composer mode and the not-connected card", () => {
   });
 
   it("history error words", () => {
-    expect(historyErrorText({ code: "UNSUPPORTED", detail: "" })).toContain("History isn't available for Codex yet");
+    // #201: Codex has history now, so nothing names it as unsupported.
+    expect(historyErrorText({ code: "UNSUPPORTED", detail: "" })).toBe("History isn't available for this session.");
+    expect(historyErrorText({ code: "UNSUPPORTED", detail: "" })).not.toContain("Codex");
     expect(historyErrorText({ code: "NO_TRANSCRIPT", detail: "" })).toContain("No conversation found");
     expect(historyErrorText({ code: "AGENT_GONE", detail: "" })).toContain("no longer running");
     expect(historyErrorText({ code: "TIMEOUT", detail: "slow" })).toBe("Couldn't load the conversation: slow");

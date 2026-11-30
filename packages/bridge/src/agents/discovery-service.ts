@@ -1,6 +1,7 @@
 // Discovery I/O (spec §5): `claude agents --json` and the Codex app-server. Decisions live in discovery.ts.
 import { execFile } from "node:child_process";
 import type { Agent, AgentSources } from "@tabagent/protocol";
+import { RolloutFinder } from "./codex-transcript";
 import { CodexRpc, defaultCodexSocket, loadedThreadIds, readThread } from "./codex";
 import { codexThreadToAgent, mergeAgents, parseAgentId, parseClaudeAgents, toAgent, type AgentBase, type LinkOf } from "./discovery";
 import { RemoteControlReader } from "./remote";
@@ -22,6 +23,8 @@ export interface DiscoveryOpts {
   claudeProjectsDir?: string;
   /** #151: Claude session records, for Remote Control URLs; default $TABAGENT_CLAUDE_SESSIONS_DIR, else ~/.claude/sessions. */
   claudeSessionsDir?: string;
+  /** #201: Codex home, for thread rollouts (chat history); default $CODEX_HOME, else ~/.codex. */
+  codexHome?: string;
 }
 
 export interface AgentList {
@@ -53,6 +56,7 @@ export class AgentDiscovery {
   linkOf: LinkOf;
   private titles: TitleReader;
   private remote: RemoteControlReader;
+  private rollouts: RolloutFinder;
 
   constructor(o: DiscoveryOpts = {}) {
     this.claudeBin = o.claudeBin ?? defaultClaudeBin();
@@ -64,18 +68,25 @@ export class AgentDiscovery {
     this.linkOf = o.linkOf ?? (() => null);
     this.titles = new TitleReader({ projectsDir: o.claudeProjectsDir });
     this.remote = new RemoteControlReader({ sessionsDir: o.claudeSessionsDir });
+    this.rollouts = new RolloutFinder({ codexHome: o.codexHome });
   }
 
   /**
-   * #151: the transcript of a Claude session in the current (cached) list. Only listed sessions are ever
-   * read, so a page can never name an arbitrary path. null when the agent is not listed or has no transcript.
+   * #151: the transcript of a session in the current (cached) list: a Claude session's JSONL, or (#201) a Codex
+   * thread's rollout. Only listed sessions are ever read, so a page can never name an arbitrary path. `path` is
+   * null when the agent is not listed or has no transcript yet.
    */
-  async transcriptOf(id: string): Promise<{ listed: boolean; path: string | null }> {
+  async transcriptOf(id: string): Promise<{ listed: boolean; path: string | null; vendor?: "claude" | "codex" }> {
     const l = await this.sources();
     const hit = l.lists.flat().find((a) => a.id === id);
     if (!hit) return { listed: false, path: null };
-    if (hit.vendor !== "claude" || !hit.sessionId) return { listed: true, path: null };
-    return { listed: true, path: transcriptPath(this.titles.projectsDir, hit.cwd, hit.sessionId) };
+    if (hit.vendor === "codex") {
+      const p = parseAgentId(hit.id);
+      const path = p?.vendor === "codex" ? await this.rollouts.find(p.threadId, hit.startedAt || undefined) : null;
+      return { listed: true, path, vendor: "codex" };
+    }
+    if (!hit.sessionId) return { listed: true, path: null, vendor: "claude" };
+    return { listed: true, path: transcriptPath(this.titles.projectsDir, hit.cwd, hit.sessionId), vendor: "claude" };
   }
 
   /** Cached for display only; concurrent callers share one run. A send never uses this (AD3). */
