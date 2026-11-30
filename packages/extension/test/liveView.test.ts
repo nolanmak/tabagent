@@ -2,8 +2,8 @@
 // strip (state machine and HTML). Pure view logic.
 import { describe, expect, it } from "vitest";
 import { AgentBrowserSchema, BROWSER_BUSY_WINDOW_MS, type Agent, type AgentBrowser } from "@tabagent/protocol";
-import { activityReducer, agentActiveAt, agentBrowser, browserBadgeHtml, enrichAgents, initialActivity, initialLive, liveReducer, liveStripHtml, liveWant, type ActivityState } from "../src/pure/liveView";
-import { agentRowHtml, agentRowView } from "../src/pure/agents";
+import { activityReducer, agentActiveAt, agentBrowser, browserBadgeHtml, browserOpenHtml, browserTabList, enrichAgents, initialActivity, initialLive, liveReducer, liveStripHtml, liveWant, openTabNote, openTabTarget, TAB_CLOSED, type ActivityState } from "../src/pure/liveView";
+import { agentListHtml, agentRowHtml, agentRowView } from "../src/pure/agents";
 import { chatRailHtml } from "../src/pure/chat";
 
 const NOW = 1_800_000_000_000;
@@ -144,6 +144,106 @@ describe("browserBadgeHtml", () => {
     const idle = agent({ browser: busy({ busy: false }) });
     expect(agentRowHtml(agentRowView(idle, NOW), false)).toContain("1 tab");
     expect(agentRowHtml(agentRowView(agent(), NOW), false)).not.toContain("browser-badge");
+  });
+});
+
+describe("#202 open the tab a session is using", () => {
+  const three = (over: Partial<AgentBrowser> = {}): AgentBrowser => ({
+    tabs: [
+      { tabId: 1, title: "One", url: "https://one.example/" },
+      { tabId: 2, title: "Two <b>", url: "https://two.example/" },
+      { tabId: 3, title: "Three", url: "https://three.example/" },
+    ],
+    activeTabId: 2,
+    busy: false,
+    ...over,
+  });
+
+  it("browserTabList: the active tab first, then the rest most recent first", () => {
+    expect(browserTabList(three()).map((t) => [t.tabId, t.active])).toEqual([
+      [2, true],
+      [3, false],
+      [1, false],
+    ]);
+  });
+  it("browserTabList: without an active tab the newest leads; no tabs or no browser is empty", () => {
+    expect(browserTabList(three({ activeTabId: undefined })).map((t) => [t.tabId, t.active])).toEqual([
+      [3, true],
+      [2, false],
+      [1, false],
+    ]);
+    expect(browserTabList(three({ tabs: [] }))).toEqual([]);
+    expect(browserTabList(undefined)).toEqual([]);
+  });
+
+  it("openTabTarget: the badge goes to the active tab, else the newest", () => {
+    expect(openTabTarget(three())?.tabId).toBe(2);
+    expect(openTabTarget(three({ activeTabId: undefined }))?.tabId).toBe(3);
+  });
+  it("openTabTarget: a picked tab still in the session is the target", () => {
+    expect(openTabTarget(three(), 1)?.tabId).toBe(1);
+  });
+  it("openTabTarget: a closed tab (gone from the list), no tabs or no browser: nothing to open", () => {
+    expect(openTabTarget(three(), 99)).toBeUndefined();
+    expect(openTabTarget(three({ tabs: [], activeTabId: undefined }))).toBeUndefined();
+    expect(openTabTarget(undefined)).toBeUndefined();
+  });
+
+  it("openTabNote: a focused tab says nothing; a closed or released tab says Tab closed", () => {
+    expect(openTabNote({ ok: true, tabId: 2 })).toBeNull();
+    expect(openTabNote({ error: "Tab closed" })).toBe(TAB_CLOSED);
+    expect(TAB_CLOSED).toBe("Tab closed");
+    expect(openTabNote({ error: "Tab 2 is not a TabAgent session tab" })).toBe(TAB_CLOSED);
+  });
+  it("openTabNote: any other failure, or no reply, is reported", () => {
+    expect(openTabNote({ error: "Invalid tab id" })).toBe("Could not open the tab: Invalid tab id");
+    expect(openTabNote(undefined)).toBe("Could not open the tab");
+  });
+
+  it("browserOpenHtml: the badge is a button that opens the active tab, labelled and escaped", () => {
+    const html = browserOpenHtml(three(), "claude:1:1", false);
+    expect(html).toMatch(/<button type="button" class="browser-open" data-open-tab="2" aria-label="Open Two &lt;b&gt; tab"/);
+    expect(html).toContain("3 tabs");
+    expect(html).not.toContain("<b>");
+  });
+  it("browserOpenHtml: one tab has no tab list toggle", () => {
+    const html = browserOpenHtml(busy(), "a", false);
+    expect(html).toContain('data-open-tab="12"');
+    expect(html).toContain("Working in browser");
+    expect(html).not.toContain("data-tabs-menu");
+  });
+  it("browserOpenHtml: several tabs get a toggle; open, it lists every tab by title", () => {
+    const closed = browserOpenHtml(three(), "claude:1:1", false);
+    expect(closed).toContain('data-tabs-menu="claude:1:1"');
+    expect(closed).toContain('aria-expanded="false"');
+    expect(closed).not.toContain("browser-tab-list");
+    const open = browserOpenHtml(three(), "claude:1:1", true);
+    expect(open).toContain('aria-expanded="true"');
+    const ids = [...open.matchAll(/class="browser-tab-item[^"]*" data-open-tab="(\d+)"/g)].map((m) => Number(m[1]));
+    expect(ids).toEqual([2, 3, 1]);
+    expect(open).toContain('aria-label="Open One tab"');
+    expect(open).toContain(">Two &lt;b&gt;<");
+    expect(open).toContain('aria-current="true"');
+  });
+  it("browserOpenHtml: busy with no tabs yet is the plain badge (nothing to open); no browser is empty", () => {
+    const html = browserOpenHtml({ tabs: [], busy: true }, "a", false);
+    expect(html).toContain("Working in browser");
+    expect(html).not.toContain("<button");
+    expect(browserOpenHtml(undefined, "a", false)).toBe("");
+  });
+  it("the side panel row opens the tab; the menu is open only on the asked row", () => {
+    const a = agent({ browser: three() });
+    const b = agent({ id: "claude:5:5", tabagentSessionId: "x", browser: three() });
+    const html = agentListHtml([agentRowView(a, NOW), agentRowView(b, NOW)], null, false, { tabsOpen: a.id });
+    expect(html).toContain('data-open-tab="2"');
+    expect(html.match(/browser-tab-list/g)).toHaveLength(1);
+    expect(agentRowHtml(agentRowView(a, NOW), false)).not.toContain("browser-tab-list");
+  });
+  it("the chat page's live strip has an Open tab button for the watched tab", () => {
+    const s = liveReducer(initialLive, { type: "agent", browser: three() });
+    const html = liveStripHtml(s, three());
+    expect(html).toContain('data-open-tab="2"');
+    expect(html).toContain('aria-label="Open Two &lt;b&gt; tab"');
   });
 });
 

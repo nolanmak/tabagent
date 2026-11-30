@@ -29,6 +29,7 @@ import {
   type ComposerMode,
 } from "../pure/chat";
 import { keepFocus } from "../pure/focusKeep";
+import { handleOpenTabClick } from "./openTab";
 import { initialLive, liveReducer, liveStripHtml, liveWant, type LiveAction } from "../pure/liveView";
 import { esc } from "../pure/html";
 import { icon } from "../pure/icons";
@@ -49,6 +50,8 @@ let agentsListed = false;
 let lastRailHtml = "";
 let agentsLoaded = false;
 let bridgeNote = "";
+/** #202: "Tab closed" (or another failure) after Open tab, shown for a few seconds. */
+let openTabNoteText = "";
 /** #189: the header's rename editor is open; the rail holds its order while the pointer is over it. */
 let renaming = false;
 let railHover = false;
@@ -195,6 +198,17 @@ function renderPending() {
   $("pending").innerHTML = state.pending.map(pendingHtml).join("");
 }
 
+function showOpenTabNote(note: string) {
+  openTabNoteText = note;
+  renderNotice();
+  setTimeout(() => {
+    if (openTabNoteText !== note) return;
+    openTabNoteText = "";
+    renderNotice();
+  }, 4000);
+  void refreshAgent();
+}
+
 function renderNotice() {
   const n = $("notice");
   let html = "";
@@ -205,6 +219,7 @@ function renderNotice() {
     html = `<p class="${state.error.code === "UNSUPPORTED" || state.error.code === "NO_TRANSCRIPT" ? "muted" : "err"}">${esc(historyErrorText(state.error))}${retry}</p>`;
   } else if (!state.entries.length && !state.pending.length) html = `<p class="muted">No messages yet.${mode === "send" ? " Say something below." : ""}</p>`;
   if (bridgeNote) html = `<p class="err">${esc(bridgeNote)}</p>` + html;
+  if (openTabNoteText) html = `<p class="muted" role="status">${esc(openTabNoteText)}</p>` + html;
   n.hidden = !html;
   if (n.innerHTML !== html) n.innerHTML = html;
   const older = $("loadOlder") as HTMLButtonElement;
@@ -639,6 +654,7 @@ $("pending").addEventListener("click", (e) => {
 $("loadOlder").addEventListener("click", () => void loadOlder());
 $("live").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
+  if (handleOpenTabClick(t, send, showOpenTabNote)) return;
   if (t.closest("[data-live-toggle]")) liveDo({ type: "toggle" });
   else if (t.closest("[data-live-expand]")) liveDo({ type: "expand" });
 });

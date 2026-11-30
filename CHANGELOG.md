@@ -110,6 +110,11 @@ the same version (see [docs/release.md](docs/release.md)).
   rail show a pulsing **Working in browser** badge with the tab's title, or the tab count when idle.
   Frames stay inside the extension; password-manager, mail and browser pages are never shown
   ([#164](https://github.com/nolanmak/tabagent/issues/164)).
+- Open the tab a session is using: in the side panel's Agents list, click the **Working in browser** /
+  tab count badge to bring that session's tab (and its window) to the front; with several tabs, the ▾
+  next to it lists them by title. The chat page's live view has an **Open tab** button. View only: the
+  agent keeps the tab. A tab that has closed shows **Tab closed**; no new tab is ever opened
+  ([#202](https://github.com/nolanmak/tabagent/issues/202)).
 
 ## 0.2.0 (2026-11-27)
 

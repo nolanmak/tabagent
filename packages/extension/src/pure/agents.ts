@@ -3,7 +3,7 @@
 import { agentSendOverLimit, isRemoteControlUrl, type Agent, type AgentBrowser, type AgentDeliveryState, type AgentRoute, type AgentSendCode, type AgentSources, type AgentVendor } from "@tabagent/protocol";
 import { esc } from "./html";
 import { icon } from "./icons";
-import { browserBadgeHtml } from "./liveView";
+import { browserOpenHtml } from "./liveView";
 import { activeText, byActivity, renameButtonHtml, renameInputHtml } from "./sessionOrder";
 
 /** §5: the panel asks when it opens and every 5 s while visible. */
@@ -181,7 +181,7 @@ export function chatPageUrl(base: string, agentId: string): string {
  * composer right under the row; "Open in Claude" is the Remote Control page. Every agent string goes
  * through esc(). `selected`: the Quick send composer is open under this row.
  */
-export function agentRowHtml(v: AgentRowView, selected: boolean, o: { now?: number; editing?: string } = {}): string {
+export function agentRowHtml(v: AgentRowView, selected: boolean, o: { now?: number; editing?: string; tabsOpen?: boolean } = {}): string {
   const active = o.now != null ? activeText(v.activeAt, o.now) : "";
   const meta = [v.cwdBase, active || v.age, v.pid != null ? `pid ${v.pid}` : null, v.status].filter((x) => x != null && x !== "").map((x) => esc(x as string)).join(" · ");
   // "linked" repeats the connection words ("Connected · …"), so the row shows only the other badges.
@@ -194,12 +194,12 @@ export function agentRowHtml(v: AgentRowView, selected: boolean, o: { now?: numb
   // #156: one status dot (connection tone; pulsing amber while the agent works), title, one quiet meta line.
   const dot = `<span class="status-dot tone-${v.connection.tone}${v.busy ? " busy-dot" : ""}" title="${esc(v.busy ? "Working" : v.connection.label)}" aria-hidden="true"></span>`;
   const label = `${v.title} — open chat`;
-  return `<li class="agent${v.sendable ? "" : " agent-none"}${selected ? " selected" : ""}" role="option" tabindex="0" aria-selected="${selected}" aria-label="${esc(label)}" data-agent-id="${esc(v.id)}" title="${esc(v.cwd)}">${dot}<span class="agent-main"><span class="agent-line">${o.editing !== undefined && v.nameKey ? renameInputHtml(v.nameKey, o.editing, v.defaultTitle) : `<b class="agent-title"${v.nameKey ? ` data-rename-name="${esc(v.nameKey)}"` : ""}>${esc(v.title)}</b>${v.nameKey ? renameButtonHtml(v.nameKey, v.title) : ""}`}</span><span class="agent-sub">${vendorShown(v) ? `<span class="vendor-name">${esc(v.vendorLabel)}</span><span class="sep">·</span>` : ""}<span class="agent-conn">${conn}</span><span class="sep">·</span><span class="agent-meta">${meta}</span>${badges}</span>${browserLine(v)}</span><span class="agent-actions">${rc}${hint}${quick}<span class="chev" aria-hidden="true">${icon("chevron")}</span></span></li>`;
+  return `<li class="agent${v.sendable ? "" : " agent-none"}${selected ? " selected" : ""}" role="option" tabindex="0" aria-selected="${selected}" aria-label="${esc(label)}" data-agent-id="${esc(v.id)}" title="${esc(v.cwd)}">${dot}<span class="agent-main"><span class="agent-line">${o.editing !== undefined && v.nameKey ? renameInputHtml(v.nameKey, o.editing, v.defaultTitle) : `<b class="agent-title"${v.nameKey ? ` data-rename-name="${esc(v.nameKey)}"` : ""}>${esc(v.title)}</b>${v.nameKey ? renameButtonHtml(v.nameKey, v.title) : ""}`}</span><span class="agent-sub">${vendorShown(v) ? `<span class="vendor-name">${esc(v.vendorLabel)}</span><span class="sep">·</span>` : ""}<span class="agent-conn">${conn}</span><span class="sep">·</span><span class="agent-meta">${meta}</span>${badges}</span>${browserLine(v, !!o.tabsOpen)}</span><span class="agent-actions">${rc}${hint}${quick}<span class="chev" aria-hidden="true">${icon("chevron")}</span></span></li>`;
 }
 
-/** #164: the "Working in browser" / tab count badge on its own line under the row's meta. */
-function browserLine(v: Pick<AgentRowView, "browser">): string {
-  const b = browserBadgeHtml(v.browser);
+/** #164: the "Working in browser" / tab count badge on its own line under the row's meta. #202: it opens the tab. */
+function browserLine(v: Pick<AgentRowView, "browser" | "id">, tabsOpen: boolean): string {
+  const b = browserOpenHtml(v.browser, v.id, tabsOpen);
   return b ? `<span class="agent-browser">${b}</span>` : "";
 }
 
@@ -222,14 +222,14 @@ export function groupAgents(views: AgentRowView[]): { main: AgentRowView[]; othe
 /** The list's rows; collapsed sessions sit under an "N other sessions" disclosure, open when asked or selected. */
 /**
  * `o.order` (#189): the ids in the order to show (stable while the pointer is over the list); default activity
- * order. `o.editing`: the row being renamed and its input's value.
+ * order. `o.editing`: the row being renamed and its input's value. `o.tabsOpen` (#202): the row whose tab list is open.
  */
-export function agentListHtml(views: AgentRowView[], selectedId: string | null, otherOpen: boolean, o: { now?: number; order?: readonly string[]; editing?: { id: string; value: string } | null } = {}): string {
+export function agentListHtml(views: AgentRowView[], selectedId: string | null, otherOpen: boolean, o: { now?: number; order?: readonly string[]; editing?: { id: string; value: string } | null; tabsOpen?: string | null } = {}): string {
   const g = groupAgents(views);
   const place = (list: AgentRowView[]) => (o.order ? list.slice().sort((a, b) => idx(o.order!, a.id) - idx(o.order!, b.id)) : list);
   const main = place(g.main);
   const other = place(g.other);
-  const row = (v: AgentRowView) => agentRowHtml(v, v.id === selectedId, { now: o.now, ...(o.editing?.id === v.id ? { editing: o.editing.value } : {}) });
+  const row = (v: AgentRowView) => agentRowHtml(v, v.id === selectedId, { now: o.now, ...(o.editing?.id === v.id ? { editing: o.editing.value } : {}), ...(o.tabsOpen === v.id ? { tabsOpen: true } : {}) });
   const rows = main.map(row).join("");
   if (!other.length) return rows;
   const open = otherOpen || other.some((v) => v.id === selectedId);

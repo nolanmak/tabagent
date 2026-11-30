@@ -4,6 +4,7 @@ import { answerLabel, type Agent, type AgentSources, type PromptAnswer, type Rec
 import { authEnabled, type StoredPolicy } from "../background/policy";
 import { AGENTS_REFRESH_MS, agentFeedLineHtml, agentFeedReducer, agentListHtml, agentRowView, groupAgents, buildAgentSend, composerState, sendTarget, shareableTab, shareTabLabel, sourcesNotes, type AgentFeedAction, type AgentFeedEntry, type SharedTab } from "../pure/agents";
 import { markFocus, restoreFocus } from "../pure/focusKeep";
+import { handleOpenTabClick } from "./openTab";
 import { isHomeFolder } from "../pure/chat";
 import { esc } from "../pure/html";
 import { sessionName, sessionRowHtml, type SessionView } from "../pure/sessionsView";
@@ -315,6 +316,8 @@ let agentSending = false;
 let agentSendFeed: AgentFeedEntry[] = [];
 /** #137: the "N other sessions" disclosure is open. */
 let agentsOtherOpen = false;
+/** #202: the agent whose tab list is open under its browser badge. */
+let tabsMenuFor: string | null = null;
 /** The active tab as it would be shared; re-read at Send time. */
 let activeTab: SharedTab | null = null;
 /** The active tab's id, shareable or not; undefined until first read. */
@@ -360,7 +363,7 @@ function renderAgentList() {
     ? `<li class="empty">Looking for agents…</li>`
     : agentsError
       ? `<li class="err small">${esc(agentsError)}</li>`
-      : agentListHtml(shownViews, selectedAgentId, agentsOtherOpen, { now, order }) || (agents.length ? `<li class="empty">No agents match.</li>` : `<li class="empty">No agents running. Start Claude Code or Codex on this computer.</li>`);
+      : agentListHtml(shownViews, selectedAgentId, agentsOtherOpen, { now, order, tabsOpen: tabsMenuFor }) || (agents.length ? `<li class="empty">No agents match.</li>` : `<li class="empty">No agents running. Start Claude Code or Codex on this computer.</li>`);
   $("agentsCount").textContent = agentsLoaded && !agentsError && agents.length ? String(agents.length) : "";
   if (html !== lastAgentsHtml) {
     // #151: the Quick send composer sits inside the list; park it (keeping its text) while the rows are rebuilt.
@@ -693,6 +696,18 @@ async function openChat(id: string) {
   }
 }
 
+/** #202: "Tab closed" (or another failure) after opening a session's tab: a short note, then list again. */
+function agentTabNote(note: string) {
+  agentNotice = note;
+  renderAgentsBox();
+  setTimeout(() => {
+    if (agentNotice !== note) return;
+    agentNotice = "";
+    renderAgentsBox();
+  }, 4000);
+  void refreshAgents();
+}
+
 /** `forceSpawn`: the explicit Start a new session button (#137). Plain Send never spawns. */
 async function sendToSelectedAgent(forceSpawn = false) {
   const v = selectedAgentView();
@@ -995,6 +1010,13 @@ $("agents").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
   // The Quick send composer lives inside the list; links (Open in Claude, How to connect) open themselves.
   if (t.closest(".quick-send, a, summary, input[data-rename-input]")) return;
+  // #202: the browser badge opens the tab the session is using; the toggle lists its tabs. Neither opens the chat.
+  const menu = t.closest<HTMLElement>("[data-tabs-menu]")?.dataset.tabsMenu;
+  if (menu) {
+    tabsMenuFor = tabsMenuFor === menu ? null : menu;
+    return renderAgentList();
+  }
+  if (handleOpenTabClick(t, send, agentTabNote)) return;
   // #189: the pencil renames the session; it does not open the chat.
   const rename = t.closest<HTMLElement>("button[data-rename]")?.dataset.rename;
   if (rename) return startRename("agents", rename);
@@ -1004,6 +1026,12 @@ $("agents").addEventListener("click", (e) => {
   if (id) void openChat(id);
 });
 $("agents").addEventListener("keydown", (e) => {
+  // #202: Escape closes an open tab list.
+  if (e.key === "Escape" && tabsMenuFor && !(e.target as HTMLElement).matches("input")) {
+    tabsMenuFor = null;
+    renderAgentList();
+    return;
+  }
   if (e.key !== "Enter" && e.key !== " ") return;
   const t = e.target as HTMLElement;
   // Only the row itself: leave the composer, buttons, links and the disclosure to their own keys.
