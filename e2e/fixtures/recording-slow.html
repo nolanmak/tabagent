@@ -1,0 +1,9 @@
+<!doctype html><html><head><title>Slow recording fixture</title></head><body>
+<h1>Slow page</h1>
+<p>Served after a server delay; right after it loads, its main thread is busy for a few seconds, so a frame capture started then cannot finish in time.</p>
+<script>
+  // #203: busy right after load (not during it, so nav.goto still sees the load event and answers).
+  const busy = Number(new URLSearchParams(location.search).get("busy") || 7000);
+  addEventListener("load", () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < busy) {} }, 0));
+</script>
+</body></html>

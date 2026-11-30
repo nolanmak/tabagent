@@ -411,6 +411,128 @@ describe("recorder idle close", () => {
   });
 });
 
+// #203: every tool call that completes while its session records writes exactly one step line, whatever
+// happens to its frame, and closing a recording never loses a step already on its way.
+describe("recorder never loses a step", () => {
+  const never = <T,>() => new Promise<T>(() => {});
+  /** A capture the test finishes by hand. */
+  function held() {
+    let release!: (r: CaptureResult) => void;
+    const capture = () => new Promise<CaptureResult>((res) => (release = res));
+    return { capture, release: (r: CaptureResult = { data: "/9j/LATE", masks: 0 }) => release(r) };
+  }
+  const flush = () => new Promise((res) => setTimeout(res, 0));
+  const types = (r: ReturnType<typeof rig>) => r.sent.map((m) => (m.type === "recording.step" ? `step:${m.tool}` : m.type));
+
+  it("a capture that never returns still writes the step, with no frame, once the capture budget runs out", async () => {
+    const r = rig({ capture: never, captureMs: () => 20 });
+    await r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    expect(r.steps()).toHaveLength(1);
+    expect(r.steps()[0]).toMatchObject({ tool: "nav.goto", frameSkipped: "capture-failed", url: "https://shop.example/cart" });
+    expect(r.steps()[0].frame).toBeUndefined();
+  });
+
+  it("the capture budget stays under the router's hook cut-off, so the step is in before the call answers", async () => {
+    const { RECORD_CAPTURE_MS } = await import("../src/background/recorder");
+    const { RECORD_HOOK_MS } = await import("../src/background/router");
+    expect(RECORD_CAPTURE_MS).toBeLessThan(RECORD_HOOK_MS);
+  });
+
+  it("a tab address lookup that never returns still writes the step", async () => {
+    const r = rig({ tabUrl: never, captureMs: () => 20 });
+    await r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    expect(r.steps()).toHaveLength(1);
+    expect(r.steps()[0]).toMatchObject({ tool: "nav.goto", url: "" });
+  });
+
+  it("a session that ends while a capture is in flight writes the step before the stop", async () => {
+    const h = held();
+    const r = rig({ capture: h.capture });
+    const p = r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    await flush();
+    const stop = r.rec.stopSession("s1");
+    await flush();
+    expect(types(r)).toEqual(["recording.start"]);
+    h.release();
+    await Promise.all([p, stop]);
+    expect(types(r)).toEqual(["recording.start", "step:nav.goto", "recording.stop"]);
+    expect(r.steps()[0]).toMatchObject({ frame: "/9j/LATE" });
+  });
+
+  it("a session that ends while a capture hangs writes the step (no frame) before the stop", async () => {
+    const r = rig({ capture: never, captureMs: () => 20 });
+    const p = r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    await flush();
+    await r.rec.stopSession("s1");
+    await p;
+    expect(types(r)).toEqual(["recording.start", "step:nav.goto", "recording.stop"]);
+    expect(r.steps()[0]).toMatchObject({ frameSkipped: "capture-failed" });
+  });
+
+  it("a run change while a capture is in flight puts the step in the old recording and the next call in a new one", async () => {
+    const h = held();
+    const r = rig({ capture: h.capture });
+    const p = r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    await flush();
+    const close = r.rec.stopSession("s1", "run-change");
+    const next = r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+    await flush();
+    h.release();
+    await Promise.all([p, close, next]);
+    expect(types(r)).toEqual(["recording.start", "step:nav.goto", "recording.stop", "recording.start", "step:page.text"]);
+    expect(r.steps().map((s) => s.recordingId)).toEqual(["r-00000001", "r-00000002"]);
+    expect(r.sent[2]).toMatchObject({ reason: "run-change" });
+  });
+
+  it("the idle sweep does not close a recording while a step is still on its way", async () => {
+    const h = held();
+    const r = rig({ capture: h.capture, idleMs: () => 1000 });
+    await r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+    r.tick(600);
+    const p = r.rec.afterCommand(r.cmd({ tool: "act.click" }));
+    await flush();
+    r.tick(5000);
+    expect(await r.rec.sweep()).toEqual([]);
+    h.release();
+    await p;
+    expect(types(r)).toEqual(["recording.start", "step:page.text", "step:act.click"]);
+  });
+
+  it("steps keep the order their calls finished in, even when an earlier capture is slow", async () => {
+    const h = held();
+    const r = rig({ capture: h.capture });
+    const a = r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    await flush();
+    const b = r.rec.afterCommand(r.cmd({ tool: "page.text" }));
+    await flush();
+    h.release();
+    await Promise.all([a, b]);
+    expect(r.steps().map((s) => s.tool)).toEqual(["nav.goto", "page.text"]);
+  });
+
+  it("dropped, failed, rate-capped and timed-out frames each still give one step line with a reason", async () => {
+    const r = rig({ captureMs: () => 20 });
+    await r.rec.afterCommand(r.cmd({ tool: "nav.goto" }));
+    await r.rec.afterCommand(r.cmd({ tool: "act.click" }));
+    const nav = rig({
+      capture: async () => {
+        throw new Error("the page navigated during the capture");
+      },
+    });
+    await nav.rec.afterCommand(nav.cmd({ tool: "nav.goto" }));
+    const slow = rig({ capture: never, captureMs: () => 20 });
+    await slow.rec.afterCommand(slow.cmd({ tool: "nav.goto" }));
+    expect(r.steps().map((s) => [s.tool, s.frame ? "frame" : s.frameSkipped])).toEqual([
+      ["nav.goto", "frame"],
+      ["act.click", "rate"],
+    ]);
+    expect(nav.steps()).toHaveLength(1);
+    expect(nav.steps()[0]).toMatchObject({ tool: "nav.goto", frameSkipped: "capture-failed" });
+    expect(slow.steps()).toHaveLength(1);
+    expect(slow.steps()[0]).toMatchObject({ tool: "nav.goto", frameSkipped: "capture-failed" });
+  });
+});
+
 function rigDeps(saved: Record<string, ActiveRecording>, sent: any[]): RecorderDeps {
   return {
     send: (m) => (sent.push(m), true),

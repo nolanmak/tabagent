@@ -35,6 +35,21 @@ function fixtureServer(host: string): Promise<{ server: Server; origin: string }
       res.end(`<title>${u.pathname}</title><h1>${u.pathname}</h1>`);
       return;
     }
+    // #203: /slow/<fixture>?ms=N serves that fixture after a server delay of N ms (default 3000).
+    if (u.pathname.startsWith("/slow/")) {
+      const file = join(FIXTURES, u.pathname.slice("/slow".length).replace(/\.\./g, ""));
+      setTimeout(() => {
+        try {
+          const body = readFileSync(file);
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+          res.end(body);
+        } catch {
+          res.writeHead(404);
+          res.end("not found");
+        }
+      }, Number(u.searchParams.get("ms") ?? 3000));
+      return;
+    }
     const file = join(FIXTURES, u.pathname === "/" ? "index.html" : u.pathname.replace(/\.\./g, ""));
     try {
       const body = readFileSync(file);
