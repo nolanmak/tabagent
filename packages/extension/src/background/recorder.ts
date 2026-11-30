@@ -6,8 +6,19 @@
 // #199 RD7: a recording with no tool call for the idle window (the bridge's replay.idleCloseMinutes) is
 // closed by sweep(), which index.ts runs on a timer; the session stays open and its next call starts a new
 // recording. A command still running holds the close off.
+//
+// #203: every call that completes while its session records writes exactly one step line. The frame part has
+// a time budget (RECORD_CAPTURE_MS, under the router's RECORD_HOOK_MS) so a slow or hung capture yields a
+// step with no frame instead of none, and each session's steps and stops run in one queue, so closing a
+// recording (session end, idle close, run change) waits for the steps already on their way.
 import { capturesFrame, MASKING_VERSION, originOnly, RECORDING_IDLE_DEFAULT_MS, stripUrl, type NotRecordedReason, type RecordingStep, type RecordingStopReason } from "@tabagent/protocol";
 import { FrameRate, notRecordedReason, type RecordSource } from "../pure/recording";
+
+/**
+ * #203: how long a step waits for its frame (tab address, checks and capture). It stays under the router's
+ * RECORD_HOOK_MS so the step is sent before the call's result is, even when the capture hangs.
+ */
+export const RECORD_CAPTURE_MS = 3_000;
 
 export interface ActiveRecording {
   recordingId: string;
@@ -53,6 +64,17 @@ export interface RecorderDeps {
   onChange?(): void;
   /** #199: close a recording after this long without a tool call (default 2 minutes). */
   idleMs?(): number;
+  /** #203: the frame budget (default RECORD_CAPTURE_MS; tests shorten it). */
+  captureMs?(): number;
+}
+
+const TIMED_OUT = Symbol("timed out");
+
+/** Resolve with `p`, or with TIMED_OUT after `ms` (the slow work carries on and is ignored). */
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<typeof TIMED_OUT>((r) => (timer = setTimeout(() => r(TIMED_OUT), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 export function createRecorder(deps: RecorderDeps) {
@@ -63,6 +85,18 @@ export function createRecorder(deps: RecorderDeps) {
   const running = new Map<string, number>();
   /** #199: when a session last started or finished a tool call, whether or not it was recording then. */
   const touched = new Map<string, number>();
+  /** #203: each session's queue of step writes and stops, so they run in order and a stop never drops a step. */
+  const queues = new Map<string, Promise<void>>();
+
+  function enqueue(sessionId: string, job: () => Promise<void>): Promise<void> {
+    const prev = queues.get(sessionId) ?? Promise.resolve();
+    const next = prev.then(job, job).catch(() => {});
+    queues.set(sessionId, next);
+    void next.then(() => {
+      if (queues.get(sessionId) === next) queues.delete(sessionId);
+    });
+    return next;
+  }
 
   function touch(sessionId: string) {
     touched.set(sessionId, deps.now());
@@ -124,63 +158,81 @@ export function createRecorder(deps: RecorderDeps) {
     }
   }
 
+  async function stopNow(sessionId: string, reason?: RecordingStopReason): Promise<void> {
+    const s = await state();
+    const rec = s[sessionId];
+    if (!rec) return;
+    delete s[sessionId];
+    deps.send({ type: "recording.stop", recordingId: rec.recordingId, endedAt: Math.max(deps.now(), rec.startedAt), ...(reason ? { reason } : {}) });
+    await persist();
+  }
+
+  /** One step line for a finished call (run in its session's queue). Never throws. */
+  async function writeStep(c: RecordedCommand): Promise<void> {
+    try {
+      const w = await deps.wanted(c.sessionId);
+      if (!w.on) {
+        await stopNow(c.sessionId);
+        return;
+      }
+      const rec = await ensureStarted(c, w.source ?? "setting");
+      if (!rec) return;
+      // #203: the tab address, the checks and the capture share one budget; past it the step has no frame.
+      const deadline = deps.now() + (deps.captureMs?.() ?? RECORD_CAPTURE_MS);
+      const left = () => Math.max(0, deadline - deps.now());
+      let rawUrl = "";
+      if (c.tabId != null) {
+        const u = await within(deps.tabUrl(c.tabId).catch(() => ""), left());
+        rawUrl = u === TIMED_OUT ? "" : u;
+      }
+      const frame = await within(framePart(c, rawUrl), left());
+      const step: RecordingStep = {
+        type: "recording.step",
+        recordingId: rec.recordingId,
+        ts: deps.now(),
+        tabId: c.tabId ?? null,
+        url: stripUrl(rawUrl),
+        tool: c.tool,
+        ...(c.action ? { action: c.action } : {}),
+        outcome: c.outcome,
+        ...(c.errorCode ? { errorCode: c.errorCode } : {}),
+        ms: Math.max(0, Math.round(c.ms)),
+        ...(frame === TIMED_OUT ? { frameSkipped: "capture-failed" as const } : frame),
+      };
+      // Nothing is sent once the user switched recording off during the capture (their choice wins).
+      const s = await state();
+      const still = (await deps.wanted(c.sessionId)).on;
+      if (still && s[c.sessionId]?.recordingId === rec.recordingId) {
+        deps.send(step);
+        // #199: the idle window counts from the end of the last call (kept across a worker restart).
+        touch(c.sessionId);
+        s[c.sessionId].lastAt = deps.now();
+        await deps.save({ ...s }).catch(() => {});
+      }
+    } catch {
+      /* recording never breaks a command */
+    }
+  }
+
   return {
     /** After a command finished (router hook). Never throws. */
-    async afterCommand(c: RecordedCommand): Promise<void> {
+    afterCommand(c: RecordedCommand): Promise<void> {
       // session.end has already closed the session (and its recording) by the time this runs.
-      if (c.tool === "session.end") return;
-      try {
-        const w = await deps.wanted(c.sessionId);
-        if (!w.on) {
-          if ((await state())[c.sessionId]) await this.stopSession(c.sessionId);
-          return;
-        }
-        const rec = await ensureStarted(c, w.source ?? "setting");
-        if (!rec) return;
-        const rawUrl = c.tabId != null ? await deps.tabUrl(c.tabId).catch(() => "") : "";
-        const step: RecordingStep = {
-          type: "recording.step",
-          recordingId: rec.recordingId,
-          ts: deps.now(),
-          tabId: c.tabId ?? null,
-          url: stripUrl(rawUrl),
-          tool: c.tool,
-          ...(c.action ? { action: c.action } : {}),
-          outcome: c.outcome,
-          ...(c.errorCode ? { errorCode: c.errorCode } : {}),
-          ms: Math.max(0, Math.round(c.ms)),
-          ...(await framePart(c, rawUrl)),
-        };
-        // Nothing is sent once recording was switched off or this recording was stopped during the capture.
-        const s = await state();
-        const still = (await deps.wanted(c.sessionId)).on;
-        if (still && s[c.sessionId]?.recordingId === rec.recordingId) {
-          deps.send(step);
-          // #199: the idle window counts from the end of the last call (kept across a worker restart).
-          touch(c.sessionId);
-          s[c.sessionId].lastAt = deps.now();
-          await deps.save({ ...s }).catch(() => {});
-        }
-      } catch {
-        /* recording never breaks a command */
-      }
+      if (c.tool === "session.end") return Promise.resolve();
+      return enqueue(c.sessionId, () => writeStep(c));
     },
 
     /**
      * The session ended, or recording was switched off for it. #199: with a reason, the session stays open
      * (idle window passed, or the bridge saw a new run id) and its next call starts a new recording.
+     * #203: it runs after the steps of calls that finished before it.
      */
-    async stopSession(sessionId: string, reason?: RecordingStopReason): Promise<void> {
+    stopSession(sessionId: string, reason?: RecordingStopReason): Promise<void> {
       if (!reason) {
         touched.delete(sessionId);
         running.delete(sessionId);
       }
-      const s = await state();
-      const rec = s[sessionId];
-      if (!rec) return;
-      delete s[sessionId];
-      deps.send({ type: "recording.stop", recordingId: rec.recordingId, endedAt: Math.max(deps.now(), rec.startedAt), ...(reason ? { reason } : {}) });
-      await persist();
+      return enqueue(sessionId, () => stopNow(sessionId, reason));
     },
 
     /** #199: a command of this session started (index.ts, before the router runs it). */
@@ -204,7 +256,8 @@ export function createRecorder(deps: RecorderDeps) {
       const closed: string[] = [];
       try {
         for (const [id, rec] of Object.entries(await state())) {
-          if (running.get(id)) continue;
+          // #203: nor while a step is still on its way (it is activity, and it must land first).
+          if (running.get(id) || queues.has(id)) continue;
           const last = Math.max(rec.lastAt ?? rec.startedAt, touched.get(id) ?? 0);
           if (now - last < idle) continue;
           await this.stopSession(id, "idle");

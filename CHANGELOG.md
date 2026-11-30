@@ -37,6 +37,11 @@ the same version (see [docs/release.md](docs/release.md)).
   `/v1/session/end` meant waiting for the 30-minute idle expiry. The session stays open, and its next
   call starts a new recording. `replay.s3.auto` uploads each recording when it closes
   ([#199](https://github.com/nolanmak/tabagent/issues/199)).
+- Every tool call that finishes while its session records now writes its step. A frame capture that took
+  longer than 3 seconds (a slow page, a busy tab) used to hold the step back, and a session that ended in
+  the meantime lost it; the step is now written with no picture (`frameSkipped: capture-failed`), and a
+  recording closes only after the steps already on their way
+  ([#203](https://github.com/nolanmak/tabagent/issues/203)).
 
 ### Replay page (#172)
 
