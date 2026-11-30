@@ -216,3 +216,38 @@ export const tx = {
   system: () => ({ type: "system", uuid: uid("s"), subtype: "turn_duration", durationMs: 10, timestamp: at(5) }),
   title: (t: string) => ({ type: "ai-title", aiTitle: t, sessionId: "s" }),
 };
+
+// ---------------------------------------------------------------------------
+// #201: synthetic Codex rollout lines (shapes from the rollout format, invented content)
+// ---------------------------------------------------------------------------
+
+let cxSeq = 0;
+const cxId = (p: string) => `${p}_${(++cxSeq).toString(16).padStart(8, "0")}`;
+const cxAt = (s: number) => new Date(Date.UTC(2026, 10, 20, 12, 0, s)).toISOString();
+const item = (payload: Record<string, unknown>, s = 1) => ({ timestamp: cxAt(s), type: "response_item", payload });
+
+export const cx = {
+  meta: (threadId: string) => ({ timestamp: cxAt(0), type: "session_meta", payload: { id: threadId, session_id: threadId, cwd: "/work/cx", originator: "test", cli_version: "0.0.0", base_instructions: { text: "You are a test model." } } }),
+  user: (...texts: string[]) => item({ type: "message", id: cxId("msg"), role: "user", content: texts.map((text) => ({ type: "input_text", text })) }),
+  userImage: (text: string) => item({ type: "message", id: cxId("msg"), role: "user", content: [{ type: "input_text", text }, { type: "input_image", image_url: "data:image/png;base64,AAAA" }] }),
+  assistant: (...texts: string[]) => item({ type: "message", id: cxId("msg"), role: "assistant", content: texts.map((text) => ({ type: "output_text", text })) }, 2),
+  developer: (text: string) => item({ type: "message", id: cxId("msg"), role: "developer", content: [{ type: "input_text", text }] }),
+  system: (text: string) => item({ type: "message", id: cxId("msg"), role: "system", content: [{ type: "input_text", text }] }),
+  reasoning: (text: string) => item({ type: "reasoning", id: cxId("rs"), summary: [{ type: "summary_text", text }], encrypted_content: "ZZZZ" }),
+  call: (callId: string, name: string, args: object | string) => item({ type: "function_call", id: cxId("fc"), name, arguments: typeof args === "string" ? args : JSON.stringify(args), call_id: callId }, 3),
+  callOutput: (callId: string, output: unknown) => item({ type: "function_call_output", call_id: callId, output }, 4),
+  custom: (callId: string, name: string, input: string) => item({ type: "custom_tool_call", id: cxId("ctc"), status: "completed", name, input, call_id: callId }, 3),
+  customOutput: (callId: string, output: unknown) => item({ type: "custom_tool_call_output", call_id: callId, output }, 4),
+  event: (type: string) => ({ timestamp: cxAt(5), type: "event_msg", payload: { type, info: null } }),
+  turnContext: () => ({ timestamp: cxAt(5), type: "turn_context", payload: { cwd: "/work/cx", model: "test-model" } }),
+};
+
+/** Write `<codexHome>/sessions/YYYY/MM/DD/rollout-<ts>-<threadId>.jsonl`, as Codex does. Returns the path. */
+export function writeRollout(codexHome: string, date: string, threadId: string, records: object[], time = "10-00-00"): string {
+  const [y, m, d] = date.split("-");
+  const dir = join(codexHome, "sessions", y, m, d);
+  mkdirSync(dir, { recursive: true });
+  const p = join(dir, `rollout-${date}T${time}-${threadId}.jsonl`);
+  writeFileSync(p, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  return p;
+}

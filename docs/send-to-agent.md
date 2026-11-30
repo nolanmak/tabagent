@@ -45,7 +45,7 @@ Clicking a session opens `chat.html` in a new tab (or switches to it if it is al
 - **Not connected.** The message box is replaced by a card. If the session runs with Remote Control,
   **Open in Claude** is the main button. The card also explains how to connect the session to TabAgent,
   and offers **Start a new session in \<folder\>**.
-- **Codex.** History isn't available for Codex threads yet; sending still queues the message.
+- **Codex.** History is read from the thread's rollout file (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`, `CODEX_HOME` defaults to `~/.codex`). New turns show when the page reloads; sending queues the message on the thread.
 - **Live view.** When a connected session has tabs, a **Live view** strip sits above the message box and
   shows the tab it is using, live. With several tabs, pick one; click the picture (or **Larger**) for a
   bigger view; collapse the strip to stop it. It is view-only: nothing you do on it reaches the page.

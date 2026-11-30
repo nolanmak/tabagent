@@ -1,17 +1,20 @@
 // #151: agent.history / agent.watch / agent.entries over the paired /ext socket, and Remote Control URLs in
 // agents.listed. Transcripts are only read for listed sessions, and their content is never audited.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentEntriesSchema, AgentHistoryResultSchema, AgentsListedSchema } from "@tabagent/protocol";
 import type { Daemon } from "../src/daemon";
 import { parseSessionRecord, RemoteControlReader, defaultClaudeSessionsDir } from "../src/agents/remote";
-import { claudeRecord, codexThread, FakeCodex, StubClaude, tx } from "./agents-fakes";
+import { claudeRecord, codexThread, cx, FakeCodex, StubClaude, tx, writeRollout } from "./agents-fakes";
 import { FakeExt, pairedExt, startDaemon } from "./helpers";
 
 let claude: StubClaude;
 let codex: FakeCodex;
 let d: Daemon;
 let ext: FakeExt;
+let codexHome: string;
 const SID = "aaaaaaaa-1111-4222-8333-444444444444";
 const AGENT = "claude:10:1000";
 const RC = "session_01TestRemoteControlId";
@@ -19,7 +22,8 @@ const RC = "session_01TestRemoteControlId";
 beforeEach(async () => {
   claude = new StubClaude();
   codex = await new FakeCodex().listen();
-  codex.threads([codexThread("t-1")]);
+  codex.threads([codexThread("t-1"), codexThread("t-2")]);
+  codexHome = mkdtempSync(join(tmpdir(), "ta-codexhome-"));
   claude.agents([claudeRecord(10, 1000, { cwd: claude.dir, sessionId: SID }), claudeRecord(11, 2000, { cwd: claude.dir, sessionId: "bbbbbbbb-1111-4222-8333-444444444444" })]);
 });
 afterEach(async () => {
@@ -27,10 +31,11 @@ afterEach(async () => {
   await d?.stop();
   await codex.close();
   claude.cleanup();
+  rmSync(codexHome, { recursive: true, force: true });
 });
 
 async function boot() {
-  ({ d } = await startDaemon({ agents: { claudeBin: claude.bin, codexSocket: codex.socket, claudeProjectsDir: claude.projectsDir, claudeSessionsDir: claude.sessionsDir, watchPollMs: 50 } }));
+  ({ d } = await startDaemon({ agents: { claudeBin: claude.bin, codexSocket: codex.socket, claudeProjectsDir: claude.projectsDir, claudeSessionsDir: claude.sessionsDir, codexHome, watchPollMs: 50 } }));
   ext = await pairedExt(d, undefined, ["agents"]);
 }
 
@@ -69,15 +74,46 @@ describe("agent.history", () => {
     expect(await history({ agentId: "../../etc/passwd" })).toMatchObject({ ok: false, code: "AGENT_GONE" });
   });
 
-  it("Codex history is UNSUPPORTED for now; bad cursors and malformed requests are BAD_REQUEST", async () => {
+  it("bad cursors and malformed requests are BAD_REQUEST", async () => {
     await boot();
-    expect(await history({ agentId: "codex:t-1" })).toMatchObject({ ok: false, code: "UNSUPPORTED", detail: "History isn't available for Codex yet" });
     expect(await history({ before: "x/../1" })).toMatchObject({ ok: false, code: "BAD_REQUEST" });
     expect(await history({ limit: 100_000 })).toMatchObject({ ok: false, code: "BAD_REQUEST" });
     // No requestId: no reply at all.
     ext.send({ type: "agent.history", agentId: AGENT });
-    const after = await history({ agentId: "codex:t-1" });
-    expect(after.code).toBe("UNSUPPORTED");
+    const after = await history({ before: "nope" });
+    expect(after.code).toBe("BAD_REQUEST");
+  });
+});
+
+describe("agent.history for Codex (#201)", () => {
+  it("reads the thread's rollout under CODEX_HOME, newest page first, then older pages by cursor; nothing is audited", async () => {
+    writeRollout(codexHome, "2026-11-20", "t-1", [
+      cx.meta("t-1"),
+      cx.developer("dev rules"),
+      cx.user("<environment_context>\n<cwd>/work/cx</cwd>\n</environment_context>"),
+      cx.user("SECRET-first question"),
+      cx.reasoning("thinking"),
+      cx.call("call_1", "exec_command", { cmd: "ls" }),
+      cx.callOutput("call_1", "a.txt"),
+      cx.assistant("first answer"),
+      cx.event("token_count"),
+      cx.user("second question"),
+      cx.assistant("second answer"),
+    ]);
+    await boot();
+    const newest = await history({ agentId: "codex:t-1", limit: 2 });
+    expect(newest).toMatchObject({ ok: true, agentId: "codex:t-1", hasMore: true });
+    expect(newest.entries.map((e: any) => e.text)).toEqual(["second question", "second answer"]);
+    const older = await history({ agentId: "codex:t-1", limit: 50, before: newest.before });
+    expect(older.hasMore).toBe(false);
+    expect(older.entries.map((e: any) => e.text ?? e.tool.name)).toEqual(["SECRET-first question", "exec_command", "result", "first answer"]);
+    expect(auditText()).not.toContain("SECRET");
+  });
+
+  it("a listed thread with no rollout yet is NO_TRANSCRIPT; an unlisted one is AGENT_GONE", async () => {
+    await boot();
+    expect(await history({ agentId: "codex:t-2" })).toMatchObject({ ok: false, code: "NO_TRANSCRIPT", entries: [] });
+    expect(await history({ agentId: "codex:t-9" })).toMatchObject({ ok: false, code: "AGENT_GONE" });
   });
 });
 

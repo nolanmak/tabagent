@@ -27,6 +27,7 @@ import { InboxRegistry, profileCanDriveTab, type InboxStream } from "./inbox";
 import { QUEUE_ADD_TIMEOUT_MS, queueAdd, QueueWatcher } from "./queue";
 import { chooseRoute } from "./route";
 import { runSpawn, SPAWN_TIMEOUT_MS } from "./spawn";
+import { readCodexHistoryPage } from "./codex-transcript";
 import { parseCursor, readHistoryPage } from "./transcript";
 import { TranscriptWatchers } from "./watch";
 
@@ -119,7 +120,11 @@ export class AgentsBridge {
     this.inbox = new InboxRegistry({ now: o.now, onClosed: (key) => this.held.drop(key, "The agent's TabAgent connection closed") });
     this.held = new HoldQueue<Held>({ max: o.holdMax, ttlMs: o.holdTtlMs ?? envTtl(), now: o.now, onExpire: (m, reason) => this.report(m, "expired", reason) });
     this.discovery = new AgentDiscovery({ ...o, linkOf: (a) => this.linkOf(a) });
-    this.transcripts = new TranscriptWatchers({ resolve: async (id) => (await this.discovery.transcriptOf(id)).path, pollMs: o.watchPollMs });
+    this.transcripts = new TranscriptWatchers({ resolve: async (id) => {
+        // Live watching reads Claude transcripts only; a Codex rollout is never watched.
+        const t = await this.discovery.transcriptOf(id);
+        return t.vendor === "claude" ? t.path : null;
+      }, pollMs: o.watchPollMs });
   }
 
   /** AD4: a Claude agent is linked when a live stream registered its pid. Codex is never linked in v1. */
@@ -203,7 +208,7 @@ export class AgentsBridge {
   }
 
   /**
-   * #151: one page of an agent's transcript, newest page first. Only agents in the current discovery list
+   * #151: one page of an agent's transcript (Claude JSONL or, #201, Codex rollout), newest page first. Only agents in the current discovery list
    * are read (no paths from the wire), and nothing about the content is audited or logged.
    */
   private async onHistory(msg: unknown, send: Send) {
@@ -216,12 +221,13 @@ export class AgentsBridge {
     if (!parsed.success) return fail("BAD_REQUEST", "Malformed agent.history");
     const before = parseCursor(parsed.data.before);
     if (before === null) return fail("BAD_REQUEST", "Bad history cursor");
-    if (parseAgentId(agentId)?.vendor === "codex") return fail("UNSUPPORTED", "History isn't available for Codex yet");
     try {
       const t = await this.discovery.transcriptOf(agentId);
       if (!t.listed) return fail("AGENT_GONE", "That agent is no longer running");
       if (!t.path) return fail("NO_TRANSCRIPT", "No conversation found for this session yet");
-      const page = await readHistoryPage(t.path, { before, limit: parsed.data.limit ?? AGENT_HISTORY_LIMITS.defaultLimit });
+      const limit = parsed.data.limit ?? AGENT_HISTORY_LIMITS.defaultLimit;
+      // #201: a Codex thread's rollout has its own record format; paging and cursors are the same.
+      const page = t.vendor === "codex" ? await readCodexHistoryPage(t.path, { before, limit }) : await readHistoryPage(t.path, { before, limit });
       send({ type: "agent.history.result", requestId, agentId, ok: true, entries: page.entries, hasMore: page.hasMore, ...(page.hasMore ? { before: String(page.before) } : {}) });
     } catch {
       fail("NO_TRANSCRIPT", "The conversation could not be read");

@@ -358,7 +358,7 @@ export function notConnectedCardHtml(a: Agent): string {
 
 /** Why history is not shown, as the page says it. */
 export function historyErrorText(e: { code?: string; detail: string }): string {
-  if (e.code === "UNSUPPORTED") return "History isn't available for Codex yet. Messages you send are still queued on the thread.";
+  if (e.code === "UNSUPPORTED") return "History isn't available for this session.";
   if (e.code === "NO_TRANSCRIPT") return "No conversation found for this session yet.";
   if (e.code === "AGENT_GONE") return "This session is no longer running.";
   return `Couldn't load the conversation: ${e.detail}`;

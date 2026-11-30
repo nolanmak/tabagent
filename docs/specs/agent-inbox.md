@@ -227,14 +227,14 @@ The bridge **always** replies, including on failure. The worker times out after 
 - **Live:** the page holds a port (`agent-chat`) to the worker, which asks the bridge to watch that transcript (`agent.watch`) and forwards `agent.entries`. Unchanged bubbles stay in the DOM, so a selection or an open chip survives updates. If the user is at the bottom the view follows new entries; if they scrolled up, a **New messages ↓** pill appears. A busy agent shows a typing indicator. `reset` reloads history. When the worker restarts, the page reconnects and reloads.
 - **Composer:** Enter sends, Shift+Enter is a newline (never while an IME is composing); the box grows up to 200 px. It uses `agent.send` like the panel (channel = instant, piggyback = next browser action, Codex = queue) with an optional **Share a tab** picker (recent web tabs in the window, none by default). The message shows at once as a pending bubble (Sending… → Sent · waiting for the agent / Waiting for its next browser action / Queued) and is removed when the transcript shows the same text as a TabAgent message (confirmed). A failed send stays, with **Edit and resend** and **Dismiss**. AD13 limits are checked before Send.
 - **Not linked (Claude):** the composer is replaced by a card: "This session isn't connected to TabAgent. **Open in Claude** to talk to it now (Remote Control)", with that button primary, plus how to connect it to TabAgent (update, restart, channels flag). Without a `remoteControlUrl`: "Start the session with `--remote-control` or connect TabAgent". **Start a new session in \<folder\>** stays as a secondary action: it switches the composer to a first message for a new session (`forceSpawn`), with Cancel.
-- **States:** loading ("Loading conversation…"), empty ("No messages yet"), error (with Retry), no transcript yet, session no longer running (history stays readable, no composer), and Codex: "History isn't available for Codex yet" (sending still queues). The page never scrolls horizontally, down to 320 px.
+- **States:** loading ("Loading conversation…"), empty ("No messages yet"), error (with Retry), no transcript yet, session no longer running (history stays readable, no composer). Codex threads (#201) read history from their rollout file under `$CODEX_HOME/sessions`, with the same entries and paging (sending still queues). The page never scrolls horizontally, down to 320 px.
 
 **Wire (paired `/ext` socket only, AD2; worker ↔ bridge):**
 
 | Message | Direction | Fields |
 |---|---|---|
 | `agent.history` | worker → bridge | `{requestId, agentId, before?, limit?}` (limit 1–500, default 200) |
-| `agent.history.result` | bridge → worker | `{requestId, agentId, ok, entries, hasMore, before?, code?, detail?}`; codes `AGENT_GONE`, `NO_TRANSCRIPT`, `UNSUPPORTED` (Codex), `BAD_REQUEST`; the worker adds `NO_EXTENSION`, `TIMEOUT` (15 s) |
+| `agent.history.result` | bridge → worker | `{requestId, agentId, ok, entries, hasMore, before?, code?, detail?}`; codes `AGENT_GONE`, `NO_TRANSCRIPT`, `UNSUPPORTED`, `BAD_REQUEST`; the worker adds `NO_EXTENSION`, `TIMEOUT` (15 s) |
 | `agent.watch` / `agent.unwatch` | worker → bridge | `{agentId}`; the worker counts pages per agent and re-sends watches after a reconnect |
 | `agent.entries` | bridge → worker | `{agentId, entries, reset?}` |
 
