@@ -52,7 +52,7 @@
 </section>
 
 <section class="section" id="agentsBox" aria-labelledby="agentsHead" hidden>
-  <div class="section-head"><h2 id="agentsHead">Agents</h2><span id="agentsCount" class="count"></span><span class="hint">Click to open a chat</span></div>
+  <div class="section-head"><h2 id="agentsHead">Agents</h2><span id="agentsCount" class="count"></span><span id="agentsProfile"></span><span class="hint">Click to open a chat</span></div>
   <p id="agentNotice" class="small err" hidden></p>
   <div class="row listsearch" id="agentFilterRow" hidden>
     <span class="searchbox"><input id="agentFilter" type="search" placeholder="Filter agents" aria-label="Filter agents" autocomplete="off" spellcheck="false" /><button type="button" id="agentFilterClear" aria-label="Clear agent filter" title="Clear (Esc)" hidden>✕</button></span>
@@ -122,6 +122,11 @@
 <details class="section" id="settingsBox" data-section="settings">
   <summary><h2>Settings</h2></summary>
   <div class="section-body">
+  <div class="settings-group" id="profileGroup" hidden>
+    <h3>Chrome profile</h3>
+    <div id="profileBody"></div>
+    <p id="profileNote" class="muted small" role="status" hidden></p>
+  </div>
   <div class="settings-group">
     <h3>Sites</h3>
     <p class="section-note">Sites without a policy ask. Pre-approve skips the confirmation for that kind of sensitive action on that site. Sign-in allowed still asks before each sign-in or code, unless the site signs in without asking or has an Always grant.</p>

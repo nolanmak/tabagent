@@ -20,6 +20,11 @@ import { alwaysLabel, authAutoActive, hasCodesAlways, revokeAlways, setAuthAuto,
 import { AUTH_AUTO_WARNING, applyLevel, authBlockedReason } from "../pure/siteLevel";
 import { promptView } from "../pure/promptView";
 import { feedReducer, promptReducer, summarizeParams, type FeedEntry, type PromptView } from "./reducers";
+import { profileBadge } from "../background/browserIdentity";
+import { connectedText, profileSettingsHtml, profileTagHtml } from "../pure/profileView";
+
+/** Multi-profile D5: this profile's name and the connected count, or null with one profile. */
+const badge = () => (state?.status === "connected" ? profileBadge(state?.profile?.list ?? null) : null);
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const send = (msg: unknown) => chrome.runtime.sendMessage(msg) as Promise<any>;
@@ -34,8 +39,9 @@ function renderStatus() {
   const st = state.settings.paused ? "paused" : state.status;
   const el = $("status");
   el.textContent =
-    st === "connected" ? "Connected" : st === "paused" ? "Stopped" : st === "unpaired" ? "Not paired" : st === "pair-failed" ? "Pairing failed" : st === "version-mismatch" ? "Update needed" : st === "connecting" ? "Connecting…" : "Bridge offline";
+    st === "connected" ? connectedText(badge()) : st === "paused" ? "Stopped" : st === "unpaired" ? "Not paired" : st === "pair-failed" ? "Pairing failed" : st === "version-mismatch" ? "Update needed" : st === "connecting" ? "Connecting…" : "Bridge offline";
   el.className = "conn-status " + st;
+  $("agentsProfile").innerHTML = profileTagHtml(badge()?.name);
   $("pairBox").hidden = state.paired && state.status !== "pair-failed";
   const err = $("pairErr");
   err.hidden = !state.error || (state.status !== "pair-failed" && state.status !== "version-mismatch");
@@ -133,7 +139,8 @@ function renderSessions() {
     // #172: a session with a recording on disk links to its replay, also after recording stopped.
     const recorded = new Set(recordings.map((r) => r.sessionId));
     const now = Date.now();
-    setHtml(ul, shown.map((r) => sessionRowHtml(r.s, recorded.has(r.s.id), { now, activeAt: r.activeAt })).join(""));
+    const profile = badge()?.name;
+    setHtml(ul, shown.map((r) => sessionRowHtml(r.s, recorded.has(r.s.id), { now, activeAt: r.activeAt, profile })).join(""));
   }
   renderSections();
 }
@@ -806,8 +813,62 @@ function renderSettings() {
   renderYoloExpiry();
   if (document.activeElement !== $("denylist")) ($("denylist") as HTMLTextAreaElement).value = s.denylist.join("\n");
   renderSites();
+  renderProfile();
   $("about").textContent = `v${state.version} · extension id ${state.extensionId}`;
 }
+
+/** Multi-profile Settings > Chrome profile (MP5, MP7, MP8). Left alone while the label is being typed. */
+function renderProfile() {
+  const p = state.profile;
+  $("profileGroup").hidden = !p?.supported;
+  if (!p?.supported || $("profileBody").contains(document.activeElement)) return;
+  $("profileBody").innerHTML = profileSettingsHtml(p);
+}
+
+function profileNote(text: string) {
+  const n = $("profileNote");
+  n.textContent = text;
+  n.hidden = !text;
+}
+
+const EMAIL_PERMISSIONS = { permissions: ["identity", "identity.email"] } as chrome.permissions.Permissions;
+$("profileBody").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const r = await send({ type: "ui.profile.label", label: ($("profileLabel") as HTMLInputElement).value });
+  ($("profileLabel") as HTMLInputElement).blur();
+  if (r?.profile) state.profile = r.profile;
+  profileNote(state.profile?.emailOn ? "Saved. The account email is used while email naming is on." : "Saved.");
+  renderProfile();
+});
+$("profileBody").addEventListener("click", async (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
+  if (!b) return;
+  if (b.dataset.profileEmail) {
+    // The permission prompt needs this click, so the panel asks (not the worker).
+    const ok = b.dataset.profileEmail === "on" ? await chrome.permissions.request(EMAIL_PERMISSIONS).catch(() => false) : await chrome.permissions.remove(EMAIL_PERMISSIONS).catch(() => false);
+    if (!ok && b.dataset.profileEmail === "on") profileNote("Chrome did not grant the permission; the label is used.");
+    const r = await send({ type: "ui.profile.refresh" });
+    if (r?.profile) state.profile = r.profile;
+    renderProfile();
+    return;
+  }
+  if (b.dataset.profileDefault) {
+    const r = await send({ type: "ui.profile.default", clear: b.dataset.profileDefault === "clear" });
+    if (!r?.ok) profileNote("The bridge is not connected.");
+    return;
+  }
+  if (b.dataset.profileReset !== undefined) {
+    if (!b.dataset.confirm) {
+      b.dataset.confirm = "1";
+      b.textContent = "Reset? Sessions in this profile end";
+      return;
+    }
+    const r = await send({ type: "ui.profile.reset" });
+    if (r?.profile) state.profile = r.profile;
+    profileNote("New profile id; reconnecting.");
+    renderProfile();
+  }
+});
 
 /** #131: the Sign-in column. Allowed, without asking, codes-always, then each Always grant with a ✕. */
 function signInCell(o: string, e: any): string {
@@ -895,6 +956,16 @@ chrome.runtime.onMessage.addListener((m: any) => {
       break;
     case "tasks.changed":
       scheduleTasks();
+      break;
+    case "browsers":
+      // Multi-profile: a profile connected, left, was renamed or became the default.
+      state.profile = { ...(state.profile ?? {}), list: m.list };
+      renderStatus();
+      renderSessions();
+      renderProfile();
+      break;
+    case "browsers.defaultSet":
+      if (!m.ok) profileNote("Could not change the default profile.");
       break;
     case "status":
     case "paused":
