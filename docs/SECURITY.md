@@ -346,7 +346,10 @@ access without typing a secret.
 Agents cannot write extension settings. Two `full`-level tools let a caller *request* a change, and
 the extension applies it only after the user approves a visible prompt in the side panel:
 
-- `policy.denylist_change`: an exact add/remove list of host globs.
+- `policy.denylist_change` shows the net add/remove diff for the affected host globs and the stated
+  reason. The extension applies the whole diff after one approval from its UI and rejects the request
+  if the denylist changed in the meantime. The result lists the applied changes. The audit log
+  records the request ID, caller, session, redacted reason, diff and decision.
 - `policy.site_change`: one exact origin and the sign-in (`auth`), sign-in without asking
   (`authAuto`), site policy and lite-mode values to set. The prompt shows the origin, each change
   (with the payment warning for `authAuto`) and the agent's reason.

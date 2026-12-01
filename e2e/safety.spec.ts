@@ -96,24 +96,62 @@ test("#12 denylist (editable) and hard-denied pages (not unlockable)", async ({ 
 test("#67 policy.denylist_change shows the exact diff and cannot weaken hard sign-in blocks", async ({ h }) => {
   await h.trustFixtures({ devAllowSensitive: false });
   const c = await h.mcp({ label: "policy-e2e", profile: "full,auth" });
-  const change = await h.answerPrompt("once", () => h.ok(c, "policy.denylist_change", {
-    changes: [{ op: "remove", glob: "*.chase.com" }],
-    reason: "test a reviewed statement workflow",
-  }));
-  expect(change.prompt.sensitive.category).toBe("p");
-  // The prompt UI rendered the exact summary; this is not a semantic/fuzzy approval.
-  expect(change.summary).toContain("remove *.chase.com");
-  expect(change.summary).toContain("test a reviewed statement workflow");
-  expect((change.result as any).json.status).toBe("applied");
-  expect((await settings(h)).denylist).not.toContain("*.chase.com");
-  // Removing a bank from the denylist alone does not turn sign-in on (#101): the origin still needs it enabled.
-  await h.setPolicies({ [h.A]: "full", [h.B]: "full", "https://www.chase.com": "full", "https://my.1password.com": "full" }, { devAllowSensitive: false });
-  const login = await h.call(c, "auth.login", { tabId: (await h.ok(c, "tabs", { action: "new", url: "https://www.chase.com/" })).json.tabId });
-  expect(login.text).toContain("Sign-in is not enabled");
-  // Password managers stay behind the hard automated-auth boundary even after leaving the denylist.
-  await h.answerPrompt("once", () => h.ok(c, "policy.denylist_change", { changes: [{ op: "remove", glob: "*.1password.com" }], reason: "hard block check" }));
-  const vault = await h.call(c, "tabs", { action: "new", url: "https://my.1password.com/" });
-  expect(vault.text).toContain("never lets agents open");
+  const before = (await settings(h)).denylist;
+  const fixture = new URL(h.B).hostname;
+  const changes = [{ op: "remove", glob: fixture }, { op: "remove", glob: "*.1password.com" }];
+  const reason = "Run a reviewed fixture workflow";
+  const url = `${h.B}/index.html`;
+  await h.sw.evaluate((denylist) => (globalThis as any).__tabagent.updateSettings({ denylist }), [...before, fixture]);
+  const panel = await h.openPanel();
+  try {
+    await expect(panel.locator("#denylist")).toHaveValue([...before, fixture].join("\n"));
+    expect((await h.ok(c, "session.permissions", { url })).json.source).toBe("denylist");
+    expect((await h.call(c, "nav.goto", { url })).text).toContain("PERMISSION_DENIED");
+    const change = await h.answerPrompt("once", () => h.ok(c, "policy.denylist_change", {
+      changes: [...changes, { op: "remove", glob: "missing.example" }, changes[0]],
+      reason,
+    }));
+    expect(change.prompt.sensitive.category).toBe("p");
+    expect(change.summary).toBe(`change denylist: remove ${fixture}, remove *.1password.com`);
+    expect(change.reasons).toContain(`Before (affected entries): ${fixture}, *.1password.com`);
+    expect(change.reasons).toContain("After (affected entries): none");
+    expect(change.reasons).toContain(reason);
+    expect((change.result as any).json).toEqual({ status: "applied", changes });
+    await expect(panel.locator("#denylist")).toHaveValue(before.filter((glob: string) => glob !== "*.1password.com").join("\n"));
+    expect((await h.ok(c, "session.permissions", { url })).json.level).toBe("full");
+    await h.ok(c, "nav.goto", { url });
+    const vault = await h.call(c, "tabs", { action: "new", url: "https://my.1password.com/" });
+    expect(vault.text).toContain("never lets agents open");
+
+    const entries = readFileSync(join(h.home, "audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(entries).toContainEqual(expect.objectContaining({
+      caller: "policy-e2e",
+      session: expect.any(String),
+      ts: expect.any(String),
+      tool: "policy.denylist_change",
+      params: { changes, reason },
+      denylistChange: { requestId: expect.any(String), promptId: change.prompt.promptId, decision: "approve_once", persistedApproval: false },
+    }));
+  } finally {
+    await panel.close();
+    await h.sw.evaluate((denylist) => (globalThis as any).__tabagent.updateSettings({ denylist }), before);
+  }
+});
+
+test("#67 a denylist approval expires on policy edits even if the original list is restored", async ({ h }) => {
+  await h.trustFixtures({ devAllowSensitive: false });
+  const c = await h.mcp({ label: "denylist-stale", profile: "full" });
+  const before = (await settings(h)).denylist;
+  const pending = h.call(c, "policy.denylist_change", { changes: [{ op: "add", glob: "review.example" }], reason: "Check stale policy" });
+  await expect.poll(async () => (await h.pendingPrompts()).length).toBe(1);
+  const [prompt] = await h.pendingPrompts();
+  await h.sw.evaluate(async (denylist) => {
+    await (globalThis as any).__tabagent.updateSettings({ denylist: [...denylist, "another.example"] });
+    await (globalThis as any).__tabagent.updateSettings({ denylist });
+  }, before);
+  await h.sw.evaluate((id) => (globalThis as any).__tabagent.answerPrompt(id, "once"), prompt.promptId);
+  expect((await pending).text).toContain("changed while this approval was pending");
+  expect((await settings(h)).denylist).toEqual(before);
 });
 
 test("#67 rejecting a denylist change leaves extension policy unchanged", async ({ h }) => {
@@ -126,6 +164,28 @@ test("#67 rejecting a denylist change leaves extension policy unchanged", async 
   }));
   expect((denied.result as any).text).toContain("PERMISSION_DENIED");
   expect((await settings(h)).denylist).toEqual(before.denylist);
+});
+
+test("#67 engaging the kill switch cancels an open denylist approval", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "denylist-kill", profile: "full" });
+  const before = (await settings(h)).denylist;
+  const panel = await h.openPanel();
+  try {
+    const pending = h.call(c, "policy.denylist_change", { changes: [{ op: "add", glob: "review.example" }], reason: "Check cancellation" });
+    await expect.poll(async () => (await h.pendingPrompts()).length).toBe(1);
+    const [prompt] = await h.pendingPrompts();
+    await panel.click("#killBtn");
+    expect((await pending).text).toContain("KILLED");
+    await panel.waitForSelector("#resumeBtn:not([hidden])");
+    expect(await h.pendingPrompts()).toEqual([]);
+    expect(await h.sw.evaluate((id) => (globalThis as any).__tabagent.answerPrompt(id, "once"), prompt.promptId)).toBe(false);
+    expect((await settings(h)).denylist).toEqual(before);
+    await panel.click("#resumeBtn");
+    await panel.waitForSelector("#killBtn:not([hidden])");
+  } finally {
+    await panel.close();
+  }
 });
 
 test("#104 policy.site_change shows origin, changes and reason; approval applies, turning off goes through the same prompt", async ({ h }) => {

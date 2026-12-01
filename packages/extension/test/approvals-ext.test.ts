@@ -103,9 +103,20 @@ describe("first answer wins (PromptQueue.answerAs)", () => {
     const q = new PromptQueue(fakeTimers());
     const r = q.request(sensitive("p", { tool: "policy.denylist_change", summary: "remove example.com from the denylist" }));
     expect(q.answerAs(r.promptId, "always", "phone")).toEqual({ ok: false, outcome: "not_offered" });
+    expect(q.answerAs(r.promptId, "once", "phone")).toEqual({ ok: false, outcome: "not_offered" });
+    expect(q.answerAs(r.promptId, "once", "cli-presence")).toEqual({ ok: false, outcome: "not_offered" });
     expect(q.answerAs(r.promptId, "always", "panel")).toEqual({ ok: false, outcome: "not_offered" });
     expect(q.size).toBe(1);
     expect(q.answerAs(r.promptId, "once", "panel")).toEqual({ ok: true, outcome: "applied" });
+  });
+  it("gives identical denylist requests independent approval IDs", () => {
+    const q = new PromptQueue(fakeTimers());
+    const request = sensitive("p", { tool: "policy.denylist_change", summary: "remove example.com" });
+    const first = q.request(request);
+    const second = q.request(request);
+    expect(second.promptId).not.toBe(first.promptId);
+    expect(q.answer(first.promptId, "once")).toBe(true);
+    expect(q.get(second.promptId)).toBeDefined();
   });
   it("answer() (the panel path) is answerAs(..., 'panel')", () => {
     const q = new PromptQueue(fakeTimers());
