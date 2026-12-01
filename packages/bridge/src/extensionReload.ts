@@ -111,7 +111,7 @@ export class ExtensionReloader {
       if (r.kind === "refused") return done({ ...base, outcome: "failed", message: r.error, hint: EXTENSION_RELOAD_MANUAL_HINT });
       const secs = Math.round(waitMs / 1000);
       const message = acked
-        ? `The extension started reloading but did not reconnect within ${secs} s; it may have failed to load (check chrome://extensions for errors).`
+        ? `The extension started reloading but did not reconnect within ${secs} s. Check chrome://extensions: a build that fails to load shows its error there, and with Developer mode off Chrome unloads an unpacked extension instead of reloading it.`
         : `The extension did not answer the reload request within ${secs} s.`;
       return done({ ...base, outcome: "timeout", message, hint: EXTENSION_RELOAD_MANUAL_HINT });
     } finally {

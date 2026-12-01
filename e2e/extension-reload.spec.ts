@@ -21,6 +21,7 @@ const test = base.extend<{}, { w: { h: Harness; ext: string } }>({
       cpSync(DIST, ext, { recursive: true });
       const h = new Harness({ extDir: ext });
       await h.start();
+      await developerMode(h);
       await use({ h, ext });
       await h.stop();
     },
@@ -28,6 +29,25 @@ const test = base.extend<{}, { w: { h: Harness; ext: string } }>({
   ],
 });
 test.describe.configure({ mode: "serial" });
+
+/**
+ * Turn on Developer mode, as anyone who loads an unpacked build has it. Without it, Chrome unloads an unpacked
+ * extension on chrome.runtime.reload() instead of loading it again (seen with --load-extension in this harness).
+ */
+async function developerMode(h: Harness) {
+  const p = await h.ctx.newPage();
+  try {
+    await p.goto("chrome://extensions");
+    const on = await p.evaluate(async () => {
+      const dp = (globalThis as any).chrome.developerPrivate;
+      await dp.updateProfileConfiguration({ inDeveloperMode: true });
+      return (await dp.getProfileConfiguration()).inDeveloperMode;
+    });
+    if (on !== true) throw new Error("could not turn on Developer mode");
+  } finally {
+    await p.close();
+  }
+}
 
 const cli = async (h: Harness, args: string[], env: Record<string, string> = {}) => {
   try {
