@@ -270,6 +270,37 @@ test("an extension disconnect emits offline and the stream resumes on reconnect"
   await c.close();
 });
 
+test("the panel: \"Allow live view outside the browser\" writes the bridge config, and a watched row says Live: 1 viewer", async ({ h }) => {
+  await h.trustFixtures();
+  await setLive(h, false);
+  const c = await h.mcp({ label: "live-panel" });
+  await h.ok(c, "nav.goto", { url: `${h.A}/recording.html?panel=1` });
+  const panel = await h.openPanel();
+  try {
+    await Harness.openSection(panel, "settings");
+    await expect(panel.locator("#liveGroup")).toBeVisible();
+    const box = panel.locator("#liveEnabled");
+    await expect(box).not.toBeChecked();
+    await box.check();
+    await expect.poll(() => JSON.parse(cli(h, ["config", "show"])).live?.enabled).toBe(true);
+    await expect.poll(() => h.sw.evaluate(() => (globalThis as any).__tabagent.liveConfig().enabled)).toBe(true);
+    const s = await watch(h, viewer, `session=${encodeURIComponent(await sessionId(h, "live-panel"))}`);
+    expect(s.status).toBe(200);
+    await Harness.openSection(panel, "sessions");
+    const row = panel.locator("li.session", { has: panel.locator(".session-label", { hasText: "live-panel" }) });
+    await expect(row.locator(".live-viewers")).toHaveText("Live: 1 viewer");
+    s.close();
+    await expect(row.locator(".live-viewers")).toHaveCount(0);
+    await panel.reload();
+    await Harness.openSection(panel, "settings");
+    await panel.locator("#liveEnabled").uncheck();
+    await expect.poll(() => JSON.parse(cli(h, ["config", "show"])).live?.enabled).toBe(false);
+  } finally {
+    await panel.close();
+    await c.close();
+  }
+});
+
 test("turning live view off ends the stream with end{disabled}", async ({ h }) => {
   await h.trustFixtures();
   await setLive(h, true);
