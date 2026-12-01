@@ -5,6 +5,17 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Reload the extension from the CLI (#224)
+
+- `tabagent extension reload [--browser <name>]` asks the connected extension to reload itself from disk and waits
+  (up to 15 s) for it to reconnect, then prints its version and build id. Every connected Chrome profile by default.
+  Only your CLI's own token can do this; it is not a tool, and agent tokens get 403. Each reload is audited
+  (`extension.reloaded`).
+- `tabagent extension version [--json]` shows each connected profile's extension version and build id. The build
+  id is a hash of the built files, set in the manifest's `version_name` (`TABAGENT_BUILD_ID` overrides it).
+- Builds from before this release cannot reload themselves: the command exits 1 and says to click ↻ in
+  chrome://extensions once.
+
 ### Live view outside the browser (opt-in, #218)
 
 - Watch an agent's tab from outside the side panel: `GET /v1/live` streams masked frames, steps and status as
