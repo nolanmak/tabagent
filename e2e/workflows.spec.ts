@@ -6,13 +6,13 @@ test("#68/#69 agent capture produces a reviewed recipe that replays safely", asy
   await h.trustFixtures();
   const c = await h.mcp({ label: "workflow-e2e" });
   const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
-  await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: "fixture click and search" });
+  const { json: { captureId } } = await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: "fixture click and search" });
   await h.ok(c, "nav.goto", { tabId, url: `${h.A}/index.html` });
   await h.ok(c, "nav.wait", { tabId, for: "load" });
   const snap = await h.ok(c, "page.snapshot", { tabId });
   await h.ok(c, "act.click", { tabId, ref: Harness.ref(snap.text, /button "Click me"/) });
   await h.ok(c, "act.type", { tabId, ref: Harness.ref(snap.text, /searchbox "Search"/), text: "widgets" });
-  const stopped = await h.ok(c, "workflow.capture_stop", { tabId });
+  const stopped = await h.ok(c, "workflow.capture_stop", { captureId });
   const recipe = stopped.json.recipe;
   expect(recipe.status).toBe("draft");
   expect(recipe.steps.map((s: any) => s.kind)).toEqual(["navigate", "wait", "click", "input"]);
@@ -25,7 +25,7 @@ test("#68/#69 agent capture produces a reviewed recipe that replays safely", asy
     await panel.locator(`button[data-parameterize-workflow-step="${recipe.id}"]`).click();
     await expect(panel.locator("#workflows")).toContainText("{{SEARCH}}");
     await panel.locator(`input[data-dedupe-key="${recipe.id}"]`).fill("fixture-{{SEARCH}}");
-    await panel.locator(`input[data-url-assertion="${recipe.id}"]`).fill("/index.html");
+    await panel.locator(`textarea[data-url-assertion="${recipe.id}"]`).fill("/index.html");
     await panel.locator(`button[data-review-workflow="${recipe.id}"]`).click();
     await expect(panel.locator("#workflows")).toContainText("reviewed");
   } finally {
@@ -81,7 +81,7 @@ test("#68 manual capture records trusted user events without raw secrets", async
   expect(recipe.source).toBe("manual");
   expect(recipe.steps.map((s: any) => s.kind)).toContain("click");
   expect(recipe.steps.map((s: any) => s.kind)).toContain("input");
-  expect(JSON.stringify(recipe)).toContain("manual widgets");
+  expect(JSON.stringify(recipe)).not.toContain("manual widgets");
   expect(JSON.stringify(recipe)).not.toMatch(/password|cookie|otp/i);
 });
 
@@ -159,7 +159,9 @@ test("agent capture replays check, fill, targeted press and scroll; exact names 
   try {
     await expect(panel.locator("#workflows")).toContainText("check: Hide abstracts → on");
     await expect(panel.locator("#workflows")).toContainText("wait: selector .result");
-    await panel.locator(`input[data-url-assertion="${recipe.id}"]`).fill("hide=1");
+    await panel.locator(`[data-classify-workflow-step="${recipe.id}"][data-kind="fixed"]`).click();
+    await expect(panel.locator("#workflows")).toContainText("input: Query (fixed)");
+    await panel.locator(`textarea[data-url-assertion="${recipe.id}"]`).fill("hide=1");
     await panel.locator(`button[data-review-workflow="${recipe.id}"]`).click();
     await expect(panel.locator("#workflows")).toContainText("reviewed");
   } finally {
@@ -239,4 +241,54 @@ test("#107 workflow.edit_draft edits a captured draft that still needs side-pane
     expect.objectContaining({ recipeId: recipe.id, source: "agent", op: "remove_step", index: 1, kind: "wait" }),
     expect.objectContaining({ recipeId: recipe.id, source: "agent", op: "parameterize", index: 2, placeholder: "{{QUERY}}" }),
   ]);
+});
+
+test("agent and manual report captures share locator evidence and save only reviewed values", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "capture-report-portal" });
+  const url = `${h.A}/workflow-capture.html`;
+  const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  const { json: { captureId } } = await h.ok(c, "workflow.capture_start", { tabId, source: "agent" });
+  await h.ok(c, "nav.goto", { tabId, url });
+  await h.ok(c, "nav.reload", { tabId });
+  const snap = await h.ok(c, "page.snapshot", { tabId });
+  await h.ok(c, "act.fill", { tabId, ref: Harness.ref(snap.text, /searchbox "Search reports"/), value: "fixture query" });
+  await h.ok(c, "act.select", { tabId, ref: Harness.ref(snap.text, /combobox "Report"/), values: ["monthly"] });
+  await h.ok(c, "act.click", { tabId, ref: Harness.ref(snap.text, /link "Download report"/) });
+  await h.ok(c, "downloads.wait", { timeout: 15000 });
+  const agent = (await h.ok(c, "workflow.capture_stop", { captureId })).json.recipe;
+  expect(agent.steps.map((step: any) => step.kind)).toEqual(["navigate", "navigate", "input", "select", "click", "download"]);
+
+  const panel = await h.openPanel();
+  try {
+    await Harness.openSection(panel, "workflows");
+    await panel.locator("#manualCaptureTab").selectOption(String(tabId));
+    await panel.locator("#manualCaptureStart").click();
+    await expect(panel.locator("#manualCaptureState")).toContainText(`Recording tab ${tabId}`);
+    const page = h.ctx.pages().find((candidate) => candidate.url() === url)!;
+    await page.goto(`${url}?view=reports`);
+    await page.reload();
+    await page.getByRole("searchbox", { name: "Search reports" }).fill("fixture query");
+    await page.getByRole("combobox", { name: "Report", exact: true }).selectOption("monthly");
+    await page.getByRole("textbox", { name: "Code" }).fill("731492");
+    await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download report" }).click()]);
+    await panel.locator("#manualCaptureStop").click();
+    await expect(panel.locator("#workflows")).toContainText("input: Code (omitted)");
+
+    const manual = (await h.ok(c, "workflow.list", {})).json.workflows.find((recipe: any) => recipe.source === "manual" && recipe.status === "draft" && recipe.steps.some((step: any) => step.locator?.name === "Search reports"));
+    expect(manual.steps.filter((step: any) => step.kind !== "download" && step.value?.kind !== "omit"))
+      .toEqual(agent.steps.filter((step: any) => step.kind !== "download"));
+    expect(manual.steps.at(-1)).toMatchObject({ kind: "download", download: { extension: "csv" } });
+    await panel.locator(`[data-parameterize-workflow-step="${manual.id}"]`).click();
+    await expect(panel.locator("#workflows")).toContainText("{{SEARCH_REPORTS}}");
+    await panel.locator(`[data-review-workflow="${manual.id}"]`).click();
+    await expect(panel.locator(`[data-review-workflow="${manual.id}"]`)).toHaveCount(0);
+    const saved = (await h.ok(c, "workflow.list", {})).json.workflows.find((recipe: any) => recipe.id === manual.id);
+    expect(saved).toMatchObject({ version: 1, status: "reviewed", inputs: [{ kind: "parameter", placeholder: "{{SEARCH_REPORTS}}" }] });
+    expect(JSON.stringify(saved)).not.toMatch(/fixture query|731492|view=reports|activity\.csv/);
+    await panel.locator(`[data-cancel-workflow="${agent.id}"]`).click();
+    await expect(panel.locator(`[data-cancel-workflow="${agent.id}"]`)).toHaveCount(0);
+  } finally {
+    await panel.close();
+  }
 });

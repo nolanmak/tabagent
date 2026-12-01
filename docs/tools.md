@@ -663,21 +663,22 @@ MCP name `workflow_capture_start` · level act · profiles full only · lite sup
 |---|---|---|---|
 | `tabId` | number |  | Default: active tab |
 | `source` | "agent" \| "manual" | yes |  |
-| `name` | string | yes |  |
+| `name` | string |  |  |
 
 ### workflow.capture_stop
 
-Stop a capture and save a draft recipe. Review it before any replay or schedule.
+Stop a capture and return a draft recipe for review in the side panel.
 
 MCP name `workflow_capture_stop` · level act · profiles full only · lite supported · handled by extension
 
 | Param | Type | Required | Description |
 |---|---|---|---|
+| `captureId` | string |  |  |
 | `tabId` | number |  | Default: active tab |
 
 ### workflow.list
 
-List locally stored workflow recipes and their review state.
+List saved workflow recipes and redacted capture drafts.
 
 MCP name `workflow_list` · level none · profiles full only · lite supported · handled by extension
 

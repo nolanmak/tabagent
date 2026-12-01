@@ -62,6 +62,7 @@ describe("badge state machine (D40)", () => {
   const s = (o: Partial<BadgeInput>): BadgeInput => ({ connected: true, paused: false, pendingPrompts: 0, inflight: 0, ...o });
   it.each([
     ["off when the bridge is not connected", s({ connected: false }), "off"],
+    ["manual capture stays visible while disconnected", s({ connected: false, capturing: true }), "capturing"],
     ["connected when idle", s({}), "connected"],
     ["acting while a command is in flight", s({ inflight: 2 }), "acting"],
     ["needs approval beats acting", s({ inflight: 1, pendingPrompts: 1 }), "approval"],

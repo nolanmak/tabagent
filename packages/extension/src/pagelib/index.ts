@@ -11,6 +11,7 @@ import { authApi, isAuthMasked } from "./auth";
 import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
+import { captureInput, captureUrl, type CaptureEvent } from "../pure/workflow";
 import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
 export type El = Element;
@@ -519,6 +520,93 @@ function info(el: El) {
     value: "value" in el ? String((el as HTMLInputElement).value ?? "") : null,
     visible: isVisible(el),
   };
+}
+
+/** Locator evidence only. In particular, resolving an agent ref never reads its current value. */
+function workflowTarget(el: El): NonNullable<CaptureEvent["target"]> {
+  const role = roleOf(el);
+  const editable = isEditable(el) || el.matches("input, textarea, select, [contenteditable]");
+  const form = (el as HTMLInputElement).form ?? el.closest("form");
+  const authField = editable && form?.querySelector("input[type=password]");
+  const landmark = el.closest("main, section, form, aside, nav, [role=region], [role=dialog]");
+  const heading = landmark?.querySelector("h1, h2, h3, [role=heading]");
+  const label = (el as HTMLInputElement).labels?.[0];
+  const path = [];
+  for (let node: Element | null = el; node && path.length < 5; node = node.parentElement) {
+    const tag = node.localName;
+    const siblings = node.parentElement?.children;
+    const position = siblings ? [...siblings].filter((child) => child.localName === tag).indexOf(node) + 1 : 1;
+    path.unshift(`${CSS.escape(tag)}:nth-of-type(${position})`);
+  }
+  return {
+    role: role === "generic" ? undefined : role,
+    name: role === "generic" ? undefined : nameOf(el).slice(0, 120),
+    label: label ? labelText(label, el).slice(0, 120) : undefined,
+    text: !editable && role !== "generic" ? textOf(el).slice(0, 120) : undefined,
+    context: (landmark?.getAttribute("aria-label") || (heading ? textOf(heading) : "")).slice(0, 120),
+    selector: path.join(" > "),
+    risk: [authField ? "credential" : undefined, el.getAttribute("type"), el.getAttribute("autocomplete"), el.getAttribute("name"), el.id, twinInput(el)?.autocomplete, twinInput(el)?.name].filter(Boolean).join(" "),
+  };
+}
+
+let manualCapture: { id: string; cleanup: () => void } | undefined;
+function workflowManualStart(_self: El | null, id: string) {
+  if (manualCapture?.id === id) return;
+  manualCapture?.cleanup();
+  const send = (event: CaptureEvent) => {
+    void chrome.runtime.sendMessage({ type: "workflow.manual_event", captureId: id, event }).catch(() => {});
+  };
+  const controlFor = (event: Event) => event.composedPath().find((node) => node instanceof Element && node.matches(
+    "input, textarea, select, button, a, summary, [contenteditable], [role]:not([role=presentation])",
+  )) as Element | undefined;
+  const click = (event: Event) => {
+    if (!event.isTrusted) return;
+    const el = controlFor(event) ?? (event.target instanceof Element ? event.target : undefined);
+    if (!el || el.matches("select, textarea, [contenteditable], input:not([type=button],[type=submit],[type=reset],[type=image])")) return;
+    send({ kind: "click", url: captureUrl(location.href), target: workflowTarget(el) });
+    const anchor = el.closest("a[download]") as HTMLAnchorElement | null;
+    const extension = (anchor?.getAttribute("download") || anchor?.pathname || "").match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase();
+    if (extension) send({ kind: "download", download: { extension } });
+  };
+  const change = (event: Event) => {
+    if (!event.isTrusted) return;
+    const el = controlFor(event);
+    if (!el) return;
+    const target = workflowTarget(el);
+    const url = captureUrl(location.href);
+    if (el instanceof HTMLSelectElement) {
+      if (event.type !== "change") return;
+      const values = captureInput(target).kind === "fixed" ? [...el.selectedOptions]
+        .filter((option) => captureInput(target, option.value).kind === "fixed")
+        .map((option) => option.text.trim()) : [];
+      send({ kind: "select", url, target, values: values.filter((value) => captureInput(target, value).kind === "fixed") });
+    } else if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
+      if (event.type === "change") send({ kind: "check", url, target, checked: el.checked });
+    } else if (isEditable(el)) {
+      // Mask from metadata before reading a form value, then check the value itself.
+      if (captureInput(target).kind === "fixed") {
+        const value = "value" in el ? String(el.value) : (el as HTMLElement).innerText;
+        const classified = captureInput(target, value);
+        if (classified.kind === "fixed") target.value = classified.value;
+        else target.risk = "credential";
+      }
+      send({ kind: "input", url, target });
+    }
+  };
+  document.addEventListener("click", click, true);
+  document.addEventListener("input", change, true);
+  document.addEventListener("change", change, true);
+  manualCapture = { id, cleanup: () => {
+    document.removeEventListener("click", click, true);
+    document.removeEventListener("input", change, true);
+    document.removeEventListener("change", change, true);
+  } };
+}
+
+function workflowManualStop(_self: El | null, id: string) {
+  if (manualCapture?.id !== id) return;
+  manualCapture.cleanup();
+  manualCapture = undefined;
 }
 
 function scrollIntoView(el: El) {
@@ -1152,6 +1240,9 @@ const api = {
   // queries
   find,
   info,
+  workflowTarget,
+  workflowManualStart,
+  workflowManualStop,
   rectOf,
   describeEl: (el: El) => describeEl(el),
   // action prep

@@ -114,7 +114,8 @@
   <summary><h2>Workflows</h2><span id="workflowsCount" class="count"></span><span class="summary-meta" id="workflowsMeta"></span></summary>
   <div class="section-body">
     <p class="section-note">Captured tasks are drafts until you review them. Scheduled and replayed tasks stop for secrets, sign-in, MFA, risky actions, or ambiguous targets.</p>
-    <div class="toolbar"><select id="manualCaptureTab" aria-label="Tab to capture"></select> <button id="manualCaptureStart">Start manual capture</button> <button id="manualCaptureStop" class="danger-soft" hidden>Stop &amp; save capture</button> <span id="manualCaptureState" class="muted small"></span></div>
+    <div class="toolbar"><select id="manualCaptureTab" aria-label="Tab to capture"></select> <button id="manualCaptureStart">Start manual capture</button> <button id="manualCaptureStop" class="danger-soft" hidden>Stop and review</button> <span id="manualCaptureState" class="muted small"></span></div>
+    <div id="workflowError" role="status"></div>
     <ul id="workflows"></ul>
   </div>
 </details>

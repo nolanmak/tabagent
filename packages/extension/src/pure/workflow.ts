@@ -4,20 +4,22 @@ export type Locator = { role?: string; name?: string; label?: string; text?: str
 export type InputValue = { kind: "fixed"; value: string } | { kind: "parameter"; placeholder: string } | { kind: "secret-ref"; placeholder: string } | { kind: "omit" };
 /** Metadata-only expectation for a download. Names, URLs, and file contents never enter a recipe. */
 export type DownloadExpectation = { extension?: string; mime?: string; bytes?: number };
-export type WorkflowStep = { kind: "navigate" | "wait" | "click" | "input" | "select" | "press" | "download" | "check" | "scroll"; url?: string; checked?: boolean; dx?: number; dy?: number; locator?: Locator; value?: InputValue; options?: string[]; key?: string; waitFor?: "load" | "networkidle" | "selector" | "text" | "url"; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
+export type WorkflowStep = { reviewRequired?: true; kind: "navigate" | "wait" | "click" | "input" | "select" | "press" | "download" | "check" | "scroll" | "assertion"; assertion?: WorkflowAssertion; url?: string; checked?: boolean; dx?: number; dy?: number; locator?: Locator; value?: InputValue; options?: string[]; key?: string; waitFor?: "load" | "networkidle" | "selector" | "text" | "url"; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
 export type WorkflowAssertion = { kind: "url_includes"; value: string };
-export type CaptureEvent = { kind: WorkflowStep["kind"]; url?: string; checked?: boolean; dx?: number; dy?: number; target?: Locator & { value?: string }; values?: string[]; key?: string; waitFor?: WorkflowStep["waitFor"]; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
+export type CaptureEvent = { kind: WorkflowStep["kind"]; url?: string; checked?: boolean; dx?: number; dy?: number; target?: Locator & { value?: string; risk?: string }; values?: string[]; key?: string; waitFor?: WorkflowStep["waitFor"]; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
 export type LocatorCandidate = Required<Pick<Locator, "role" | "name" | "selector">> & Pick<Locator, "label" | "text" | "context">;
-export type WorkflowRecipe = { version: 1; id: string; name: string; createdAt: number; source: "agent" | "manual" | "mixed"; status: "draft" | "reviewed"; steps: WorkflowStep[]; assertions?: WorkflowAssertion[]; stopRules: string[]; /** Human-reviewed key identifying an artifact/outcome that must not repeat. */ dedupeKey?: string };
+export type WorkflowRecipe = { version: 1; id: string; name: string; createdAt: string | number; source: "agent" | "manual" | "mixed"; status: "draft" | "reviewed"; inputs?: InputSpec[]; steps: WorkflowStep[]; assertions?: WorkflowAssertion[]; stopRules: string[]; /** Human-reviewed key identifying an artifact/outcome that must not repeat. */ dedupeKey?: string };
+export type InputSpec = { kind: "parameter" | "secret-ref"; placeholder: string };
 export type RunState = "queued" | "running" | "succeeded" | "skipped" | "blocked" | "failed" | "cancelled";
 export type WorkflowRunReason = "NO_EXTENSION" | "AUTH_REQUIRED" | "AMBIGUOUS_TARGET" | "POLICY_DENIED" | "ASSERTION_FAILED" | "SENSITIVE_ACTION";
 
-const OMIT = /pass(word)?|pin|one.?time|otp|mfa|authenticator|verification.?code|cvv|cvc|security.?code|credit.?card|card.?number|ssn|social.?security|routing|account.?number/i;
+const OMIT = /pass(word|code|key)?|\bpin\b|one.?time|otp|mfa|2fa|authenticator|verification.?code|(?:cc[-_]|credit.?card|card.?number|cardholder)|cvv|cvc|security.?code|ssn|social.?security|routing|account.?number|user.?name|login|credential|\bfile\b/i;
+const PRIVATE_VALUE = /(?:^\d{4,8}$|^\d{13,19}$|\b\d{3}-\d{2}-\d{4}\b|\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{16,}|AKIA[A-Z0-9]{16})\b)|(?:bearer\s+|(?:password|token|secret|cookie|api.?key)\s*[:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----)|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i;
 const SECRET = /token|api.?key|secret|access.?key|private.?key/i;
 
 export function classifyInput(name: string, value: string): InputValue {
-  if (OMIT.test(name) || /^\d{13,19}$/.test(value.replace(/[ -]/g, ""))) return { kind: "omit" };
-  if (SECRET.test(name)) return { kind: "secret-ref", placeholder: `{{${name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_")}}}` };
+  if (OMIT.test(name) || PRIVATE_VALUE.test(value.trim()) || /^\d{13,19}$/.test(value.replace(/[ -]/g, ""))) return { kind: "omit" };
+  if (SECRET.test(name)) return { kind: "secret-ref", placeholder: `{{${panelParameterName({ kind: "input", locator: { name } })}}}` };
   return { kind: "fixed", value: value.slice(0, 1000) };
 }
 
@@ -29,16 +31,54 @@ export function resolveReplayInput(value: InputValue | undefined, inputs: Record
   return null;
 }
 
+/** Drop URL components commonly used for credentials, session state and search values. */
+export function captureUrl(url?: string): string | undefined {
+  if (!url) return;
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol)) return;
+    const segments = parsed.pathname.split("/");
+    if (segments.some((part) => !safeEvidence(decodeURIComponent(part)) && part !== "") ||
+        segments.slice(0, -1).some((part) => /^(?:token|secret|password|session|otp|mfa)$/i.test(part))) return;
+    return parsed.origin + parsed.pathname;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeEvidence(value?: string): string | undefined {
+  if (typeof value !== "string") return;
+  const normalized = value.trim().replace(/\s+/g, " ");
+  if (!normalized || PRIVATE_VALUE.test(normalized) || /\d(?:[ -]?\d){12,18}/.test(normalized)) return;
+  return normalized.slice(0, 120);
+}
+
 function locator(target: CaptureEvent["target"]): Locator | undefined {
   if (!target) return undefined;
-  const { role, name, label, text, selector, context } = target;
-  const out = { role, name, label, text, selector, context };
-  return Object.values(out).some(Boolean) ? out : undefined;
+  const out: Locator = {};
+  for (const key of ["role", "name", "label", "text", "selector", "context"] as const) {
+    const value = safeEvidence(target[key]);
+    if (value && value !== target.value && !/^[\s]*https?:/i.test(value)) out[key] = value;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function inputRisk(target?: CaptureEvent["target"]) {
+  return [target?.name, target?.label, target?.selector, target?.risk].filter(Boolean).join(" ");
+}
+
+/** Strip raw high-risk values before they reach the active capture buffer. */
+export function captureInput(target?: CaptureEvent["target"], value = ""): InputValue {
+  const risk = classifyInput(inputRisk(target), value);
+  return risk.kind === "secret-ref"
+    ? { kind: "secret-ref", placeholder: `{{${panelParameterName({ kind: "input", locator: locator(target) })}}}` }
+    : risk;
 }
 
 const MAX_SCROLL = 20_000;
 const scrollBy = (v: unknown) => Math.max(-MAX_SCROLL, Math.min(MAX_SCROLL, Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0));
 const WAIT_KINDS = new Set(["load", "networkidle", "selector", "text", "url"]);
+const CAPTURE_KEYS = /^(?:Enter|Escape|Tab|Space|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown|Backspace|Delete)$/;
 const SELECT_ROLES = new Set(["combobox", "listbox"]);
 
 /**
@@ -69,7 +109,7 @@ export function agentCaptureEvent(tool: string, params: Record<string, unknown>,
     case "act.check":
       return hasRef ? { kind: "check", url, target: t, checked: params.checked !== false } : undefined;
     case "act.press":
-      if (typeof params.key !== "string") return undefined;
+      if (typeof params.key !== "string" || !CAPTURE_KEYS.test(params.key)) return undefined;
       return { kind: "press", url, key: params.key, ...(hasRef ? { target: t } : {}) };
     case "act.scroll":
       return { kind: "scroll", url, dx: scrollBy(params.dx), dy: scrollBy(params.dy), ...(hasRef ? { target: t } : {}) };
@@ -87,32 +127,108 @@ export function exactNameMatch<M extends { name?: string; role?: string }>(wante
 
 export function normalizeCaptureEvent(event: CaptureEvent): WorkflowStep {
   const target = locator(event.target);
-  if (event.kind === "navigate") return { kind: "navigate", url: event.url };
-  if (event.kind === "wait") return { kind: "wait", waitFor: event.waitFor, ...(typeof event.waitValue === "string" ? { waitValue: event.waitValue } : {}), timeoutMs: event.timeoutMs };
-  if (event.kind === "download") return { kind: "download", download: event.download, timeoutMs: event.timeoutMs };
-  if (event.kind === "input") return { kind: "input", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), value: classifyInput(event.target?.name ?? event.target?.label ?? "input", event.target?.value ?? "") };
-  if (event.kind === "select") return { kind: "select", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), options: (event.values ?? []).filter((value) => typeof value === "string").map((value) => value.slice(0, 300)).slice(0, 20) };
-  if (event.kind === "press") return { kind: "press", ...(event.url ? { url: event.url } : {}), key: event.key ?? "", ...(target ? { locator: target } : {}) };
-  if (event.kind === "check") return { kind: "check", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), checked: event.checked !== false };
-  if (event.kind === "scroll") return { kind: "scroll", ...(event.url ? { url: event.url } : {}), dx: scrollBy(event.dx), dy: scrollBy(event.dy), ...(target ? { locator: target } : {}) };
-  return { kind: event.kind, ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}) };
+  const url = captureUrl(event.url);
+  if (event.kind === "navigate") return { kind: "navigate", url };
+  if (event.kind === "wait") return { kind: "wait", waitFor: event.waitFor, waitValue: event.waitFor === "url" && /^https?:/i.test(event.waitValue ?? "") ? captureUrl(event.waitValue) : safeEvidence(event.waitValue), timeoutMs: event.timeoutMs };
+  if (event.kind === "download") {
+    const { extension, mime, bytes } = event.download ?? {};
+    const download: DownloadExpectation = {};
+    if (typeof extension === "string" && /^[a-z0-9]{1,12}$/i.test(extension)) download.extension = extension.toLowerCase();
+    if (typeof mime === "string" && /^[a-z0-9!#$&^_.+-]{1,60}\/[a-z0-9!#$&^_.+-]{1,60}$/i.test(mime)) download.mime = mime;
+    if (typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0) download.bytes = bytes;
+    return { kind: "download", download, timeoutMs: event.timeoutMs };
+  }
+  if (event.kind === "input") return { kind: "input", ...(url ? { url } : {}), ...(target ? { locator: target } : {}), value: captureInput(event.target, event.target?.value) };
+  if (event.kind === "select") return { kind: "select", ...(url ? { url } : {}), ...(target ? { locator: target } : {}), options: (event.values ?? []).filter((value) => typeof value === "string" && captureInput(event.target, value).kind === "fixed").map((value) => value.slice(0, 300)).slice(0, 20) };
+  if (event.kind === "press") return { kind: "press", ...(url ? { url } : {}), key: safeEvidence(event.key) ?? "", ...(target ? { locator: target } : {}) };
+  if (event.kind === "check") return { kind: "check", ...(url ? { url } : {}), ...(target ? { locator: target } : {}), checked: event.checked !== false };
+  if (event.kind === "scroll") return { kind: "scroll", ...(url ? { url } : {}), dx: scrollBy(event.dx), dy: scrollBy(event.dy), ...(target ? { locator: target } : {}) };
+  return { kind: event.kind, ...(url ? { url } : {}), ...(target ? { locator: target } : {}) };
 }
 
 export function buildRecipe(id: string, name: string, source: WorkflowRecipe["source"], events: readonly CaptureEvent[], now: number): WorkflowRecipe {
   return {
     version: 1,
     id,
-    name: name.trim().slice(0, 120) || "Captured workflow",
-    createdAt: now,
+    name: safeEvidence(name) || "Captured workflow",
+    createdAt: new Date(now).toISOString(),
     source,
     status: "draft",
-    steps: events.map(normalizeCaptureEvent),
+    inputs: [],
+    assertions: [],
+    steps: events.map(normalizeCaptureEvent).map(markForReview),
     stopRules: ["MFA or unexpected sign-in", "ambiguous target", "delete, send, purchase, transfer, upload, or account-setting action"],
   };
 }
 
 const UNSAFE = /delete|remove|destroy|send|submit|pay|purchase|buy|transfer|withdraw|deposit|wire|upload|invite|share|account|password|sign.?in|log.?in|mfa|otp|verify/i;
-const STEP_KINDS = new Set<WorkflowStep["kind"]>(["navigate", "wait", "click", "input", "select", "press", "download", "check", "scroll"]);
+const STEP_KINDS = new Set<WorkflowStep["kind"]>(["navigate", "wait", "click", "input", "select", "press", "download", "check", "scroll", "assertion"]);
+export function markForReview(step: WorkflowStep): WorkflowStep {
+  return step.value?.kind === "fixed" ? { ...step, reviewRequired: true } : step;
+}
+
+export function publicDraft(recipe: WorkflowRecipe): WorkflowRecipe {
+  return recipe.status === "draft" ? { ...recipe, steps: recipe.steps.map((step) => {
+    if (step.value?.kind !== "fixed") return step;
+    const { value: _value, ...rest } = step;
+    return rest;
+  }) } : recipe;
+}
+
+export function classifyDraftStep(recipe: WorkflowRecipe, index: number, kind: InputValue["kind"]): WorkflowRecipe {
+  const step = recipe.steps[index];
+  if (recipe.status !== "draft" || step?.kind !== "input" || !step.value) throw badEdit("Select an input step in a draft");
+  const restricted = step.value.kind === "omit" || step.value.kind === "secret-ref";
+  const placeholder = `{{${panelParameterName(step)}}}`;
+  let value: InputValue;
+  if (kind === "fixed" && step.value.kind === "fixed" && captureInput(step.locator, step.value.value).kind === "fixed") value = step.value;
+  else if (kind === "parameter" && !restricted) value = { kind, placeholder };
+  else if (kind === "secret-ref") value = { kind, placeholder };
+  else if (kind === "omit") value = { kind };
+  else throw badEdit("This input cannot be saved in that classification");
+  const { reviewRequired: _pending, ...rest } = step;
+  const steps = recipe.steps.slice();
+  steps[index] = { ...rest, value };
+  return { ...recipe, steps };
+}
+
+export function captureAssertion(value: string): WorkflowAssertion {
+  const absolute = /^https?:/i.test(value);
+  const sanitized = absolute ? captureUrl(value) : safeEvidence(value);
+  if (!sanitized || (!absolute && /[?&#@]/.test(sanitized))) throw badEdit("Use a URL origin, path, or non-sensitive substring for the assertion");
+  return { kind: "url_includes", value: sanitized };
+}
+
+export function finalizeDraft(recipe: WorkflowRecipe): WorkflowRecipe {
+  if (recipe.version !== 1 || recipe.status !== "draft") throw badEdit("Select a version 1 draft to review");
+  const inputs = new Map<string, InputSpec>();
+  for (const step of recipe.steps) {
+    if (!STEP_KINDS.has(step.kind)) throw badEdit("Unknown workflow step kind");
+    if (step.kind === "assertion" && (!step.assertion || step.assertion.kind !== "url_includes" || captureAssertion(step.assertion.value).value !== step.assertion.value)) {
+      throw badEdit("Invalid workflow assertion");
+    }
+    if (step.options?.some((option) => typeof option !== "string" || captureInput(step.locator, option).kind !== "fixed")) {
+      throw badEdit("A select step contains a sensitive option");
+    }
+    if (step.reviewRequired) throw badEdit("Classify each typed value before saving");
+    const value = step.value;
+    if (step.kind === "input" && !value) throw badEdit("Classify each typed value before saving");
+    if (!value) continue;
+    if (value.kind === "fixed" && captureInput(step.locator, value.value).kind === "fixed") continue;
+    if (value.kind === "omit") continue;
+    if (value.kind === "parameter" || value.kind === "secret-ref") {
+      if (/^\{\{[A-Z0-9][A-Z0-9_]{0,79}\}\}$/.test(value.placeholder)) {
+        const previous = inputs.get(value.placeholder);
+        if (previous && previous.kind !== value.kind) throw badEdit("Input and secret references need distinct names");
+        inputs.set(value.placeholder, { kind: value.kind, placeholder: value.placeholder });
+        continue;
+      }
+    }
+    throw badEdit("Invalid workflow value or sensitive literal");
+  }
+  return { ...recipe, status: "reviewed", inputs: [...inputs.values()] };
+}
+
 /** A replay recipe is deliberately narrower than interactive agent actions. */
 export function replayBlockReason(step: WorkflowStep): string | null {
   if (!STEP_KINDS.has(step.kind)) return "unknown workflow step kind";
@@ -123,6 +239,7 @@ export function replayBlockReason(step: WorkflowStep): string | null {
   if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check") && !step.locator) return "step has no semantic target";
   if (step.kind === "scroll" && !step.dx && !step.dy && !step.locator) return "scroll step has no distance or target";
   if (step.kind === "select" && !step.options?.length) return "select step has no selected option";
+  if (step.kind === "assertion" && !step.assertion?.value) return "assertion has no condition";
   if (step.kind === "wait" && !step.waitFor) return "wait step has no condition";
   if (step.kind === "download" && !step.download?.extension && !step.download?.mime) return "download has no safe metadata expectation";
   if (step.kind === "navigate" && !step.url) return "navigation has no URL";
@@ -245,6 +362,7 @@ export function applyDraftEdits(recipe: WorkflowRecipe, ops: readonly DraftEditO
       throw badEdit(`${where}: ${placeholder} is already used by another step; pick a different name`);
     }
     step.value = { kind: "parameter", placeholder };
+    delete step.reviewRequired;
     applied.push({ op: "parameterize", index, kind: "input", placeholder });
   });
   const next: WorkflowRecipe = { ...recipe, status: "draft", steps };
@@ -263,6 +381,8 @@ export function workflowStepDetail(step: WorkflowStep): string {
       return step.locator ? `${step.key} in ${target}` : String(step.key ?? "");
     case "check":
       return `${target} → ${step.checked === false ? "off" : "on"}`;
+    case "assertion":
+      return step.assertion?.value ?? "";
     case "wait":
       return `${step.waitFor ?? "?"}${step.waitValue ? ` ${step.waitValue}` : ""}`;
     case "scroll":
