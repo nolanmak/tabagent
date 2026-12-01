@@ -1,4 +1,4 @@
-// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | watch | settings | kill | approve | skill | config | setup | <tool>
+// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | watch | extension | settings | kill | approve | skill | config | setup | <tool>
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -21,6 +21,7 @@ import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
 import { watchCommand } from "./watch/command";
+import { extensionCommand } from "./extensionCli";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
@@ -349,6 +350,13 @@ switch (cmd) {
   case "watch":
     await cmdWatch(pos, f);
     break;
+  case "extension": {
+    // #224: always the CLI's own secret (never TABAGENT_TOKEN): only the local owner reloads the extension.
+    const cfg = portOf(f);
+    if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
+    print(await extensionCommand(pos, f, (path, method, body) => api(cfg.port, cfg.secret, path, method, body)));
+    break;
+  }
   case "skill":
     print(skillCommand(pos, f, skillSource()));
     break;

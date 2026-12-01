@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildIdFor, stampManifest } from "./buildId.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "dist");
@@ -28,8 +29,10 @@ if (existsSync(join(here, "src/ui/authpanel.ts"))) uiEntries.authpanel = join(he
 await build({ ...common, entryPoints: uiEntries, outdir: out, format: "iife" });
 
 cpSync(join(here, "static"), out, { recursive: true });
-const manifest = JSON.parse(readFileSync(join(here, "manifest.json"), "utf8"));
+// #224: version_name carries a build id so `tabagent extension version` shows which files are loaded.
+const buildId = buildIdFor(out);
+const manifest = stampManifest(JSON.parse(readFileSync(join(here, "manifest.json"), "utf8")), buildId);
 if (process.env.TABAGENT_STORE_BUILD) delete manifest.key; // Web Store assigns its own id
 writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
-console.log("extension built ->", out);
+console.log(`extension built -> ${out} (build ${buildId})`);
 if (watch) console.log("(watch not implemented; re-run build)");

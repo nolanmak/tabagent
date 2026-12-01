@@ -27,6 +27,7 @@ import {
   type AgentWatch,
 } from "./agents";
 import { ERROR_CODES } from "./errors";
+import { BuildIdSchema, ExtensionReloadAckSchema, ExtensionReloadSchema, type ExtensionReload, type ExtensionReloadAck } from "./extension-reload";
 import { BrowserIdSchema, BrowserNameSchema, BrowsersDefaultSetSchema, BrowsersListSchema, BrowsersSetDefaultSchema, BrowserUpdateSchema, type BrowsersDefaultSet, type BrowsersList, type BrowsersSetDefault, type BrowserUpdate } from "./browsers";
 import { RecordingMotionCappedSchema, RecordingMotionChunkedSchema, RecordingMotionChunkSchema, RecordingMotionSchema, type RecordingMotion, type RecordingMotionCapped, type RecordingMotionChunk, type RecordingMotionChunked } from "./recording-motion";
 import { RecordingUploadedSchema, RecordingUploadSchema, type RecordingUpload, type RecordingUploaded } from "./recording-upload";
@@ -100,6 +101,8 @@ export const HelloSchema = z.object({
   browserName: BrowserNameSchema.optional(),
   /** MP10: open tabs in this profile. */
   tabCount: z.number().int().nonnegative().optional(),
+  /** #224: the build id from manifest.version_name, so `tabagent extension reload` can show new files loaded. */
+  buildId: BuildIdSchema.optional().catch(undefined),
 });
 export type Hello = z.infer<typeof HelloSchema>;
 
@@ -244,8 +247,8 @@ export const AgentReleaseSchema = z.object({
 });
 export type AgentRelease = z.infer<typeof AgentReleaseSchema>;
 
-export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema, LiveSetSchema, LiveFrameSchema, LiveStepSchema, LiveStatusSchema]);
-export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema]);
+export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema, LiveSetSchema, LiveFrameSchema, LiveStepSchema, LiveStatusSchema, ExtensionReloadAckSchema]);
+export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, ExtensionReloadSchema]);
 
 export type ToolErrorWire = z.infer<typeof ToolErrorSchema>;
 
@@ -265,7 +268,7 @@ export interface LegacyResult<R = unknown> {
   error?: ToolErrorWire;
 }
 
-export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet | BrowserUpdate | BrowsersSetDefault | LiveSet | LiveFrame | LiveStep | LiveStatus;
+export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet | BrowserUpdate | BrowsersSetDefault | LiveSet | LiveFrame | LiveStep | LiveStatus | ExtensionReloadAck;
 export type BridgeToExt =
   | AgentGrant
   | AgentRelease
@@ -299,7 +302,8 @@ export type BridgeToExt =
   | BrowsersDefaultSet
   | LiveConfig
   | LiveSubscribe
-  | LiveUnsubscribe;
+  | LiveUnsubscribe
+  | ExtensionReload;
 
 /** Result type kept for existing extension code: the envelope with an optional audit record. */
 export type Result<R = unknown> = Omit<ResultEnvelope<R>, "audit"> & { audit?: AuditRecord };

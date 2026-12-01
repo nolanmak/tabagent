@@ -512,6 +512,9 @@ Usage:
                                        Kitty graphics in Ghostty, kitty and WezTerm; inline images in iTerm2; else text.
                                        Keys: q quit, p pause, s save the frame. Needs \`tabagent config live.enabled on\`
   tabagent watch --list [--json]       Sessions you can watch
+  tabagent extension reload [--browser <name>]   Reload the TabAgent extension from disk (every connected profile)
+                                       and wait for it to reconnect; prints its version and build id
+  tabagent extension version [--json]  The connected extension's version and build id, per Chrome profile
   tabagent settings show [--json]      Denylist, site policies, YOLO and preferences (never secrets)
   tabagent kill                        Stop every agent now (resume only from the side panel)
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
