@@ -141,12 +141,18 @@ test("a viewer token gets masked frames of a hidden agent tab and step events, w
   expect((await stats(h)).captures).toBe(0);
   expect(await h.sw.evaluate(() => (globalThis as any).__tabagent.liveSubscribed())).toEqual([]);
 
-  // Hide the agent tab behind another tab.
+  // Put the agent tab in the background behind another tab. (Headless Chromium under Playwright paints every
+  // tab and reports it "visible"; e2e/spikes/replay-hidden-tab.spec.ts covers truly hidden tabs headed.)
   const agent = agentPage(h, "live=1");
   const cover = await h.ctx.newPage();
   await cover.goto(`${h.A}/article.html`);
   await cover.bringToFront();
-  await expect.poll(() => agent.evaluate(() => document.visibilityState)).toBe("hidden");
+  const agentTabActive = (label: string) =>
+    h.sw.evaluate(async (l) => {
+      const s = (globalThis as any).__tabagent.listSessions().find((x: any) => x.label === l);
+      return (await chrome.tabs.get(s.active ?? s.tabIds[0])).active;
+    }, label);
+  await expect.poll(() => agentTabActive("live-a")).toBe(false);
 
   const id = await sessionId(h, "live-a");
   expect(await h.sw.evaluate((sid) => (globalThis as any).__tabagent.recordingFor(sid), id)).toBe(false);
@@ -173,6 +179,8 @@ test("a viewer token gets masked frames of a hidden agent tab and step events, w
   expect(near(pixels[0], MASK_RGB), `password pixel ${pixels[0]}`).toBe(true);
   expect(near(pixels[1], MASK_RGB), `card pixel ${pixels[1]}`).toBe(true);
   expect(near(pixels[2], MAGENTA, 40), `control pixel ${pixels[2]}`).toBe(true);
+  // Watching never brings the tab forward.
+  expect(await agentTabActive("live-a")).toBe(false);
 
   // Steps: tool and action kind only.
   await h.ok(c, "act.click", { ref: Harness.ref(snap.text, /button "Change background"/) });
