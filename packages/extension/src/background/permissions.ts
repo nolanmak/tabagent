@@ -118,6 +118,7 @@ export interface GateRequest {
   summary: string;
   reasons: string[];
   tabId?: number;
+  onDecision?: (promptId: string, outcome: PromptOutcome) => void;
   /** Category g only. `signup` (#112): asked every time; "Always" neither skips nor is stored. */
   auth?: { accountId: string; accountMasked: string; provider: string; signup?: boolean };
 }
@@ -155,8 +156,9 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
     const cat = d.category;
     const kind: PromptKind = cat === "f" ? "attach" : "sensitive";
     const summary = cat === "g" && g.auth && !signup ? `sign in to ${d.origin} as ${g.auth.accountMasked} with ${g.auth.provider}` : g.summary;
-    const { outcome } = prompts.request({ kind, sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, sensitive: { category: cat, description: CATEGORY_TEXT[cat] }, ...(cat === "g" && g.auth ? { auth: g.auth } : {}), tool: g.tool, summary, reasons: g.reasons, tabId: g.tabId });
+    const { promptId, outcome } = prompts.request({ kind, sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, sensitive: { category: cat, description: CATEGORY_TEXT[cat] }, ...(cat === "g" && g.auth ? { auth: g.auth } : {}), tool: g.tool, summary, reasons: g.reasons, tabId: g.tabId });
     const o = await outcome;
+    g.onDecision?.(promptId, o);
     if (o === "always" && !signup) {
       const next = applySensitiveAnswer(st, d.origin, cat, o, g.auth?.accountId);
       if (next !== st) await updateSettings({ sites: next.sites });

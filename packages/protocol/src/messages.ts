@@ -127,6 +127,12 @@ export const AuditRecordSchema = z.object({
   authAuto: z.literal(true).optional(),
   /** #158: how long the command took in the extension (validate to envelope). Old extensions omit it. */
   durationMs: z.number().int().nonnegative().optional(),
+  denylistChange: z.object({
+    requestId: z.string(),
+    promptId: z.string().optional(),
+    decision: z.enum(["approve_once", "denied", "expired", "killed", "not_asked"]),
+    persistedApproval: z.literal(false),
+  }).optional(),
 });
 export type AuditRecord = z.infer<typeof AuditRecordSchema>;
 

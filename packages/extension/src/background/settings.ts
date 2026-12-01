@@ -43,6 +43,29 @@ export interface Settings {
 export type StoredSettings = Omit<Settings, "paused" | "autoAcceptBeforeUnload" | "sensitiveAllowed">;
 
 let cache: StoredSettings | null = null;
+let loading: Promise<void> | undefined;
+let writes = Promise.resolve();
+let denylistRevision = 0;
+
+export function currentDenylistRevision(): number {
+  return denylistRevision;
+}
+
+export async function getDenylistState() {
+  await loadSettings();
+  return { denylist: cache!.denylist, revision: denylistRevision };
+}
+
+function setCache(next: StoredSettings) {
+  if (JSON.stringify(cache?.denylist) !== JSON.stringify(next.denylist)) denylistRevision++;
+  cache = next;
+}
+
+function serializeWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = writes.then(write);
+  writes = result.then(() => {}, () => {});
+  return result;
+}
 /** e2e only (#109): shifts the clock YOLO expiry is checked against. */
 let clockOffset = 0;
 let yoloExpiredListener: ((expiresAt: number) => void) | null = null;
@@ -66,8 +89,9 @@ export function onYoloExpired(fn: (expiresAt: number) => void) {
 async function enforceYoloExpiry() {
   if (!cache || !yoloExpired(cache, settingsNow())) return;
   const expiresAt = cache.yoloExpiresAt as number;
-  cache = { ...cache, yolo: false, yoloExpiresAt: null };
-  await chrome.storage.local.set({ settings: cache });
+  const next = { ...cache, yolo: false, yoloExpiresAt: null };
+  await chrome.storage.local.set({ settings: next });
+  setCache(next);
   yoloExpiredListener?.(expiresAt);
 }
 let paused: boolean | null = null;
@@ -95,21 +119,26 @@ function view(s: StoredSettings): Settings {
   return { ...s, liteSites, paused: !!paused, autoAcceptBeforeUnload: s.beforeUnload === "accept", sensitiveAllowed };
 }
 
-export async function getSettings(): Promise<Settings> {
-  if (!cache) {
-    await ensureAccessLevel();
-    const raw = (await chrome.storage.local.get("settings")).settings as Record<string, unknown> | undefined;
-    cache = migrateSettings(raw);
-  }
-  await enforceYoloExpiry();
-  if (paused == null) {
-    try {
-      paused = !!(await chrome.storage.session.get("paused")).paused;
-    } catch {
-      paused = false;
+async function loadSettings() {
+  if (cache && paused != null) return;
+  loading ??= (async () => {
+    if (!cache) {
+      await ensureAccessLevel();
+      const raw = (await chrome.storage.local.get("settings")).settings as Record<string, unknown> | undefined;
+      if (!cache) setCache(migrateSettings(raw));
     }
-  }
-  return view(cache);
+    if (paused == null) {
+      const saved = await chrome.storage.session.get("paused").catch(() => ({ paused: false }));
+      paused ??= !!saved.paused;
+    }
+  })().finally(() => { loading = undefined; });
+  await loading;
+}
+
+export async function getSettings(): Promise<Settings> {
+  await loadSettings();
+  if (yoloExpired(cache!, settingsNow())) await serializeWrite(enforceYoloExpiry);
+  return view(cache!);
 }
 
 /** The stored settings as persisted (no derived fields, liteSites exactly as stored). A copy. */
@@ -118,8 +147,18 @@ export async function getStoredSettings(): Promise<StoredSettings> {
   return structuredClone(cache!);
 }
 
-export async function updateSettings(patch: Partial<Settings> & Record<string, unknown>): Promise<Settings> {
-  await getSettings();
+type SettingsPatch = Partial<Settings> & Record<string, unknown>;
+
+/** A computed patch validates and writes against the same state as other settings updates. */
+export function updateSettings(patch: SettingsPatch | ((current: Settings) => SettingsPatch)): Promise<Settings> {
+  return serializeWrite(async () => {
+    await loadSettings();
+    await enforceYoloExpiry();
+    return writeSettings(typeof patch === "function" ? patch(view(cache!)) : patch);
+  });
+}
+
+async function writeSettings(patch: SettingsPatch): Promise<Settings> {
   const { paused: p, autoAcceptBeforeUnload: aa, sensitiveAllowed: _sa, ...rest } = patch;
   if (p !== undefined) {
     paused = !!p;
@@ -127,9 +166,9 @@ export async function updateSettings(patch: Partial<Settings> & Record<string, u
   }
   // legacy patch keys (old harness / UI) are folded into the new shape
   const merged = migrateSettings({ ...cache!, ...rest, ...(aa !== undefined && !("beforeUnload" in rest) ? { beforeUnload: aa ? "accept" : "dismiss" } : {}) });
-  cache = merged;
-  await chrome.storage.local.set({ settings: cache });
-  return view(cache);
+  await chrome.storage.local.set({ settings: merged });
+  setCache(merged);
+  return view(merged);
 }
 
 export async function isPaused(): Promise<boolean> {
@@ -153,6 +192,6 @@ export async function liteForUrl(url: string): Promise<boolean> {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.settings) cache = migrateSettings(changes.settings.newValue as Record<string, unknown> | undefined);
+  if (area === "local" && changes.settings) setCache(migrateSettings(changes.settings.newValue as Record<string, unknown> | undefined));
   if (area === "session" && changes.paused) paused = !!changes.paused.newValue;
 });

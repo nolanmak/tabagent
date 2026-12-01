@@ -1,5 +1,6 @@
 // Audit record (D20) and the result envelope (D14). Pure; built in the extension
 // because only it knows what is sensitive.
+import type { AuditRecord as WireAuditRecord } from "@tabagent/protocol";
 
 export const MASK = "••••";
 
@@ -17,6 +18,7 @@ export interface AuditRecord {
   authAuto?: true;
   /** #158: how long the command took here, validate to envelope. */
   durationMs?: number;
+  denylistChange?: WireAuditRecord["denylistChange"];
 }
 
 /** Param keys whose values are always masked. */
@@ -40,6 +42,12 @@ function sensitiveKey(k: string) {
 function looksSensitiveValue(v: string) {
   const d = v.replace(/[\s-]/g, "");
   return CARD_LIKE.test(d) || SSN_LIKE.test(v.trim());
+}
+
+/** Policy reasons are caller-supplied prose. Mask common inline credential formats as well. */
+export function redactPolicyReason(reason: string): string {
+  const credential = /\b(?:password|passwd|passcode|secret|token|api[-_ ]?key|otp|cvv|pin)\s*[:=]|\bBearer\s+\S+|:\/\/[^\s/@]+@/i;
+  return credential.test(reason) ? MASK : reason;
 }
 
 function maskDeep(v: unknown): unknown {

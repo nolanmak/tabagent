@@ -277,7 +277,7 @@ body.panel { padding: 0 0 var(--s-6); min-width: 0; overflow-x: hidden; }
 .psummary:empty { display: none; }
 .reasons { list-style: none; margin: var(--s-2) 0 0; padding: 0; color: var(--warn-text); font-size: var(--text-sm); }
 .reasons:empty { display: none; }
-.reasons li { position: relative; padding-left: 18px; margin: 2px 0; }
+.reasons li { position: relative; padding-left: 18px; margin: 2px 0; overflow-wrap: anywhere; }
 .reasons li::before { content: "!"; position: absolute; left: 0; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--warn-soft); color: var(--warn-text); font: 700 9px/13px var(--font-sans); text-align: center; }
 .pmeta { margin-top: var(--s-2); display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--text-xs); }
 .pmeta .countdown { font-variant-numeric: tabular-nums; }

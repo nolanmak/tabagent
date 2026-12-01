@@ -725,9 +725,9 @@ export const TOOLS = [
     description: "Request an exact add/remove change to the extension denylist. Always requires a visible extension approval; YOLO and saved site permissions do not bypass it.",
     params: z.object({
       changes: z.array(z.object({ op: z.enum(["add", "remove"]), glob: z.string() })).min(1).max(50),
-      reason: z.string().min(1).max(500),
+      reason: z.string().trim().min(1).max(500),
     }),
-    result: loose({ status: z.literal("applied"), denylist: z.array(z.string()), applied: z.array(z.object({ op: z.enum(["add", "remove"]), glob: z.string() })) }),
+    result: z.object({ status: z.literal("applied"), changes: z.array(z.object({ op: z.enum(["add", "remove"]), glob: z.string() })) }),
     level: "full",
     sensitive: "p",
     pageContent: [],

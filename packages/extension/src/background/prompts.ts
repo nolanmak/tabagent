@@ -116,7 +116,7 @@ export class PromptQueue {
   request(r: PromptRequest): { promptId: string; outcome: Promise<PromptOutcome>; shared: boolean } {
     const key = promptKey(r);
     for (const p of this.pending.values()) {
-      if (p.key === key) {
+      if (r.tool !== "policy.denylist_change" && p.info.tool !== "policy.denylist_change" && p.key === key) {
         return { promptId: p.info.promptId, shared: true, outcome: new Promise((res) => p.waiters.push(res)) };
       }
     }
@@ -154,6 +154,7 @@ export class PromptQueue {
       this.settle(id, "timeout");
       return { ok: false, outcome: "expired" };
     }
+    if (p.info.tool === "policy.denylist_change" && channel !== "panel") return { ok: false, outcome: "not_offered" };
     if (!offeredAnswers(p.info).includes(answer)) return { ok: false, outcome: "not_offered" };
     this.settle(id, answer, channel);
     return { ok: true, outcome: "applied" };

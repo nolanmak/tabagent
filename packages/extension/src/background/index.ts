@@ -266,7 +266,7 @@ function onBridgeMessage(msg: any) {
 async function syncPrompts() {
   if (!bridge.bridgeFeatures().includes(APPROVALS_FEATURE)) return;
   const s = await getSettings().catch(() => null);
-  bridge.send(mirrorMessage(!!s?.outsideApprovals, pendingPrompts()));
+  bridge.send(mirrorMessage(!!s?.outsideApprovals, pendingPrompts().filter((p) => p.tool !== "policy.denylist_change")));
 }
 
 const linkWaits = new Map<string, (r: { ok: boolean; url?: string | null; expiresAt?: number; error?: unknown }) => void>();
@@ -315,7 +315,7 @@ export const router = createRouter<Session>({
     const d = getDownload(id);
     return d && d.sessionId === sid ? d.url : undefined;
   },
-  authorize: (r) => authorize({ meta: r.meta, url: r.url, level: r.level, sensitive: r.sensitive, tool: r.action ? `${r.tool} ${r.action}` : r.tool, summary: r.summary, reasons: r.reasons, tabId: r.tabId }),
+  authorize: (r) => authorize({ meta: r.meta, url: r.url, level: r.level, sensitive: r.sensitive, tool: r.action ? `${r.tool} ${r.action}` : r.tool, summary: r.summary, reasons: r.reasons, tabId: r.tabId, onDecision: r.onDecision }),
   holdApproval,
   // DA1 (review H1): credential reads on a tab TabAgent typed a secret into, and results carrying one.
   guard: async (r) => {
@@ -539,7 +539,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   const expiryMoved = before.yoloExpiresAt !== after.yoloExpiresAt;
   if (expiryMoved) void syncYoloAlarm(after);
-  if (events.length || expiryMoved) broadcast({ type: "settings" });
+  const denylistChanged = JSON.stringify(before.denylist) !== JSON.stringify(after.denylist);
+  if (events.length || expiryMoved || denylistChanged) broadcast({ type: "settings" });
   if (before.outsideApprovals !== after.outsideApprovals) void syncPrompts();
   if (before.recordSessions !== after.recordSessions) {
     recordGlobal = after.recordSessions;
@@ -616,8 +617,8 @@ function promptEventData(p: PromptInfo) {
     level: p.level,
     category: p.sensitive?.category,
     tool: p.tool,
-    // Policy changes are audited with their exact canonical diff and stated reason.
-    ...(p.sensitive?.category === "p" ? { summary: p.summary } : {}),
+    // Denylist requests carry their diff and redacted reason in the command audit.
+    ...(p.sensitive?.category === "p" && p.tool !== "policy.denylist_change" ? { summary: p.summary } : {}),
   };
 }
 
@@ -693,8 +694,8 @@ chrome.notifications?.onClicked.addListener((nid) => {
 /** `by` is set when an agent pressed the switch (session.kill_all / `tabagent kill`, #106). */
 async function kill(by?: { caller: string; session: string }) {
   await updateSettings({ paused: true });
-  router.abortAll();
   prompts.dropAll("killed");
+  router.abortAll();
   rejectAllFiles(new TabAgentError("KILLED", "The user stopped all agents with the TabAgent kill switch"));
   fireKilled();
   await discardAllCaptures();
