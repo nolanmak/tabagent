@@ -90,6 +90,7 @@ export const HelloSchema = z.object({
   type: z.literal("hello"),
   protocolVersion: z.number().int(),
   extensionVersion: z.string().min(1),
+  buildId: z.string().min(1).max(256).optional(),
   secret: z.string().optional(),
   pairCode: z.string().optional(),
   /** Optional capabilities, e.g. "files.resolve" (#11). */
@@ -102,6 +103,10 @@ export const HelloSchema = z.object({
   tabCount: z.number().int().nonnegative().optional(),
 });
 export type Hello = z.infer<typeof HelloSchema>;
+
+export const EXTENSION_RELOAD_FEATURE = "extension.reload";
+export const ExtensionReloadSchema = z.object({ type: z.literal(EXTENSION_RELOAD_FEATURE) });
+export const ExtensionReloadAckSchema = z.object({ type: z.literal("extension.reload.ack") });
 
 export const PingSchema = z.object({ type: z.literal("ping") });
 
@@ -244,8 +249,8 @@ export const AgentReleaseSchema = z.object({
 });
 export type AgentRelease = z.infer<typeof AgentReleaseSchema>;
 
-export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema, LiveSetSchema, LiveFrameSchema, LiveStepSchema, LiveStatusSchema]);
-export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema]);
+export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, ExtensionReloadAckSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema, LiveSetSchema, LiveFrameSchema, LiveStepSchema, LiveStatusSchema]);
+export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, ExtensionReloadSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema]);
 
 export type ToolErrorWire = z.infer<typeof ToolErrorSchema>;
 
@@ -265,11 +270,12 @@ export interface LegacyResult<R = unknown> {
   error?: ToolErrorWire;
 }
 
-export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet | BrowserUpdate | BrowsersSetDefault | LiveSet | LiveFrame | LiveStep | LiveStatus;
+export type ExtToBridge = Hello | LegacyHello | z.infer<typeof ExtensionReloadAckSchema> | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet | BrowserUpdate | BrowsersSetDefault | LiveSet | LiveFrame | LiveStep | LiveStatus;
 export type BridgeToExt =
   | AgentGrant
   | AgentRelease
   | Welcome
+  | z.infer<typeof ExtensionReloadSchema>
   | z.infer<typeof PongSchema>
   | Command
   | z.infer<typeof SessionClosedSchema>

@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { BROWSERS_FEATURE, BrowsersListSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
+import { BROWSERS_FEATURE, EXTENSION_RELOAD_FEATURE, BrowsersListSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
 import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
@@ -47,8 +47,9 @@ import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
-const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
+const manifest = chrome.runtime.getManifest();
+const VERSION = manifest.version;
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
@@ -105,6 +106,8 @@ const bridge = createBridgeClient({
   },
   protocolVersion: PROTOCOL_VERSION,
   extensionVersion: VERSION,
+  buildId: manifest.version_name,
+  reload: () => chrome.runtime.reload(),
   extensionId: chrome.runtime.id,
   features: FEATURES,
   setInterval: (fn, ms) => setInterval(fn, ms),

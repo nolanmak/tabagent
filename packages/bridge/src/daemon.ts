@@ -11,6 +11,8 @@ import {
   authExtraTimeout,
   captchaExtraTimeout,
   defaultTimeout,
+  EXTENSION_RELOAD_FEATURE,
+  ExtensionReloadAckSchema,
   FilesResolveSchema,
   getTool,
   HelloSchema,
@@ -132,11 +134,21 @@ interface ExtConn {
   name: string;
   tabCount: number | null;
   version: string;
+  buildId?: string;
   features: Set<string>;
   lastSeen: number;
   connectedAt: number;
   /** Sends on this socket; stable for the connection, so per-browser listeners can be found by it. */
   send: (m: BridgeToExt) => void;
+}
+
+const EXTENSION_RELOAD_WAIT_MS = 15_000;
+const MANUAL_EXTENSION_RELOAD = "Open chrome://extensions and click Reload on TabAgent.";
+
+interface PendingReload {
+  connection: ExtConn;
+  acknowledged: boolean;
+  finish: (connection?: ExtConn) => void;
 }
 
 /** MP7: a healthy connection taken over this many times within DUPLICATE_WINDOW_MS is a duplicate browserId. */
@@ -286,6 +298,7 @@ export class Daemon {
   private pending = new Map<string, Pending>();
   private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta }>();
   private restSessions = new Map<string, RestSession>();
+  private extensionReloads = new Map<string, PendingReload>();
   private extWaiters = new Set<() => void>();
   private timers: ReturnType<typeof setInterval>[] = [];
   private log: (m: string) => void;
@@ -615,8 +628,12 @@ export class Daemon {
   }
   /** The default browser's extension version, else the first connected one's. */
   get extensionVersion() {
+    return this.preferredConnection()?.version ?? null;
+  }
+
+  private preferredConnection(): ExtConn | undefined {
     const d = this.cfg.defaultBrowser ? this.conns.get(this.cfg.defaultBrowser) : undefined;
-    return (this.live(d) ? d : this.liveConns()[0])?.version ?? null;
+    return this.live(d) ? d : this.liveConns()[0];
   }
 
   private live(c: ExtConn | undefined): c is ExtConn {
@@ -843,6 +860,7 @@ export class Daemon {
   }
 
   async stop() {
+    for (const reload of this.extensionReloads.values()) reload.finish();
     for (const t of this.timers) clearInterval(t);
     this.liveHub.closeAll();
     await this.auth.stop();
@@ -1005,6 +1023,7 @@ export class Daemon {
       name,
       tabCount: hello.tabCount ?? null,
       version: hello.extensionVersion,
+      buildId: hello.buildId,
       features: new Set(hello.features ?? []),
       lastSeen: now,
       connectedAt: old ? old.connectedAt : now,
@@ -1029,6 +1048,8 @@ export class Daemon {
 
   /** Per-browser state the extension needs right after its welcome, then everyone's browser list. */
   private afterWelcome(c: ExtConn) {
+    const reload = this.extensionReloads.get(c.browserId);
+    if (reload?.acknowledged && reload.connection.id === c.id && reload.connection.ws !== c.ws) reload.finish(c);
     this.sendRecordingConfig(c);
     this.sendSessionNames(c);
     this.sendGmailConfig(c);
@@ -1145,6 +1166,11 @@ export class Daemon {
     if (c && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
     if (c && onRecordingReadMessage(msg, { store: this.recordings, nameOf: (s) => this.sessionNames.forSession(s), send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
     switch (msg?.type) {
+      case "extension.reload.ack": {
+        const reload = c && this.extensionReloads.get(c.browserId);
+        if (reload && reload.connection === c && ExtensionReloadAckSchema.safeParse(msg).success) reload.acknowledged = true;
+        return;
+      }
       case "ping":
         this.sendTo(ws, { type: "pong" });
         return;
@@ -1208,6 +1234,31 @@ export class Daemon {
       out.result = rest;
     }
     p.resolve(out);
+  }
+
+  private async reloadExtension(req: IncomingMessage, res: ServerResponse, who: Principal) {
+    if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can reload the extension", 403);
+    // This operation has no request body.
+    req.resume();
+    const c = this.preferredConnection();
+    if (!c) return this.err(res, "NO_EXTENSION", "No TabAgent extension is connected");
+    if (!c.features.has(EXTENSION_RELOAD_FEATURE)) return this.err(res, "UNSUPPORTED", MANUAL_EXTENSION_RELOAD);
+    if (this.extensionReloads.has(c.browserId)) return this.err(res, "BAD_REQUEST", "An extension reload is already in progress", 409);
+
+    const reconnected = await new Promise<ExtConn | undefined>((resolve) => {
+      const finish = (connection?: ExtConn) => {
+        clearTimeout(timer);
+        this.extensionReloads.delete(c.browserId);
+        resolve(connection);
+      };
+      const timer = setTimeout(finish, EXTENSION_RELOAD_WAIT_MS);
+      this.extensionReloads.set(c.browserId, { connection: c, acknowledged: false, finish });
+      c.send({ type: EXTENSION_RELOAD_FEATURE });
+    });
+    if (!reconnected) return this.err(res, "TIMEOUT", `TabAgent did not reconnect after reload within 15 seconds. ${MANUAL_EXTENSION_RELOAD}`);
+    const { version, buildId } = reconnected;
+    this.audit.event("extension.reloaded", { browserId: reconnected.browserId, version, buildId }, { caller: who.name });
+    return this.sendJson(res, 200, { ok: true, version, buildId });
   }
 
   /** Wait for a browser (by id), or for any browser, to connect. */
@@ -1430,6 +1481,7 @@ export class Daemon {
     const who = this.principal(req);
     if (!who) return this.err(res, "UNAUTHORIZED", "Missing or invalid bearer token", 401);
 
+    if (path === "/v1/extension/reload" && req.method === "POST") return this.reloadExtension(req, res, who);
     if (path.startsWith("/v1/admin/")) return this.auth.onAdmin(req, res, who.kind === "secret", path, () => this.readBody(req));
     // RD12: a malformed run id is refused, not dropped: the caller expects to find its recordings by it.
     const run = runTagFromHeaders(req.headers);

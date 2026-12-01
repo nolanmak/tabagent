@@ -4,6 +4,8 @@
 //  - reconnect: short backoff, plus a chrome.alarms tick every 30s (the worker can be evicted)
 //  - single-flight: at most one socket open or connecting; only the current socket changes state
 
+import { EXTENSION_RELOAD_FEATURE } from "@tabagent/protocol";
+
 export type Status = "unpaired" | "connecting" | "connected" | "disconnected" | "pair-failed" | "version-mismatch";
 
 export interface WsLike {
@@ -31,6 +33,8 @@ export interface BridgeClientDeps {
   onStatus?(status: Status, error: string): void;
   protocolVersion: number;
   extensionVersion: string;
+  buildId?: string;
+  reload?(): void;
   extensionId: string;
   features?: string[];
   setInterval(fn: () => void, ms: number): unknown;
@@ -135,6 +139,7 @@ export function createBridgeClient(d: BridgeClientDeps) {
         type: "hello",
         protocolVersion: d.protocolVersion,
         extensionVersion: d.extensionVersion,
+        ...(d.buildId ? { buildId: d.buildId } : {}),
         // spike field names, still read by older bridges
         version: d.extensionVersion,
         extensionId: d.extensionId,
@@ -216,6 +221,18 @@ export function createBridgeClient(d: BridgeClientDeps) {
           return;
         }
         d.onMessage(msg);
+        return;
+      }
+      case EXTENSION_RELOAD_FEATURE: {
+        if (!d.reload || !d.features?.includes(EXTENSION_RELOAD_FEATURE)) return;
+        if (!send({ type: "extension.reload.ack" })) return;
+        // Give the socket time to flush the ack before Chrome tears down this worker.
+        const reloadAfterAck = () => {
+          if (ws !== sock || sock.readyState !== OPEN) return;
+          if (sock.bufferedAmount) d.setTimeout(reloadAfterAck, 10);
+          else d.reload?.();
+        };
+        d.setTimeout(reloadAfterAck, 0);
         return;
       }
       case "pong":

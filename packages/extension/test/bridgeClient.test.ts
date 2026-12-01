@@ -1,9 +1,11 @@
+import { EXTENSION_RELOAD_FEATURE } from "@tabagent/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALARM_MINUTES, createBridgeClient, PING_MS, type WsLike } from "../src/background/bridgeClient";
 
 class FakeWs implements WsLike {
   static all: FakeWs[] = [];
   readyState = 0;
+  bufferedAmount = 0;
   sent: any[] = [];
   onopen: any = null;
   onmessage: any = null;
@@ -28,7 +30,10 @@ class FakeWs implements WsLike {
   }
 }
 
-function client(cfg: { port: number; secret: string | null } = { port: 4000, secret: "s3" }) {
+function client(
+  cfg: { port: number; secret: string | null } = { port: 4000, secret: "s3" },
+  options: Pick<Parameters<typeof createBridgeClient>[0], "reload" | "features" | "buildId"> = {},
+) {
   const onMessage = vi.fn();
   const statuses: string[] = [];
   let secret = cfg.secret;
@@ -42,6 +47,7 @@ function client(cfg: { port: number; secret: string | null } = { port: 4000, sec
     extensionVersion: "0.1.0",
     extensionId: "ext",
     features: ["files.resolve"],
+    ...options,
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (h) => clearInterval(h as any),
     setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -74,6 +80,26 @@ describe("bridge client", () => {
     expect(ws.sent[0]).toMatchObject({ type: "hello", protocolVersion: 1, extensionVersion: "0.1.0", secret: "s3", features: ["files.resolve"] });
     expect(ws.sent[0].browserId).toBeUndefined();
   });
+  it("acks reload only on the paired socket and flushes the ack before reloading", async () => {
+    const reload = vi.fn();
+    const { c } = client(undefined, { reload, features: [EXTENSION_RELOAD_FEATURE], buildId: "test-build" });
+    await c.connect();
+    const ws = FakeWs.all[0];
+    ws.open();
+    expect(ws.sent[0]).toMatchObject({ buildId: "test-build", features: [EXTENSION_RELOAD_FEATURE] });
+    ws.msg({ type: EXTENSION_RELOAD_FEATURE });
+    expect(ws.sent).toHaveLength(1);
+    ws.msg({ type: "welcome", protocolVersion: 1, bridgeVersion: "x" });
+    ws.bufferedAmount = 30;
+    ws.msg({ type: EXTENSION_RELOAD_FEATURE });
+    expect(ws.sent[1]).toEqual({ type: "extension.reload.ack" });
+    vi.advanceTimersByTime(1);
+    expect(reload).not.toHaveBeenCalled();
+    ws.bufferedAmount = 0;
+    vi.advanceTimersByTime(10);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it("multi-profile: the hello carries this profile's browserId, name and tab count", async () => {
     const identity = vi.fn(async () => ({ browserId: "aaaaaaaa-1111-4111-8111-111111111111", browserName: "work@x.com", tabCount: 4 }));
     const c = createBridgeClient({

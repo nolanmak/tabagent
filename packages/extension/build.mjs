@@ -1,6 +1,7 @@
 // Build the MV3 extension into dist/.
 import { build } from "esbuild";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +31,15 @@ await build({ ...common, entryPoints: uiEntries, outdir: out, format: "iife" });
 cpSync(join(here, "static"), out, { recursive: true });
 const manifest = JSON.parse(readFileSync(join(here, "manifest.json"), "utf8"));
 if (process.env.TABAGENT_STORE_BUILD) delete manifest.key; // Web Store assigns its own id
+// Chrome exposes version_name to the worker without changing the release version.
+const buildHash = createHash("sha256").update(JSON.stringify(manifest));
+for (const file of readdirSync(out, { recursive: true }).sort()) {
+  const path = join(out, file);
+  if (!statSync(path).isFile()) continue;
+  const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+  buildHash.update(JSON.stringify([file, digest]));
+}
+manifest.version_name ??= buildHash.digest("hex").slice(0, 12);
 writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
 console.log("extension built ->", out);
 if (watch) console.log("(watch not implemented; re-run build)");
