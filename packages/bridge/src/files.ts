@@ -1,5 +1,7 @@
 // D31 local file rules. The bridge is the enforcement point for paths (D1).
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { TabAgentError } from "@tabagent/protocol";
@@ -64,6 +66,30 @@ export function readDownload(path: string, maxBytes = MAX_READ_BYTES): DownloadC
   const buf = readFileSync(path);
   const common = { filename: path, name: basename(path), size: st.size };
   return isUtf8Text(buf) ? { ...common, encoding: "utf8", text: buf.toString("utf8") } : { ...common, encoding: "base64", data: buf.toString("base64") };
+}
+
+/** Hash a completed Chrome download without returning its path or contents. */
+export async function hashDownload(path: string, expectedBytes?: number): Promise<string> {
+  if (!isAbsolute(path)) throw new TabAgentError("BAD_REQUEST", "Download path must be absolute");
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || (expectedBytes !== undefined && stat.size !== expectedBytes)) throw new TabAgentError("BAD_REQUEST", "Download cannot be hashed");
+    const hash = createHash("sha256");
+    const buffer = Buffer.alloc(Math.min(stat.size, 64 * 1024));
+    let offset = 0;
+    while (offset < stat.size) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, stat.size - offset), offset);
+      if (!bytesRead) throw new TabAgentError("BAD_REQUEST", "Download changed while hashing");
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    const after = await file.stat();
+    if (after.mtimeMs !== stat.mtimeMs || after.size !== stat.size) throw new TabAgentError("BAD_REQUEST", "Download changed while hashing");
+    return hash.digest("hex");
+  } finally {
+    await file.close();
+  }
 }
 
 /** D31: downloads.read only reads files the extension reported to *that* session. */

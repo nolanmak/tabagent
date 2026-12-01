@@ -74,6 +74,8 @@ export function requirementsFor(tool: ToolLike, params: Record<string, unknown>)
   if (sensitive === "g") sensitive = undefined;
   // #109: turning YOLO / developer mode off only narrows what agents may do, so it needs no approval.
   if (tool.name === "policy.mode_change" && !modeChangeNeedsApproval(params)) sensitive = undefined;
+  // Replay gates each visited origin inside the runner so policy stops are recorded in run history.
+  if (tool.name === "workflow.run") return { level, urlSource: "none", needsTab: true };
   if (tool.name === "nav.goto") return { level: level ?? "act", sensitive, urlSource: "param", needsTab: false, tabOptional: true };
   if (tool.name === "downloads.read") return { level: null, sensitive: sensitive ?? "e", urlSource: "download", needsTab: false };
   // Most no-tab tools are level none, but policy mutation / repair review are deliberately

@@ -182,7 +182,12 @@ describe("download attribution (D31)", () => {
     const t = new DownloadTracker(owner);
     t.noteTabDownload(1, "http://a.test/old", 1000);
     t.onCreated({ id: 1, url: "http://a.test/old", filename: "/d/old.csv", state: "complete" }, 1000);
-    const next = t.waitAfter("S1", 2000, 1000);
+    const next = t.waitAfter("S1", 2000, 1000, (d) => d.tabId === 1 && d.filename.endsWith(".csv"));
+    t.noteTabDownload(1, "http://a.test/mismatch", 2000);
+    t.onCreated({ id: 3, url: "http://a.test/mismatch", filename: "/d/wrong.txt", state: "complete" }, 2000);
+    t.noteTabDownload(1, "http://a.test/interrupted", 2000);
+    t.onCreated({ id: 4, url: "http://a.test/interrupted", filename: "/d/interrupted.csv", state: "in_progress" }, 2000);
+    t.onChanged({ id: 4, state: "interrupted" });
     t.noteTabDownload(1, "http://a.test/new", 2001);
     t.onCreated({ id: 2, url: "http://a.test/new", filename: "/d/new.csv", state: "in_progress" }, 2001);
     t.onChanged({ id: 2, state: "complete" });

@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { BROWSERS_FEATURE, BrowsersListSchema, type BrowsersList } from "@tabagent/protocol";
+import { BROWSERS_FEATURE, BrowsersListSchema, WORKFLOW_RUNNER_FEATURE, WorkflowTickSchema, type BrowsersList } from "@tabagent/protocol";
 import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
@@ -42,10 +42,12 @@ import { recordingWanted } from "../pure/recording";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
-import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
+import { configureWorkflowRuns, ensureWorkflowAlarm, captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE];
+import { onWorkflowHashed, setWorkflowSender } from "./workflowBridge";
+
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, WORKFLOW_RUNNER_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
@@ -134,6 +136,15 @@ function flushQueuedEvents() {
 }
 // #107: each applied draft edit (agent or side panel) is one audit event.
 onWorkflowEdit((e) => sendEvent("workflow.edit", e));
+setWorkflowSender((message) => bridge.send(message));
+configureWorkflowRuns({
+  connected: () => bridge.connected(),
+  canHash: () => bridge.bridgeFeatures().includes(WORKFLOW_RUNNER_FEATURE),
+  audit: (run) => sendEventQueued("workflow.run", {
+    runId: run.id, recipeId: run.recipeId, scheduleId: run.scheduleId, state: run.state,
+    reasonCode: run.reasonCode, step: run.step, artifactCount: run.artifacts?.length ?? 0,
+  }),
+});
 
 function onBridgeMessage(msg: any) {
   if (onAgentsBridgeMessage(msg)) return;
@@ -141,6 +152,16 @@ function onBridgeMessage(msg: any) {
   if (onRecordingsBridgeMessage(msg)) return;
   if (onSessionNamesBridgeMessage(msg)) return;
   switch (msg?.type) {
+    case "workflow.tick": {
+      const tick = WorkflowTickSchema.safeParse(msg);
+      if (tick.success && Math.floor(tick.data.at / 60_000) === Math.floor(Date.now() / 60_000)) {
+        void runDueSchedules(new Date(tick.data.at)).catch(console.error);
+      }
+      return;
+    }
+    case "workflow.hashed":
+      onWorkflowHashed(msg);
+      return;
     case "browsers.list": {
       // MP9: every Chrome profile on this bridge; the panel names this one when there are several (D5).
       const r = BrowsersListSchema.safeParse(msg);
@@ -939,7 +960,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { workflows: await listWorkflows() };
       case "ui.workflow.review":
       {
-        const workflow = await reviewWorkflow(String(msg.id), msg.approve === true, typeof msg.dedupeKey === "string" ? msg.dedupeKey : undefined, typeof msg.urlIncludes === "string" ? msg.urlIncludes : undefined);
+        const workflow = await reviewWorkflow(String(msg.id), msg.approve === true, typeof msg.dedupeKey === "string" ? msg.dedupeKey : undefined, typeof msg.urlIncludes === "string" ? msg.urlIncludes : undefined, typeof msg.repairThreshold === "number" ? msg.repairThreshold : undefined);
         sendEvent("workflow.review", { recipeId: workflow.id, status: workflow.status, decision: msg.approve === true ? "approved" : "draft" });
         return { workflow };
       }
@@ -1081,10 +1102,12 @@ chrome.alarms.create("tabagent-reconnect", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "tabagent-reconnect") bridge.tick();
   if (a.name === YOLO_ALARM) void checkYoloExpiry();
-  if (a.name === "tabagent-workflows") {
-    void runDueSchedules(new Date(), bridge.connected()).then((runs) => {
-      for (const run of runs) sendEvent("workflow.run", { runId: run.id, recipeId: run.recipeId, state: run.state, reason: run.reason ?? "" });
-    });
+  if (a.name === "tabagent-workflows" && (!bridge.connected() || !bridge.bridgeFeatures().includes(WORKFLOW_RUNNER_FEATURE))) {
+    if (Math.floor(a.scheduledTime / 60_000) === Math.floor(Date.now() / 60_000)) {
+      // The bridge supplies connected ticks. The alarm only accounts for an offline minute,
+      // or keeps existing schedules working with an older paired bridge.
+      void runDueSchedules(new Date(), bridge.connected() ? () => bridge.connected() : false).catch(console.error);
+    }
   }
 });
 // #92: "Send to agent ▸" context menu (AD14: it only writes an intent and opens the panel).
@@ -1094,8 +1117,8 @@ async function currentAgents(): ReturnType<CurrentAgents> {
   return (await listAgents()).agents.map((a) => ({ id: a.id, title: agentRowView(a, now).title }));
 }
 wireContextMenu(currentAgents);
-chrome.runtime.onStartup.addListener(() => bridge.connect());
-chrome.runtime.onInstalled.addListener(() => bridge.connect());
+chrome.runtime.onStartup.addListener(() => { bridge.connect(); void ensureWorkflowAlarm().catch(console.error); });
+chrome.runtime.onInstalled.addListener(() => { bridge.connect(); void ensureWorkflowAlarm().catch(console.error); });
 
 (async () => {
   await restoreSessions();

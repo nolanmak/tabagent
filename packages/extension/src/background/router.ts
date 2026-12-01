@@ -374,7 +374,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         // The D17 chokepoint: exactly one authorize() per command, before any handler.
         // authorize() asks about the site first and the sensitive category second.
         await deps.authorize({
-          meta: cmd.session, tool: tool.name, action, url, level: req.level, sensitive: req.sensitive, tabId,
+          meta: cmd.session, tool: tool.name, action, url: req.urlSource === "none" ? "" : url, level: req.level, sensitive: req.sensitive, tabId,
           summary: summaryFor(tool.name, params, attach),
           reasons: reasonsFor(tool.name, req.sensitive, params),
           ...(isDenylistChange ? { onDecision: (promptId, outcome) => { decision = { promptId, outcome }; } } : {}),
