@@ -72,6 +72,51 @@ describe("bridge client", () => {
     expect(ws.url).toBe("ws://127.0.0.1:4000/ext");
     ws.open();
     expect(ws.sent[0]).toMatchObject({ type: "hello", protocolVersion: 1, extensionVersion: "0.1.0", secret: "s3", features: ["files.resolve"] });
+    expect(ws.sent[0].browserId).toBeUndefined();
+  });
+  it("multi-profile: the hello carries this profile's browserId, name and tab count", async () => {
+    const identity = vi.fn(async () => ({ browserId: "aaaaaaaa-1111-4111-8111-111111111111", browserName: "work@x.com", tabCount: 4 }));
+    const c = createBridgeClient({
+      makeSocket: (u) => new FakeWs(u),
+      loadConfig: async () => ({ port: 4000, secret: "s3" }),
+      saveSecret: async () => {},
+      onMessage: () => {},
+      identity,
+      protocolVersion: 1,
+      extensionVersion: "0.1.0",
+      extensionId: "ext",
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (h) => clearInterval(h as any),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(h as any),
+    });
+    await c.connect();
+    const ws = FakeWs.all[0];
+    ws.open();
+    expect(ws.sent[0]).toMatchObject({ browserId: "aaaaaaaa-1111-4111-8111-111111111111", browserName: "work@x.com", tabCount: 4 });
+  });
+  it("multi-profile: a failing identity lookup still connects (as a legacy browser)", async () => {
+    const c = createBridgeClient({
+      makeSocket: (u) => new FakeWs(u),
+      loadConfig: async () => ({ port: 4000, secret: "s3" }),
+      saveSecret: async () => {},
+      onMessage: () => {},
+      identity: async () => {
+        throw new Error("storage down");
+      },
+      protocolVersion: 1,
+      extensionVersion: "0.1.0",
+      extensionId: "ext",
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (h) => clearInterval(h as any),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(h as any),
+    });
+    await c.connect();
+    const ws = FakeWs.all[0];
+    ws.open();
+    expect(ws.sent[0].type).toBe("hello");
+    expect(ws.sent[0].browserId).toBeUndefined();
   });
   it("pairing stores the secret from welcome and drops the code", async () => {
     const { c, secret } = client({ port: 1, secret: null });

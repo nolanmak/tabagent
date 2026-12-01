@@ -22,11 +22,14 @@ a model provider, is governed by that agent's own terms and privacy policy, not 
 ## What is stored, and where
 
 - In the extension (`chrome.storage.local`): the pairing secret, per-site policies, the denylist,
-  pre-approvals and settings. In `chrome.storage.session`: which tabs each agent session owns,
+  pre-approvals, settings, a random id for this Chrome profile and the profile label you type (both
+  sent to your local bridge so it can tell your profiles apart). If you click "Use my Chrome account
+  email", the profile's signed-in email is read with the optional `identity` permission and sent to
+  your local bridge as the profile's name. In `chrome.storage.session`: which tabs each agent session owns,
   allow-once grants and the paused state. These never leave the browser except the secret, which
   is used only to authenticate to your local bridge.
-- On your computer, in `~/.tabagent/` (readable only by your user): the bridge configuration and an
-  audit log of agent actions. Audit records contain the tool name, the site's origin, redacted
+- On your computer, in `~/.tabagent/` (readable only by your user): the bridge configuration (with
+  the names of the Chrome profiles you paired) and an audit log of agent actions. Audit records contain the tool name, the site's origin, redacted
   parameters, the outcome and a size and hash of each result, not page contents or screenshots.
 
 You can delete all of it by removing the extension and the `~/.tabagent` directory.
