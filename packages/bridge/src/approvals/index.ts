@@ -25,7 +25,7 @@ import {
 } from "@tabagent/protocol";
 import { readHandoffConfig, type HandoffConfig } from "../handoff/config";
 import { HandoffRegistry, type HandoffEntry } from "../handoff/registry";
-import { PendingPrompts } from "./mirror";
+import { DEFAULT_SOURCE, PendingPrompts } from "./mirror";
 import { PresenceGate, type PresenceProvider, type PresencePurpose } from "./presence";
 
 export type ApproveOutcome = AnswerOutcome | "presence_failed" | "presence_unavailable" | "busy" | "no_extension" | "bad_request";
@@ -50,7 +50,8 @@ export interface RemoteHost {
 export interface ApprovalsOpts {
   presence: PresenceProvider;
   /** Send to the current extension socket; false when none is connected. */
-  sendToExt: (m: unknown) => boolean;
+  /** Multi-profile: `source` is the browser that owns the prompt (DEFAULT_SOURCE with a single browser). */
+  sendToExt: (m: unknown, source: string) => boolean;
   audit: { event(event: string, data: Record<string, unknown>): void };
   remote: RemoteHost;
   config?: () => HandoffConfig;
@@ -69,7 +70,7 @@ export class ApprovalsBridge {
   readonly prompts: PendingPrompts;
   readonly gate: PresenceGate;
   readonly links: HandoffRegistry;
-  private waits = new Map<string, { resolve: (r: ApproveResult) => void; timer: ReturnType<typeof setTimeout> }>();
+  private waits = new Map<string, { resolve: (r: ApproveResult) => void; timer: ReturnType<typeof setTimeout>; source: string }>();
   private presenceBusy = false;
   private cooldownUntil = 0;
   private now: () => number;
@@ -99,7 +100,9 @@ export class ApprovalsBridge {
   // Extension -> bridge
   // -------------------------------------------------------------------------
   /** True when the message was an approvals message. Only the current paired extension socket counts. */
-  onExtMessage(msg: unknown, isCurrent: boolean, reply: (m: unknown) => void): boolean {
+  onExtMessage(msg: unknown, isCurrent: boolean | string, reply: (m: unknown) => void): boolean {
+    // Multi-profile: a string names the browser (prompt source); true is the single-browser default.
+    const source = typeof isCurrent === "string" ? isCurrent : DEFAULT_SOURCE;
     const m = msg as { type?: string; event?: unknown; data?: { kind?: unknown } } | null;
     if (m?.type === "event" && (m.event === "killed" || m.event === "kill" || m.data?.kind === "kill")) {
       this.links.revokeAll();
@@ -109,7 +112,7 @@ export class ApprovalsBridge {
       case "prompts.sync": {
         const p = PromptsSyncSchema.safeParse(msg);
         if (!isCurrent || !p.success) return true;
-        this.prompts.sync(p.data);
+        this.prompts.sync(p.data, source);
         if (!p.data.enabled) this.links.revokeAll();
         return true;
       }
@@ -117,7 +120,7 @@ export class ApprovalsBridge {
         const p = PromptAnswerResultSchema.safeParse(msg);
         if (!isCurrent || !p.success) return true;
         const w = this.waits.get(p.data.id);
-        if (!w) return true;
+        if (!w || w.source !== source) return true;
         this.waits.delete(p.data.id);
         clearTimeout(w.timer);
         w.resolve({ ok: p.data.ok, outcome: p.data.outcome, ...(p.data.by ? { by: p.data.by } : {}) });
@@ -134,10 +137,14 @@ export class ApprovalsBridge {
     return false;
   }
 
-  /** The extension socket closed or went silent. */
-  onExtGone() {
-    this.prompts.clear();
+  /**
+   * An extension socket closed or went silent. Multi-profile: only that browser's prompts and waits end;
+   * without a source, all of them (shutdown).
+   */
+  onExtGone(source?: string) {
+    this.prompts.clear(source);
     for (const [id, w] of this.waits) {
+      if (source !== undefined && w.source !== source) continue;
       clearTimeout(w.timer);
       this.waits.delete(id);
       w.resolve({ ok: false, outcome: "no_extension", error: { code: "NO_EXTENSION", message: "The TabAgent extension disconnected before it answered" } });
@@ -271,8 +278,9 @@ export class ApprovalsBridge {
         this.waits.delete(id);
         resolve({ ok: false, outcome: "no_extension", error: { code: "TIMEOUT", message: "The extension did not answer in time" } });
       }, this.o.answerTimeoutMs ?? 10_000);
-      this.waits.set(id, { resolve, timer });
-      if (!this.o.sendToExt({ type: "prompt.answer", id, promptId, answer, channel })) {
+      const source = this.prompts.sourceOf(promptId) ?? DEFAULT_SOURCE;
+      this.waits.set(id, { resolve, timer, source });
+      if (!this.o.sendToExt({ type: "prompt.answer", id, promptId, answer, channel }, source)) {
         clearTimeout(timer);
         this.waits.delete(id);
         resolve({ ok: false, outcome: "no_extension", error: { code: "NO_EXTENSION", message: "The TabAgent extension is not connected" } });

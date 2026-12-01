@@ -30,6 +30,17 @@ export interface Config {
   replay?: ReplayConfig;
   /** #188 "Allow agents in Gmail": `tabagent config gmail.allow on|off` or the panel toggle. Unset = off for a fresh install. */
   gmail?: { allow?: boolean };
+  /** Multi-profile MP8: Chrome profiles seen, so offline ones can be listed and named (docs/specs/multi-profile.md). */
+  browsers?: KnownBrowser[];
+  /** Multi-profile MP5: the owner's default browserId for sessions that name no profile. */
+  defaultBrowser?: string;
+}
+
+export interface KnownBrowser {
+  id: string;
+  name: string;
+  /** ISO time of its last connection or rename. */
+  lastSeen: string;
 }
 
 export interface ReplayConfig {

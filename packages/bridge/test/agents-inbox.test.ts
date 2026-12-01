@@ -352,6 +352,22 @@ describe("tab grant on Send (AD11, AD12, AD15, §6 step 4)", () => {
     expect(ev.tabOrigin).toBe("https://docs.test");
   });
 
+  it("multi-profile: a tab from another Chrome profile is never granted into a session bound elsewhere (OTHER_PROFILE)", async () => {
+    await boot();
+    await openInbox(d.cfg.secret);
+    expect((await tool()).body.ok).toBe(true); // binds the agent's session to the first (legacy) browser
+    const other = new FakeExt(d.port);
+    expect((await other.hello({ pairCode: d.newPairCode(), features: ["agents", "browsers"], browserId: "cccccccc-3333-4333-8333-333333333333", browserName: "home" })).type).toBe("welcome");
+    other.send({ type: "agent.send", agentId: AGENT, prompt: "Please look", requestId: "g-other", ...page });
+    const sent = await other.next("agent.sent", (m) => m.requestId === "g-other", 8000);
+    expect(sent).toMatchObject({ route: "piggyback", state: "held", detail: "tab not shared: OTHER_PROFILE" });
+    expect(other.msgs.some((m) => m.type === "agent.grant")).toBe(false);
+    expect(ext.msgs.some((m) => m.type === "agent.grant")).toBe(false);
+    const [ev] = await audits("g-other");
+    expect(ev.grant).toEqual({ sessionId: "mcp:local:100-aaaaaa", tabId: 5, ok: false, code: "OTHER_PROFILE" });
+    other.close();
+  });
+
   it.each(["TAB_BUSY", "PERMISSION_DENIED", "NOT_FOUND"])("refused with %s -> the no-tab template and 'tab not shared: <code>'", async (code) => {
     await boot();
     await openInbox(d.cfg.secret);
