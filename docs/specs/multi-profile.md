@@ -26,6 +26,11 @@ to whom.
 - **Name**: the human label of a browser (D1). Not unique, not an identifier.
 - **Binding**: the browser a session's calls go to, fixed for the session's lifetime (D2).
 - **Default browser**: where an unbound session goes when it names no profile (D2).
+- **First connected**: among the browsers connected right now, the one whose connection is oldest. A browser
+  that reconnects by replacing its own socket keeps its place; one that fully disconnected and came back goes last.
+- **Session**: as today (D8 of the original design): one per MCP HTTP connection, one per stdio proxy, one per
+  REST credential + `x-tabagent-session`. It ends on `/v1/session/end`, MCP close, or 30 min REST idle; its
+  binding is dropped then. The `session.end` tool releases tabs but does not unbind.
 
 ## Decisions
 
@@ -92,13 +97,18 @@ to whom.
 - **MP9. Feature flag.** The extension advertises `browsers` in its hello features; the bridge advertises
   `browsers` in its welcome. Only then does the bridge push `browsers.list` and accept `browser.update` and
   `browsers.setDefault` from that socket.
-- **MP10. Tab count.** The extension sends `browser.update {tabCount}` after welcome and (debounced 1 s) when
-  tabs are created or removed. `tabCount` is the number of open tabs in that profile, `null` for a legacy
+- **MP10. Tab count.** The hello carries the tab count; the extension then sends `browser.update {tabCount}`
+  (debounced 1 s) when tabs are created or removed, and `browser.update {browserName}` when the label or the
+  email permission changes. `tabCount` is the number of open tabs in that profile, `null` for a legacy
   browser.
 - **MP11. `session.kill_all` goes to every browser.** The kill switch is global safety: the bridge sends it to
   every connected browser and answers with the first browser's result (`alreadyPaused` true only if all were
   paused). It never binds the session.
 - **MP12. Everything that was "the extension" is per browser** (see the routing model).
+- **MP13. Tool budget.** The `core` tools/list budget (#30) goes from 2000 to 2100 tokens: `browsers` must be in
+  `core` for D2 (agents choose), and `core` was already at about 1990. The additions are kept minimal (a short
+  `browsers` description, `profile` described once in the `tabs` description, no length keywords in the
+  schema; the bridge checks the 1-100 character length).
 
 ## Protocol changes (`packages/protocol`)
 
@@ -122,8 +132,8 @@ Tool registry:
 
 - `browsers` (group `session`, handledBy `bridge`, level `none`, profiles `core`): no params; result
   `{browsers: BrowserInfo[], bound: browserId | null}` where `bound` is the calling session's binding.
-- `tabs` gains optional `profile: string` (max 100): "Chrome profile name or id (see browsers); binds this
-  session".
+- `tabs` gains optional `profile: string` (a name or id; the bridge refuses empty or over 100 characters with
+  `BAD_REQUEST`). The `tabs` description says "profile: a Chrome profile from browsers" (MP13).
 
 `PROTOCOL_VERSION` does not change: every addition is optional and old peers ignore it.
 
@@ -179,8 +189,9 @@ result is matched by command id and socket. A slow or dead browser only holds up
 
 ## Audit (D4)
 
-`Caller` gains `browser?: {id, name}`. Tool records (`record`, `minimal`) and session events tied to a browser
-get `browserId` and `browserName`. Connection events are audited: `browser.connected`, `browser.disconnected`,
+`Caller` gains `browser?: {id, name}`. Tool records (`record`, `minimal`) of a call that went to, or is bound to,
+a browser, and events an extension sends (prompt, decision, killed, session.ended, ...), get `browserId` and
+`browserName`. Connection events are audited: `browser.connected`, `browser.disconnected`,
 `browser.duplicate` (MP7), `browser.default` (MP5).
 
 ## CLI and REST
@@ -188,8 +199,9 @@ get `browserId` and `browserName`. Connection events are audited: `browser.conne
 - `GET /v1/status` adds `browsers: BrowserInfo[]` and `defaultBrowser`. `extension` stays true when any browser
   is connected; `extensionVersion` is the default (else first) browser's.
 - `GET /v1/browsers` (any principal) and `POST /v1/browsers/default {browser: string | null}` (owner secret only).
-- `tabagent status` prints one line per browser: `* work (alice@x.com) v0.2.0, 12 tabs, default` style, or
-  today's single "Extension:" line when there is at most one browser.
+- `tabagent status` prints `Chrome profiles: N connected` and one line per known browser
+  (`* work@x.com  aaaaaaaa  connected, 12 tabs, default`, offline ones as `not connected`) once more than one
+  browser is known, else today's single "Extension:" line.
 - `tabagent profiles` lists browsers; `tabagent profiles default <name|id>` / `--clear` sets the default.
 - `tabagent mcp --browser <name>` / `TABAGENT_BROWSER` and the CLI's `--browser` on tool calls send
   `x-tabagent-browser`.
@@ -201,7 +213,8 @@ get `browserId` and `browserName`. Connection events are audited: `browser.conne
 - Name: MP8. The panel's Profile row shows the name, an edit box for the label, the email button, "Make
   default" (when more than one browser is connected and this one is not the default) and Reset profile id.
 - The panel keeps the last `browsers.list`; when it has more than one connected browser, session rows and the
-  Agents panel header show this profile's name, and the status line says "Connected as <name> (2 profiles)".
+  Agents panel header show this profile's name, and the status line says "Connected as <name> · 2 profiles".
+  With one connected browser none of this shows.
 
 ## Failure modes
 
@@ -210,7 +223,8 @@ get `browserId` and `browserName`. Connection events are audited: `browser.conne
 | Two profiles pair at the same time with one code | The first hello wins; the code is spent; the second gets "No valid pairing code (it was used ...)" and needs `tabagent pair`. Never two browsers from one code. |
 | Two profiles with saved secrets connect at once | Both are added (different ids); no ordering dependency. |
 | Duplicate `browserId` (copied profile) | MP7. |
-| Bound browser disconnects mid-command | That command fails `NO_EXTENSION` (or is re-sent if retry-safe and the same browser reconnects); later calls wait `extWaitMs` then fail naming the profile. Other browsers' sessions are untouched. |
+| Bound browser disconnects mid-command | That command fails `NO_EXTENSION` at once; later calls wait `extWaitMs` for it, then fail naming the profile. Other browsers' sessions are untouched. |
+| Bound browser's socket replaced by its own reload (same id, old socket still open) | Retry-safe in-flight commands move to the new socket, the rest fail fast (the original D4 hand-over, now per browser). |
 | Bound browser reloads (same id) | Hand-over as today, per browser; sessions stay bound. |
 | `profile` names an unknown browser | `NOT_FOUND` listing names. |
 | `profile` is ambiguous (two profiles named the same) | `BAD_REQUEST` listing ids; use the id. |
@@ -220,6 +234,8 @@ get `browserId` and `browserName`. Connection events are audited: `browser.conne
 | Legacy + new extension in the same profile | Impossible in practice (one extension per profile); they would be two browsers. |
 | Kill switch pressed in one profile | Only that profile's worker pauses (the kill switch is per extension); `session.kill_all` from an agent pauses all (MP11). Auth sessions drop globally (D4). |
 | A prompt answered via `tabagent approve` | Routed to the browser that mirrored it. |
+| `agent.status` for a Send started in another profile | Reaches every profile's panel; a panel ignores request ids it did not send. |
+| A result for a command arrives on another browser's socket | Ignored: a result counts only from the socket the command was sent to. |
 | More than 20 known browsers | The oldest offline name is forgotten; it reappears on its next hello. |
 
 ## Migration

@@ -653,6 +653,7 @@ export class Daemon {
     const sid = meta.id;
     const asked = tool === "tabs" && typeof params.profile === "string" ? params.profile : undefined;
     delete params.profile;
+    if (asked !== undefined && (!asked.trim() || asked.length > 100)) throw new TabAgentError("BAD_REQUEST", "profile must be a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
     const bound = this.bindings.get(sid);
     let id = bound;
     if (bound && asked !== undefined) {

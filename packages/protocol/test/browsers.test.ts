@@ -95,6 +95,6 @@ describe("registry", () => {
   it("tabs takes an optional profile", () => {
     const t = getTool("tabs")!;
     expect(validateParams(t, { action: "new", profile: "work" })).toMatchObject({ profile: "work" });
-    expect(() => validateParams(t, { action: "new", profile: "x".repeat(101) })).toThrow();
+    expect(() => validateParams(t, { action: "new", profile: 7 })).toThrow();
   });
 });

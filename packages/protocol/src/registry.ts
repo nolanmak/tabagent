@@ -96,12 +96,13 @@ export const TOOLS = [
   def({
     name: "tabs",
     group: "tabs",
-    description: "Manage this session's tabs. action=list|new|select|close|attach. attach adopts the user's active tab (always asks).",
+    description: "Manage this session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.",
     params: z.object({
       action: z.enum(["list", "new", "select", "close", "attach"]),
       tabId,
       url: z.string().optional().describe("For new"),
-      profile: z.string().min(1).max(100).optional().describe("Chrome profile name or id (see browsers); binds this session"),
+      // Multi-profile: a Chrome profile name or id; binds the session (the bridge checks length and meaning).
+      profile: z.string().optional(),
     }),
     result: loose({
       tabs: z.array(loose({ tabId: z.number(), url: page(z.string()), title: page(z.string()), active: z.boolean().optional() })).optional(),
@@ -911,7 +912,7 @@ export const TOOLS = [
   def({
     name: "browsers",
     group: "session",
-    description: "Chrome profiles connected to TabAgent (id, name, connected, isDefault, tabCount) and the one this session is bound to. Choose one with tabs profile=.",
+    description: "Chrome profiles you can use, and the one this session is bound to.",
     params: z.object({}),
     result: loose({
       browsers: z.array(loose({ id: z.string(), name: z.string(), connected: z.boolean(), isDefault: z.boolean(), tabCount: z.number().nullable() })),

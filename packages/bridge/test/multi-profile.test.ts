@@ -181,6 +181,8 @@ describe("binding (D2, MP3-MP5)", () => {
     serve(await browser(d, HOME, "same"), "b");
     const r1 = await call(base, cfg.secret, "tabs", { action: "new", profile: "nope" }, "A");
     expect(r1.body.error.code).toBe("NOT_FOUND");
+    expect((await call(base, cfg.secret, "tabs", { action: "new", profile: "x".repeat(101) }, "A")).body.error.code).toBe("BAD_REQUEST");
+    expect((await call(base, cfg.secret, "tabs", { action: "new", profile: "  " }, "A")).body.error.code).toBe("BAD_REQUEST");
     const r2 = await call(base, cfg.secret, "tabs", { action: "new", profile: "same" }, "B");
     expect(r2.body.error.code).toBe("BAD_REQUEST");
     expect(r2.body.error.message).toContain(WORK);
