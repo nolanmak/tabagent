@@ -572,7 +572,6 @@ export class Daemon {
       return true;
     }
     const sid = (msg as { sessionId?: unknown }).sessionId;
-    if (process.env.TABAGENT_LIVE_DEBUG) this.log(`live dbg ${t} ${String(sid)} sub=${this.liveHub.browserOf(String(sid))} c=${c.browserId} ${t === "live.frame" ? JSON.stringify(LiveFrameSchema.safeParse(msg).error?.issues ?? "ok").slice(0, 300) : JSON.stringify(msg).slice(0, 200)}`);
     if (typeof sid !== "string" || this.liveHub.browserOf(sid) !== c.browserId) return true;
     const frame = LiveFrameSchema.safeParse(msg);
     if (frame.success) this.liveHub.onFrame(frame.data);

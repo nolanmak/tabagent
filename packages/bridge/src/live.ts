@@ -110,6 +110,8 @@ interface ViewerState extends LiveViewer {
   lastFrameAt: number;
   /** The latest frame not yet written because the socket was busy (older ones are dropped). */
   pending: string | null;
+  /** The newest frame skipped by this viewer's own fps, sent when its turn comes. */
+  held: Omit<LiveFrame, "type" | "sessionId" | "seq"> | null;
   blocked: boolean;
   closed: boolean;
   lastPing: number;
@@ -226,11 +228,15 @@ export class LiveHub {
     if (sub.status?.state !== "live" && sub.status?.state !== "placeholder") this.setStatus(f.sessionId, { state: "live" });
     const now = this.deps.now();
     for (const v of this.viewers) {
-      if (process.env.TABAGENT_LIVE_DEBUG) process.stderr.write(`DBG viewer ${v.id} sid=${v.sessionId} fmt=${v.format} closed=${v.closed}\n`);
       if (v.sessionId !== f.sessionId || v.format !== f.format) continue;
       // A viewer that asked for fewer frames than the loop runs at skips some.
-      if (process.env.TABAGENT_LIVE_DEBUG) process.stderr.write(`DBG onFrame dt=${now - v.lastFrameAt} blocked=${v.blocked} pending=${!!v.pending} fps=${v.fps}\n`);
-      if (now - v.lastFrameAt < 750 / v.fps) continue;
+      // A viewer that asked for fewer frames than the loop runs at gets the newest one when its turn comes
+      // (held here, since the extension sends `unchanged` instead of a picture it already sent).
+      if (now - v.lastFrameAt < 750 / v.fps) {
+        v.held = frame;
+        continue;
+      }
+      v.held = null;
       v.lastFrameAt = now;
       this.sendFrame(v, frame);
     }
@@ -247,7 +253,10 @@ export class LiveHub {
   onStatus(s: LiveStatus) {
     if (!this.subs.has(s.sessionId)) return;
     if (s.unchanged) {
-      for (const v of this.viewers) if (v.sessionId === s.sessionId && !v.blocked) v.sink.write(": unchanged\n\n");
+      for (const v of this.viewers) {
+        if (v.sessionId !== s.sessionId || this.flushHeld(v)) continue;
+        if (!v.blocked) v.sink.write(": unchanged\n\n");
+      }
       return;
     }
     this.setStatus(s.sessionId, { state: s.state, ...(s.reason ? { reason: s.reason } : {}) });
@@ -278,6 +287,7 @@ export class LiveHub {
       sink,
       seq: 0,
       lastFrameAt: 0,
+      held: null,
       pending: null,
       blocked: false,
       closed: false,
@@ -333,6 +343,7 @@ export class LiveHub {
   tick() {
     const now = this.deps.now();
     for (const v of [...this.viewers]) {
+      this.flushHeld(v);
       if (now - v.lastPing >= LIVE_LIMITS.pingMs) {
         v.lastPing = now;
         if (!v.blocked) v.sink.write(": ping\n\n");
@@ -396,6 +407,7 @@ export class LiveHub {
     v.sessionId = sessionId;
     v.lastSwitch = this.deps.now();
     v.pending = null;
+    v.held = null;
     v.lastStatus = "";
     if (old && old !== sessionId) this.sync(old);
     if (!sessionId) {
@@ -462,6 +474,17 @@ export class LiveHub {
   private write(v: ViewerState, event: string, data: Record<string, unknown>) {
     if (v.closed) return;
     if (!v.sink.write(sse(event, { seq: v.seq++, ...data }))) v.blocked = true;
+  }
+
+  /** Send the frame this viewer's fps held back, once its interval has passed. True when one was sent. */
+  private flushHeld(v: ViewerState): boolean {
+    const now = this.deps.now();
+    if (!v.held || v.closed || now - v.lastFrameAt < 750 / v.fps) return false;
+    const f = v.held;
+    v.held = null;
+    v.lastFrameAt = now;
+    this.sendFrame(v, f);
+    return true;
   }
 
   /** Latest-frame-only: while the socket is busy, a newer frame replaces the one waiting. */

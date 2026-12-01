@@ -266,14 +266,7 @@ test("an extension disconnect emits offline and the stream resumes on reconnect"
   await expect.poll(() => statuses(s).some((x) => x.state === "offline"), { timeout: 10_000 }).toBe(true);
   const at = s.events.length;
   await h.sw.evaluate(() => (globalThis as any).__tabagent.connect());
-  try {
-    await expect.poll(() => s.events.slice(at).some((e) => e.event === "frame"), { timeout: 20_000 }).toBe(true);
-  } catch (e) {
-    console.log("DEBUG events", JSON.stringify(s.events.map((x) => [x.event, x.data.state ?? x.data.seq])), s.comments.length);
-    console.log("DEBUG ext", await h.sw.evaluate(() => ({ st: (globalThis as any).__tabagent.status(), subs: (globalThis as any).__tabagent.liveSubscribed(), stats: (globalThis as any).__tabagent.liveStats(), cfg: (globalThis as any).__tabagent.liveConfig() })));
-    console.log("DEBUG bridge", h.bridgeLog.split("\n").filter((l) => !l.includes("unchanged")).join("\n").slice(-4000));
-    throw e;
-  }
+  await expect.poll(() => s.events.slice(at).some((e) => e.event === "frame"), { timeout: 20_000 }).toBe(true);
   await c.close();
 });
 

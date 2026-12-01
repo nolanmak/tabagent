@@ -320,9 +320,11 @@ describe("GET /v1/live", () => {
     exts.push(back);
     await back.hello({ secret: d.cfg.secret, features: ["live"], browserId: BROWSER, browserName: "work" });
     expect(await back.next("live.subscribe")).toMatchObject({ sessionId: "rest:local:s1", fps: 2 });
-    await new Promise((r) => setTimeout(r, 400));
+    // Sooner than the viewer's frame interval: the frame is held, then sent on the next unchanged (never lost).
     back.send({ type: "live.status", sessionId: "rest:local:s1", state: "live" });
     back.send(frame("rest:local:s1"));
+    await new Promise((r) => setTimeout(r, 400));
+    back.send({ type: "live.status", sessionId: "rest:local:s1", state: "live", unchanged: true });
     await until(() => s.events.filter((x) => x.event === "frame").length === 2);
     expect(s.events.filter((x) => x.event === "status").map((x) => x.data.state)).toEqual(["live", "offline", "live"]);
   });
@@ -439,6 +441,28 @@ describe("LiveHub", () => {
     }
     expect(fast.events().filter((e) => e.event === "frame")).toHaveLength(10);
     expect(slow.events().filter((e) => e.event === "frame")).toHaveLength(5);
+  });
+
+  it("a frame held back by the viewer's fps is sent on its turn (the next unchanged or tick), never lost", () => {
+    const { h, advance } = hub();
+    h.noteSession("s", "local", "local");
+    const sink = new FakeSink();
+    h.open({ who: { name: "local", viewer: true }, client: "t", target: { kind: "session", sessionId: "s" }, fps: 1, format: "jpeg" }, sink);
+    advance(1000);
+    h.onFrame(hubFrame("s", "old"));
+    advance(200);
+    h.onFrame(hubFrame("s", "new"));
+    expect(sink.events().filter((e) => e.event === "frame").map((e) => e.data.data)).toEqual(["old"]);
+    advance(300);
+    h.onStatus({ type: "live.status", sessionId: "s", state: "live", unchanged: true });
+    expect(sink.events().filter((e) => e.event === "frame").map((e) => e.data.data)).toEqual(["old"]);
+    advance(500);
+    h.onStatus({ type: "live.status", sessionId: "s", state: "live", unchanged: true });
+    expect(sink.events().filter((e) => e.event === "frame").map((e) => e.data.data)).toEqual(["old", "new"]);
+    h.onFrame(hubFrame("s", "newer"));
+    advance(1000);
+    h.tick();
+    expect(sink.events().filter((e) => e.event === "frame").map((e) => e.data.data)).toEqual(["old", "new", "newer"]);
   });
 
   it("follow=active switches at most every 2 s, says switched, and goes idle after 60 s without a command", () => {
