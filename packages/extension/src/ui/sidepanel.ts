@@ -15,7 +15,7 @@ import { nextOpen, sectionSummaries, type SectionId } from "../pure/panelSection
 import { filterSites } from "../pure/siteFilter";
 import { liveDurationText, tasksHtml, tasksSummary } from "../pure/tasksView";
 import { deleteRefusalText, recordingsHtml, recordingsSummary } from "../pure/recordingsView";
-import { workflowStepDetail } from "../pure/workflow";
+import { canParameterizeStep, isReadOnlyNavigationRecipe, workflowStepDetail } from "../pure/workflow";
 import { alwaysLabel, authAutoActive, hasCodesAlways, revokeAlways, setAuthAuto, setCodesAlways, setSignIn } from "../pure/siteAuth";
 import { AUTH_AUTO_WARNING, applyLevel, authBlockedReason } from "../pure/siteLevel";
 import { promptView } from "../pure/promptView";
@@ -767,9 +767,10 @@ function renderWorkflows() {
   if ([...tabSelect.options].some((option) => option.value === previous)) tabSelect.value = previous;
   $("workflows").innerHTML = list
     .map((w) => {
+      const readOnlyNavigation = isReadOnlyNavigationRecipe(w.steps ?? []);
       const steps = (w.steps ?? []).map((step: any, index: number) => {
         const detail = workflowStepDetail(step);
-        const parameter = w.status === "draft" && step.kind === "input" && step.value?.kind === "fixed" ? ` <button class="ghost" data-parameterize-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Make step ${index + 1} a parameter">Make parameter</button>` : "";
+        const parameter = w.status === "draft" && canParameterizeStep(step) && (step.kind !== "navigate" || readOnlyNavigation) ? ` <button class="ghost" data-parameterize-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Make step ${index + 1} a parameter">Make parameter</button>` : "";
         const placeholder = step.value?.kind === "parameter" ? ` (${step.value.placeholder})` : "";
         return `<li><span class="step-text">${esc(step.kind)}: ${esc(detail)}${esc(placeholder)}</span>${w.status === "draft" ? `<button class="ghost" data-delete-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Remove step ${index + 1}">Remove</button>${parameter}` : ""}</li>`;
       }).join("");

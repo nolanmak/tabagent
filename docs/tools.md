@@ -685,7 +685,7 @@ No parameters.
 
 ### workflow.run
 
-Run a user-reviewed low-risk recipe in an owned tab. Supply values only for user-reviewed input parameters; stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.
+Run a reviewed low-risk recipe in an owned tab. Supply reviewed input or read-only URL values. Stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.
 
 MCP name `workflow_run` · level act · profiles full only · lite supported · handled by extension
 
@@ -731,7 +731,7 @@ MCP name `workflow_runs` · level none · profiles full only · lite supported �
 
 ### workflow.edit_draft
 
-Edit a draft recipe: remove steps or make fixed inputs {{NAME}} parameters. Ops run in order; each index is into the list left by earlier ops. All-or-nothing. Drafts only; still needs user review.
+Remove draft steps or turn fixed inputs and read-only URLs into {{NAME}} parameters. Edits apply atomically in order. Indexes refer to steps after prior edits. User review is required.
 
 MCP name `workflow_edit_draft` · level none · profiles full only · lite supported · handled by extension
 

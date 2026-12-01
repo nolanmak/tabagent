@@ -824,7 +824,7 @@ export const TOOLS = [
   def({
     name: "workflow.run",
     group: "workflow",
-    description: "Run a user-reviewed low-risk recipe in an owned tab. Supply values only for user-reviewed input parameters; stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.",
+    description: "Run a reviewed low-risk recipe in an owned tab. Supply reviewed input or read-only URL values. Stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.",
     params: z.object({ id: z.string().uuid(), tabId, inputs: z.record(z.string(), z.string().max(1000)).optional() }),
     result: loose({ run: z.unknown() }),
     level: "act",
@@ -839,7 +839,7 @@ export const TOOLS = [
   def({
     name: "workflow.edit_draft",
     group: "workflow",
-    description: "Edit a draft recipe: remove steps or make fixed inputs {{NAME}} parameters. Ops run in order; each index is into the list left by earlier ops. All-or-nothing. Drafts only; still needs user review.",
+    description: "Remove draft steps or turn fixed inputs and read-only URLs into {{NAME}} parameters. Edits apply atomically in order. Indexes refer to steps after prior edits. User review is required.",
     params: z.object({
       id: z.string().uuid(),
       ops: z
