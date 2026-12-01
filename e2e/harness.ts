@@ -98,7 +98,7 @@ export class Harness {
    * `inProcess`: run the bridge in this test process from source, with injected DaemonOpts (e.g. a
    * test-only presence provider, a loopback "tailnet" listener). The production CLI has no way to set these.
    */
-  constructor(private o: { inProcess?: () => Promise<Record<string, unknown>>; chromeArgs?: string[] } = {}) {}
+  constructor(private o: { inProcess?: () => Promise<Record<string, unknown>>; chromeArgs?: string[]; extensionDir?: string } = {}) {}
 
   private async startBridge() {
     if (this.o.inProcess) {
@@ -141,11 +141,12 @@ export class Harness {
     await this.startBridge();
 
     const userDir = mkdtempSync(join(tmpdir(), "tabagent-chrome-"));
+    const extensionDir = this.o.extensionDir ?? EXT;
     this.ctx = await chromium.launchPersistentContext(userDir, {
       channel: "chromium",
       headless: process.env.HEADED ? false : true,
       // `chromeArgs`: test-only flags such as host mapping and a fixture cert's SPKI (security suite).
-      args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, ...(this.o.chromeArgs ?? [])],
+      args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, ...(this.o.chromeArgs ?? [])],
       viewport: { width: 1200, height: 800 },
       acceptDownloads: true,
     });

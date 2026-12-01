@@ -492,6 +492,7 @@ Usage:
                                        MCP stdio server; proxies to the bridge, starting one in the background if needed.
                                        --browser (or TABAGENT_BROWSER) picks the Chrome profile for the whole session
   tabagent pair                        Mint a new pairing code on the running bridge (one per Chrome profile)
+  tabagent extension reload            Reload the extension in the default or first connected Chrome profile
   tabagent status                      Bridge status, every connected Chrome profile (and the pairing code when unpaired)
   tabagent profiles [list] | default <name|id> | default --clear
                                        Chrome profiles paired with this bridge, and the default for new sessions

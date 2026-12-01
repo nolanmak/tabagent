@@ -1,4 +1,4 @@
-// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | watch | settings | kill | approve | skill | config | setup | <tool>
+// tabagent CLI: serve | mcp | pair | status | extension | tools | token | audit | tasks | sessions | recordings | watch | settings | kill | approve | skill | config | setup | <tool>
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -300,6 +300,16 @@ switch (cmd) {
   case "mcp":
     await cmdMcp(f);
     break;
+  case "extension": {
+    if (pos.length !== 1 || pos[0] !== "reload") die("Usage: tabagent extension reload");
+    const cfg = portOf(f);
+    const token = process.env.TABAGENT_TOKEN ?? cfg.secret;
+    const result = await api(cfg.port, token, "/v1/extension/reload", "POST").catch(() => null);
+    if (!result) die("Could not reach the bridge. Start it with `tabagent serve`.");
+    if (!result.ok) die(result.error?.message ?? "Extension reload failed.");
+    console.log(`TabAgent extension reconnected (v${result.version}${result.buildId ? `, build ${result.buildId}` : ""}).`);
+    break;
+  }
   case "status":
     await cmdStatus(f);
     break;
