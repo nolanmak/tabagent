@@ -136,7 +136,9 @@ test("MCP over Streamable HTTP with bearer auth + profiles", async ({ h }) => {
   const tools = (await core.listTools()).tools.map((t) => t.name);
   expect(tools).toContain("nav_goto");
   expect(tools).not.toContain("js_eval");
-  expect(tools.length).toBeLessThanOrEqual(15);
+  // core grew to 16 with the multi-profile `browsers` tool (docs/specs/multi-profile.md D2).
+  expect(tools).toContain("browsers");
+  expect(tools.length).toBeLessThanOrEqual(16);
   const full = await mk("full");
   expect((await full.listTools()).tools.length).toBeGreaterThan(40);
   const r: any = await core.callTool({ name: "nav_goto", arguments: { url: `${h.A}/index.html` } });
