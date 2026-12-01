@@ -47,6 +47,14 @@ import {
   RECORDING_READ_FEATURE,
   GMAIL_FEATURE,
   GmailSetSchema,
+  LIVE_FEATURE,
+  LIVE_FORMATS,
+  LiveFrameSchema,
+  LiveSetSchema,
+  LiveStatusSchema,
+  LiveStepSchema,
+  RUN_ID,
+  type LiveFormat,
   RecordingStartSchema,
   RecordingStepSchema,
   RecordingStopSchema,
@@ -84,14 +92,18 @@ import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
 import { idleCloseMsOf, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, retentionOf } from "./recordings";
 import { gmailAllowOf, saveGmailAllow } from "./gmail";
+import { LiveHub, liveClientOf, type LiveRoute, type LiveTarget } from "./live";
+import { liveSettingsOf, saveLiveEnabled, type LiveSettings } from "./liveConfig";
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
-import { authenticate, bearerOf, principalMeta, type Principal } from "./tokens";
+import { authenticate, bearerOf, principalMeta, viewerCapable, type Principal } from "./tokens";
 import { BRIDGE_VERSION } from "./version";
 
 export { BRIDGE_VERSION };
 export type { Principal };
+
+const LIVE_OFF_HINT = "The user turns it on with `tabagent config live.enabled on` or \"Allow live view outside the browser\" in TabAgent Settings.";
 
 export const PAIRING_HINT =
   "Open Chrome with the TabAgent extension installed, open its side panel and enter the pairing code shown by `tabagent status` (or mint one with `tabagent pair`).";
@@ -175,7 +187,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -218,6 +230,7 @@ const STATUS: Partial<Record<ErrorCode, number>> = {
   PERMISSION_DENIED: 403,
   NOT_FOUND: 404,
   TOO_LARGE: 413,
+  RATE_LIMITED: 429,
   NO_EXTENSION: 503,
   VERSION_MISMATCH: 503,
   TIMEOUT: 504,
@@ -253,6 +266,10 @@ export class Daemon {
   private cappedNotified = new Set<string>();
   /** #188: config gmail.allow (null = not set). */
   private gmailAllow: boolean | null = null;
+  /** #218: config live.* (docs/specs/live-view.md LV4). */
+  private liveSettings: LiveSettings;
+  /** #218: viewers of GET /v1/live and the per-session capture subscriptions (LV3, LV5). */
+  readonly liveHub: LiveHub;
   /** RD12: the run tag each session last carried (x-tabagent-run), keyed by SessionMeta.id. */
   private runs = new Map<string, RunTag>();
   /** #174: auto-uploads in flight (tests await them). */
@@ -291,6 +308,14 @@ export class Daemon {
     this.idleCloseMs = idleCloseMsOf(cfg);
     this.recordings.motionMaxBytes = motionMaxBytesOf(cfg);
     this.gmailAllow = gmailAllowOf(cfg);
+    this.liveSettings = liveSettingsOf(cfg);
+    this.liveHub = new LiveHub({
+      now: this.now,
+      settings: () => this.liveSettings,
+      route: (sessionId) => this.liveRoute(sessionId),
+      audit: (event, data) => this.audit.event(event, data, { caller: String(data.viewer ?? "viewer"), ...(typeof data.sessionId === "string" ? { session: data.sessionId } : {}) }),
+      nameOf: (s) => this.sessionNames.forSession(s),
+    });
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
     this.captcha = createCaptcha({ log: this.log, now: this.now, ...opts.captcha, inFlight: (id) => this.pending.get(id), audit: this.audit });
     this.port = cfg.port;
@@ -429,6 +454,7 @@ export class Daemon {
     const r = runTagFromHeaders(headers);
     if (!r.ok || !r.tag) return;
     this.runs.set(sessionId, r.tag);
+    this.liveHub.noteRun(sessionId, r.tag);
     this.closeOtherRuns(sessionId, r.tag.runId);
   }
 
@@ -509,6 +535,60 @@ export class Daemon {
       this.log(`gmail.allow: ${(e as Error).message}`);
     }
     return true;
+  }
+
+  /** #218 LV3: tell a live-capable extension the bridge's live.* config. */
+  private sendLiveConfig(only?: ExtConn) {
+    for (const c of this.targets(only)) if (c.features.has(LIVE_FEATURE)) c.send({ type: "live.config", ...this.liveSettings });
+  }
+
+  /** #218 LV3: where a session's live subscription goes: its own browser only (D2), never another one. */
+  private liveRoute(sessionId: string): LiveRoute {
+    const bound = this.bindings.get(sessionId);
+    if (!bound) return { state: "unbound" };
+    const c = this.conns.get(bound);
+    if (!this.live(c)) return { state: "offline" };
+    if (!c.features.has(LIVE_FEATURE)) return { state: "unsupported" };
+    return { state: "ok", browserId: c.browserId, send: (m) => c.send(m) };
+  }
+
+  /**
+   * #218: live.* from a paired extension socket. live.set is the panel toggle (saved as live.enabled); frames,
+   * steps and status count only from the browser the session's subscription went to.
+   */
+  private onLiveMessage(c: ExtConn, msg: unknown): boolean {
+    const t = (msg as { type?: unknown })?.type;
+    if (typeof t !== "string" || !t.startsWith("live.")) return false;
+    const set = LiveSetSchema.safeParse(msg);
+    if (set.success) {
+      try {
+        this.cfg.live = saveLiveEnabled(set.data.enabled).live;
+        this.cfgMtime = statSync(configPath()).mtimeMs;
+        this.audit.event("live.toggled", { enabled: set.data.enabled, via: "panel" }, { caller: "extension" });
+        this.applyLiveSettings();
+      } catch (e) {
+        this.log(`live.enabled: ${(e as Error).message}`);
+      }
+      return true;
+    }
+    const sid = (msg as { sessionId?: unknown }).sessionId;
+    if (typeof sid !== "string" || this.liveHub.browserOf(sid) !== c.browserId) return true;
+    const frame = LiveFrameSchema.safeParse(msg);
+    if (frame.success) this.liveHub.onFrame(frame.data);
+    const step = LiveStepSchema.safeParse(msg);
+    if (step.success) this.liveHub.onStep(step.data);
+    const status = LiveStatusSchema.safeParse(msg);
+    if (status.success) this.liveHub.onStatus(status.data);
+    return true;
+  }
+
+  /** #218: config.json's live.* changed (CLI or panel): tell the extensions and the viewers. */
+  private applyLiveSettings() {
+    const next = liveSettingsOf(this.cfg);
+    if (JSON.stringify(next) === JSON.stringify(this.liveSettings)) return;
+    this.liveSettings = next;
+    this.sendLiveConfig();
+    this.liveHub.settingsChanged();
   }
 
   /** #158: tools the bridge answers itself (task.start / task.end). */
@@ -634,6 +714,7 @@ export class Daemon {
     const cur = this.bindings.get(sessionId);
     if (!cur) {
       this.bindings.set(sessionId, browserId);
+      this.liveHub.bound(sessionId);
       return true;
     }
     return cur === browserId;
@@ -689,6 +770,7 @@ export class Daemon {
     if (!bound) {
       this.bindings.set(sid, c.browserId);
       this.wants.delete(sid);
+      this.liveHub.bound(sid);
     }
     return c;
   }
@@ -753,6 +835,8 @@ export class Daemon {
     this.timers.push(setInterval(() => this.refreshConfig(), 5_000));
     this.timers.push(setInterval(() => this.refreshSessionNames(), 2_000));
     this.timers.push(setInterval(() => this.pruneRecordings(), 60 * 60_000));
+    // #218: live view pings, run waits, follow switches and idle.
+    this.timers.push(setInterval(() => this.liveHub.tick(), 1_000));
     this.pruneRecordings();
     for (const t of this.timers) t.unref();
     await this.auth.start();
@@ -760,6 +844,7 @@ export class Daemon {
 
   async stop() {
     for (const t of this.timers) clearInterval(t);
+    this.liveHub.closeAll();
     await this.auth.stop();
     this.agents.stop();
     this.captcha.abortAll();
@@ -947,6 +1032,9 @@ export class Daemon {
     this.sendRecordingConfig(c);
     this.sendSessionNames(c);
     this.sendGmailConfig(c);
+    this.sendLiveConfig(c);
+    // #218: the extension keeps no live state across restarts; active subscriptions are sent again.
+    this.liveHub.extConnected();
     this.pushBrowsers();
   }
 
@@ -958,6 +1046,7 @@ export class Daemon {
     this.audit.event("browser.disconnected", { browserId: c.browserId, browserName: c.name, reason: why }, { caller: "bridge" });
     this.approvals.onExtGone(c.browserId);
     this.agents.onExtGone(c.send);
+    this.liveHub.extGone(c.browserId);
     this.pushBrowsers();
   }
 
@@ -1050,6 +1139,7 @@ export class Daemon {
     if (c && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (c && this.onRecordingMessage(ws, msg)) return;
     if (c && this.onGmailSet(msg)) return;
+    if (c && this.onLiveMessage(c, msg)) return;
     // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
     // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
     if (c && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
@@ -1153,6 +1243,8 @@ export class Daemon {
       if (tool.name === "session.kill_all") return await this.killAll(meta, params);
       // D2: the session's own browser (bound on its first routed call); never another one.
       const conn = await this.route(meta, tool.name, params);
+      // #218 A4: follow=active watches the session that acted last.
+      this.liveHub.acted(meta.id);
       // Legacy extensions can't ask for path validation after approval; validate up front for them only.
       if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
       const resp = await this.send(meta, tool.name, params, conn);
@@ -1217,6 +1309,7 @@ export class Daemon {
   }
 
   endSession(sessionId: string) {
+    this.liveHub.sessionEnded(sessionId);
     this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
@@ -1283,6 +1376,10 @@ export class Daemon {
         this.gmailAllow = gmail;
         this.sendGmailConfig();
       }
+      // #218: `tabagent config live.*` reaches the extension and the viewers without waiting for a request.
+      if (raw.live && typeof raw.live === "object") this.cfg.live = raw.live;
+      else delete this.cfg.live;
+      this.applyLiveSettings();
     } catch {
       /* keep current */
     }
@@ -1339,6 +1436,11 @@ export class Daemon {
     if (!run.ok) return this.err(res, "BAD_REQUEST", `x-tabagent-run: ${run.error}`);
     if (path === "/mcp") return this.onMcp(req, res, who, url);
     if (path === INBOX_PATH && req.method === "GET") return this.onInbox(req, res, who, url);
+    if (path === "/v1/live" && req.method === "GET") return this.onLive(req, res, who, url);
+    if (path === "/v1/live/sessions" && req.method === "GET") {
+      if (!this.liveSettings.enabled) return this.sendJson(res, 403, { ok: false, error: { code: "PERMISSION_DENIED", message: "Live view outside the browser is off", hint: LIVE_OFF_HINT } });
+      return this.sendJson(res, 200, { ok: true, sessions: this.liveHub.list({ name: who.name, viewer: viewerCapable(who) }) });
+    }
 
     if (path === "/v1/tools" && req.method === "GET") {
       let list;
@@ -1494,6 +1596,62 @@ export class Daemon {
     conn.write("ready", { sessionId: meta.id });
   }
 
+  /**
+   * #218 LV5: `GET /v1/live?session=|run=|follow=active[&fps=][&format=jpeg|png]`, a server-sent event stream of
+   * masked frames, steps and status. Bearer auth only (never a token in the query), behind hostOk/originOk.
+   */
+  private onLive(req: IncomingMessage, res: ServerResponse, who: Principal, url: URL) {
+    const q = url.searchParams;
+    const session = q.get("session");
+    const run = q.get("run");
+    const follow = q.get("follow");
+    const given = [session, run, follow].filter((x) => x !== null).length;
+    if (given !== 1) return this.err(res, "BAD_REQUEST", "Pass exactly one of session=<id>, run=<id> or follow=active");
+    let target: LiveTarget;
+    if (session !== null) {
+      if (!session || session.length > 300) return this.err(res, "BAD_REQUEST", "session must be a session id from GET /v1/live/sessions");
+      target = { kind: "session", sessionId: session };
+    } else if (run !== null) {
+      if (!RUN_ID.test(run)) return this.err(res, "BAD_REQUEST", "run must be 1-128 characters of A-Z a-z 0-9 : _ -");
+      target = { kind: "run", runId: run };
+    } else {
+      if (follow !== "active") return this.err(res, "BAD_REQUEST", "follow must be active");
+      target = { kind: "follow" };
+    }
+    const format = (q.get("format") ?? "jpeg") as LiveFormat;
+    if (!(LIVE_FORMATS as readonly string[]).includes(format)) return this.err(res, "BAD_REQUEST", "format must be jpeg or png");
+    const fpsRaw = q.get("fps");
+    const fps = fpsRaw === null ? undefined : Number(fpsRaw);
+    if (fps !== undefined && (!Number.isInteger(fps) || fps < 1)) return this.err(res, "BAD_REQUEST", "fps must be a whole number from 1 to 5");
+    let open = true;
+    const r = this.liveHub.open(
+      { who: { name: who.name, viewer: viewerCapable(who) }, client: liveClientOf(req.headers), target, fps, format },
+      {
+        write: (chunk) => {
+          if (!open) return true;
+          if (!res.headersSent) res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "close", "x-accel-buffering": "no" });
+          return res.write(chunk);
+        },
+        onDrain: (fn) => res.on("drain", fn),
+        end: () => {
+          if (!open) return;
+          open = false;
+          if (!res.headersSent) res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "close" });
+          res.end();
+        },
+      },
+    );
+    if (!r.ok) return this.sendJson(res, r.status, { ok: false, error: { code: r.code, message: r.message, ...(r.hint ? { hint: r.hint } : {}) } });
+    if (!res.headersSent) {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "close", "x-accel-buffering": "no" });
+      res.flushHeaders();
+    }
+    res.on("close", () => {
+      open = false;
+      this.liveHub.close(r.viewer);
+    });
+  }
+
   private restKey(req: IncomingMessage, who: Principal, url: URL, bodySession?: string) {
     const sess = String(req.headers["x-tabagent-session"] ?? url.searchParams.get("session") ?? bodySession ?? "default").slice(0, 100);
     return `${who.name}:${sess}`;
@@ -1517,6 +1675,7 @@ export class Daemon {
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    this.liveHub.noteSession(s.meta.id, who.name, s.meta.label);
     this.noteRun(s.meta.id, req.headers);
     // MP3: the Chrome profile this session asked for; read only until it is bound.
     const browser = String(req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
@@ -1540,6 +1699,7 @@ export class Daemon {
         return this.sendJson(res, 400, { jsonrpc: "2.0", error: { code: -32602, message: (e as Error).message }, id: null });
       }
       const meta: SessionMeta = { id: `mcp-${randomUUID().slice(0, 8)}`, label: who.kind === "token" ? who.name : "local", ...principalMeta(who) };
+      this.liveHub.noteSession(meta.id, who.name, meta.label);
       // MP3: /mcp?browser=<name> (or the header) picks the Chrome profile for this whole MCP session.
       const browser = String(url.searchParams.get("browser") ?? req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
       if (browser) this.wants.set(meta.id, browser);

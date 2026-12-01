@@ -214,7 +214,7 @@ sandbox (D3). See [SECURITY.md](SECURITY.md).
 - **Error codes:** `REF_STALE, TAB_BUSY, PERMISSION_DENIED, PROMPT_TIMEOUT,
   TIMEOUT, NOT_ACTIONABLE, NOT_FOUND, BAD_REQUEST, UNAUTHORIZED, NO_EXTENSION,
   VERSION_MISMATCH, KILLED, UNSUPPORTED, DEBUGGER_DETACHED, DIALOG_OPEN,
-  TOO_LARGE, INTERNAL`.
+  TOO_LARGE, CAPTCHA_UNSOLVED, RATE_LIMITED, INTERNAL`.
 - **Timeouts (D15).** Every waiting tool takes `timeout` (ms). Defaults 5000 for
   actions and `page.find`, 30000 for `nav.goto` and `nav.wait`; max 120000.
   Compound tools (`form.fill`, `extract.paginate`) apply it per step with a 120s

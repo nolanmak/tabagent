@@ -24,7 +24,7 @@ export const EXTENSION_PURE = [
   "packages/extension/src/**/pure/**/*.ts",
   // DOM extractors unit-tested under happy-dom
   "packages/extension/src/pagelib/{forms,extract,recordMask,motion}.ts",
-  "packages/extension/src/background/{snapshot,keys,refs,autowait,router,authTaint,bridgeAgents,bridgeTasks,bridgeRecordings,bridgeSessionNames,diff,collapse,frames,screenshot-plan,dialogs,policy,sensitive,redact,wait,find,form,lite,screencast,recorder,motion}.ts",
+  "packages/extension/src/background/{snapshot,keys,refs,autowait,router,authTaint,bridgeAgents,bridgeTasks,bridgeRecordings,bridgeSessionNames,diff,collapse,frames,screenshot-plan,dialogs,policy,sensitive,redact,wait,find,form,lite,screencast,recorder,motion,live}.ts",
 ];
 
 export default defineConfig({

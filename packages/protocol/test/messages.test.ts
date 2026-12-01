@@ -146,6 +146,7 @@ describe("error codes", () => {
         "DIALOG_OPEN",
         "TOO_LARGE",
         "CAPTCHA_UNSOLVED",
+        "RATE_LIMITED",
         "INTERNAL",
       ].sort(),
     );

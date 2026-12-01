@@ -42,6 +42,8 @@ export interface SessionView extends SessionSummary {
   name?: string;
   /** #189: a command of this session is running right now. */
   running?: boolean;
+  /** #218: people watching this session live outside the browser (GET /v1/live). */
+  liveViewers?: number;
 }
 
 /** #189: what the row calls the session: the user's name, else the client label. */
@@ -61,11 +63,11 @@ export function sessionTabs(s: { tabIds: number[]; active?: number }, titles: Re
   return ordered.map((tabId) => ({ tabId, title: titles[tabId]?.trim() || `Tab ${tabId}`, active: tabId === active }));
 }
 
-export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false, extra: { names?: Record<string, string>; running?: boolean } = {}): SessionView {
+export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false, extra: { names?: Record<string, string>; running?: boolean; live?: number } = {}): SessionView {
   const tabList = sessionTabs(s, titles);
   const nameKey = sessionNameKey(s);
   const name = extra.names?.[nameKey];
-  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording, nameKey, ...(name ? { name } : {}), ...(extra.running ? { running: true } : {}) };
+  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording, nameKey, ...(name ? { name } : {}), ...(extra.running ? { running: true } : {}), ...(extra.live ? { liveViewers: extra.live } : {}) };
 }
 
 /** #189: options for one row: the activity line's clock, and the rename editor's value when this row is being renamed. */
@@ -84,9 +86,10 @@ export function sessionRowHtml(s: SessionView, replayable = false, o: SessionRow
   const n = s.tabList.length;
   const shown = sessionName(s);
   const rec = s.recording ? `<span class="rec-dot" role="img" aria-label="Recording" title="Recording this session"></span>` : "";
+  const live = s.liveViewers ? ` <span class="live-viewers" title="Watched live outside the browser (masked)">Live: ${Number(s.liveViewers)} viewer${s.liveViewers === 1 ? "" : "s"}</span>` : "";
   const active = o.now != null ? activeText(o.activeAt ?? s.lastUsed, o.now) : "";
   const meta = [`${n} tab${n === 1 ? "" : "s"}`, s.cap, ...(s.name && s.name !== s.label ? [s.label] : []), ...(active ? [active] : [])].map(esc).join(" · ");
-  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span class="session-text"><b class="session-label" data-rename-name="${esc(s.nameKey)}" title="${esc(shown)}">${esc(shown)}</b>${rec} <span class="muted small session-meta">${meta}</span>${profileTagHtml(o.profile)}</span>`;
+  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span class="session-text"><b class="session-label" data-rename-name="${esc(s.nameKey)}" title="${esc(shown)}">${esc(shown)}</b>${rec}${live} <span class="muted small session-meta">${meta}</span>${profileTagHtml(o.profile)}</span>`;
   const recBtn = `<button type="button" class="ghost sm rec-toggle${s.recording ? " on" : ""}" data-record="${esc(s.id)}" aria-pressed="${s.recording ? "true" : "false"}" title="${s.recording ? "Stop recording this session" : "Record this session (masked steps, kept on this computer)"}" aria-label="${s.recording ? "Stop recording" : "Record"} session ${esc(shown)}">${s.recording ? "Recording" : "Record"}</button>`;
   const replay = s.recording || replayable ? `<a class="rec-replay" href="${esc(replayHref({ sessionId: s.id }))}" target="_blank" rel="noopener" data-replay-session="${esc(s.id)}" title="Open the replay of this session's newest recording" aria-label="Replay session ${esc(shown)}">Replay</a>` : "";
   const head = o.editing !== undefined
