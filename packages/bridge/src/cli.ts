@@ -1,4 +1,4 @@
-// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | settings | kill | approve | skill | config | setup | <tool>
+// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | watch | recordings | settings | kill | approve | skill | config | setup | <tool>
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync, watchFile } from "node:fs";
 import { dirname, join } from "node:path";
@@ -20,6 +20,7 @@ import { recordingsS3Command } from "./recordings/s3-cli";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
+import { watchCommand, watchOptions, WATCH_USAGE } from "./watch/command";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
@@ -297,6 +298,20 @@ switch (cmd) {
     break;
   case "sessions":
     print(sessionsCommand(pos, f));
+    break;
+  case "watch":
+    if (f.help || f.h) console.log(`Usage: ${WATCH_USAGE}`);
+    else {
+      try {
+        const options = watchOptions(pos, f);
+        const cfg = portOf(f);
+        await watchCommand({ port: cfg.port, token: cfg.secret }, options);
+      } catch (e) {
+        // Let the alternate-screen restoration flush before exiting.
+        process.stderr.write((e as Error).message + "\n");
+        process.exitCode = 1;
+      }
+    }
     break;
   case "recordings":
     // #174: upload / share run the AWS CLI; everything else is the local store (#171).

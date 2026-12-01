@@ -300,7 +300,7 @@ describe("daemon wiring", () => {
     // A run id the extension sends itself wins over the bridge's.
     const own = start({ sessionId: sid, runId: "ext:own" });
     e.send(own);
-    await new Promise((res) => setTimeout(res, 150));
+    await expect.poll(() => r.d.recordings.get(own.recordingId)).not.toBeNull();
     const rec = r.d.recordings.get(st.recordingId)!;
     expect(rec.manifest).toMatchObject({ runId: "web:turn-1", runLabel: "Café run" });
     expect(rec.steps[0].runId).toBe("web:turn-1");
