@@ -30,6 +30,9 @@ export const EXTENSION_PURE = [
 export default defineConfig({
   resolve: { alias },
   test: {
+    // Unit files spawn bridge processes and CLI stubs. Leave CPU capacity for
+    // those children so worker contention doesn't exhaust their test deadlines.
+    maxWorkers: 4,
     projects: [
       {
         resolve: { alias },

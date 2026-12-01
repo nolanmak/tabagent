@@ -497,6 +497,8 @@ Usage:
   tabagent tasks [--since 7d] [-n 20] [--json]   Timed tasks from the audit log (--json: one task per line)
   tabagent tasks show <taskId> [--json]          One task's calls with durations and waits
   tabagent sessions [list] [--json] | rename <id> <name>   The names you gave sessions ("" resets one)
+  tabagent watch [--session <id> | --run <id>] [--format kitty|iterm|text] [--fps n] [--once]
+  tabagent watch --list                 List sessions available for live view.
   tabagent recordings [list] [--session S] [--run R] [--json] | show <id> [--json] | delete <id> | prune [--dry-run]
                                        Session recordings (masked steps; turned on in the side panel).
                                        list --json prints one JSON array (docs/recording-format.md)
