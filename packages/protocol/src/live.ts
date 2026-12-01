@@ -169,8 +169,8 @@ function entropy(s: string): number {
 
 /**
  * LV5 S2: a path segment that looks like an id, token or code rather than a word: 8+ characters that are all
- * hex or digits, mix 3+ digits with letters, mix upper case, lower case and digits, or 12+ characters of
- * high entropy.
+ * hex or digits, mix 3+ digits with letters, or mix upper case, lower case and digits; or 12+ characters
+ * without separators that are nearly vowel-free or mixed-case with high entropy. A file extension is ignored.
  */
 export function highEntropySegment(seg: string): boolean {
   if (seg.length < 8) return false;
@@ -178,7 +178,12 @@ export function highEntropySegment(seg: string): boolean {
   const digits = (seg.match(/\d/g) ?? []).length;
   if (digits >= 3 && /[a-z]/i.test(seg)) return true;
   if (digits && /[a-z]/.test(seg) && /[A-Z]/.test(seg)) return true;
-  return seg.length >= 12 && entropy(seg) >= 3.5;
+  const word = seg.replace(/\.[a-z0-9]{1,5}$/i, "");
+  if (word.length < 12 || /[-_.~ +]/.test(word)) return false;
+  const letters = word.replace(/[^a-z]/gi, "");
+  const vowels = (letters.match(/[aeiouy]/gi) ?? []).length;
+  if (letters.length && vowels / letters.length < 0.25) return true;
+  return /[a-z]/.test(word) && /[A-Z]/.test(word) && entropy(word) >= 3.5;
 }
 
 /**

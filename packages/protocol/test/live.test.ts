@@ -85,6 +85,10 @@ describe("captions (S2)", () => {
     ["https://a.test/u/abcdefghijklmnopqrstuvwxyz", "/u/…"],
     ["https://a.test/blog/how-to-bake-bread", "/blog/how-to-bake-bread"],
     ["https://a.test/item/12345678", "/item/…"],
+    ["https://a.test/recording.html", "/recording.html"],
+    ["https://a.test/docs/introduction/getting-started", "/docs/introduction/getting-started"],
+    ["https://a.test/s/kqzjxwprtmvbnl", "/s/…"],
+    ["https://a.test/s/xKpQmZrTwLvB", "/s/…"],
     ["chrome://settings/passwords", ""],
     ["not a url", ""],
   ])("livePath(%s) = %s", (url, want) => {
