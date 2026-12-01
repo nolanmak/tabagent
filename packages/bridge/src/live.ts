@@ -226,8 +226,10 @@ export class LiveHub {
     if (sub.status?.state !== "live" && sub.status?.state !== "placeholder") this.setStatus(f.sessionId, { state: "live" });
     const now = this.deps.now();
     for (const v of this.viewers) {
+      if (process.env.TABAGENT_LIVE_DEBUG) process.stderr.write(`DBG viewer ${v.id} sid=${v.sessionId} fmt=${v.format} closed=${v.closed}\n`);
       if (v.sessionId !== f.sessionId || v.format !== f.format) continue;
       // A viewer that asked for fewer frames than the loop runs at skips some.
+      if (process.env.TABAGENT_LIVE_DEBUG) process.stderr.write(`DBG onFrame dt=${now - v.lastFrameAt} blocked=${v.blocked} pending=${!!v.pending} fps=${v.fps}\n`);
       if (now - v.lastFrameAt < 750 / v.fps) continue;
       v.lastFrameAt = now;
       this.sendFrame(v, frame);

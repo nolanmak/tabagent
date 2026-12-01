@@ -310,16 +310,21 @@ describe("GET /v1/live", () => {
     await act(d.cfg.secret, "s1");
     const s = await watch(d.cfg.secret, "session=rest:local:s1");
     await e.next("live.subscribe");
+    // A real-sized frame first (it fills the socket's buffer, so the stream waits for a drain).
+    e.send({ type: "live.status", sessionId: "rest:local:s1", state: "live" });
+    e.send(frame("rest:local:s1", { data: "A".repeat(400_000) }));
+    await until(() => s.events.some((x) => x.event === "frame"));
     e.close();
     await until(() => s.events.some((x) => x.event === "status" && x.data.state === "offline"));
     const back = new FakeExt(d.port);
     exts.push(back);
     await back.hello({ secret: d.cfg.secret, features: ["live"], browserId: BROWSER, browserName: "work" });
     expect(await back.next("live.subscribe")).toMatchObject({ sessionId: "rest:local:s1", fps: 2 });
+    await new Promise((r) => setTimeout(r, 400));
     back.send({ type: "live.status", sessionId: "rest:local:s1", state: "live" });
     back.send(frame("rest:local:s1"));
-    await until(() => s.events.some((x) => x.event === "frame"));
-    expect(s.events.filter((x) => x.event === "status").map((x) => x.data.state)).toEqual(["offline", "live"]);
+    await until(() => s.events.filter((x) => x.event === "frame").length === 2);
+    expect(s.events.filter((x) => x.event === "status").map((x) => x.data.state)).toEqual(["live", "offline", "live"]);
   });
 
   it("turning live view off ends every stream with end{disabled}", async () => {
