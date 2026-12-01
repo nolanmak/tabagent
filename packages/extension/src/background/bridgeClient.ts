@@ -33,6 +33,8 @@ export interface BridgeClientDeps {
   extensionVersion: string;
   extensionId: string;
   features?: string[];
+  /** #224: this build's id (manifest version_name), so the bridge can report which files are loaded. */
+  buildId?: string | null;
   setInterval(fn: () => void, ms: number): unknown;
   clearInterval(h: unknown): void;
   setTimeout(fn: () => void, ms: number): unknown;
@@ -139,6 +141,7 @@ export function createBridgeClient(d: BridgeClientDeps) {
         version: d.extensionVersion,
         extensionId: d.extensionId,
         ...(d.features?.length ? { features: d.features } : {}),
+        ...(d.buildId ? { buildId: d.buildId } : {}),
         ...(who?.browserId ? { browserId: who.browserId } : {}),
         ...(who?.browserId && who.browserName ? { browserName: who.browserName } : {}),
         ...(who?.browserId && typeof who.tabCount === "number" ? { tabCount: who.tabCount } : {}),

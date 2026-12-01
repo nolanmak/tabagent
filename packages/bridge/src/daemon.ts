@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import {
   AGENTS_FEATURE,
   APPROVALS_FEATURE,
+  EXTENSION_RELOAD_FEATURE,
   authExtraTimeout,
   captchaExtraTimeout,
   defaultTimeout,
@@ -98,6 +99,7 @@ import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
 import { authenticate, bearerOf, principalMeta, viewerCapable, type Principal } from "./tokens";
+import { ExtensionReloader } from "./extensionReload";
 import { BRIDGE_VERSION } from "./version";
 
 export { BRIDGE_VERSION };
@@ -132,6 +134,8 @@ interface ExtConn {
   name: string;
   tabCount: number | null;
   version: string;
+  /** #224: the build id from the hello (manifest version_name); null for older builds. */
+  buildId: string | null;
   features: Set<string>;
   lastSeen: number;
   connectedAt: number;
@@ -184,6 +188,8 @@ export interface DaemonOpts {
   recordings?: RecordingStore;
   /** #189: the user's session names (default ~/.tabagent/session-names.json). */
   sessionNames?: SessionNameStore;
+  /** #224: how long `tabagent extension reload` waits for the extension to reconnect (default 15 s). */
+  reloadWaitMs?: number;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
@@ -246,6 +252,7 @@ export class Daemon {
   readonly auth: Auth;
   readonly captcha: CaptchaBridge;
   readonly handoff: HandoffBridge;
+  private readonly reloader: ExtensionReloader;
   readonly agents: AgentsBridge;
   readonly approvals: ApprovalsBridge;
   readonly downloads = new SessionDownloads();
@@ -326,6 +333,18 @@ export class Daemon {
       bindForGrant: (sessionId, browserId) => this.bindForGrant(sessionId, browserId),
       nameOf: (key) => this.sessionNames.get(key),
       ...opts.agents,
+    });
+    this.reloader = new ExtensionReloader({
+      current: (browserId) => {
+        const c = this.conns.get(browserId);
+        return this.live(c) ? c : undefined;
+      },
+      onConnect: (cb) => {
+        this.extWaiters.add(cb);
+        return () => this.extWaiters.delete(cb);
+      },
+      audit: (data) => this.audit.event("extension.reloaded", data, { caller: "local", browser: { id: String(data.browserId), name: String(data.browserName) } }),
+      waitMs: opts.reloadWaitMs,
     });
     this.handoff = new HandoffBridge({
       inFlight: (id) => this.pending.get(id),
@@ -971,6 +990,8 @@ export class Daemon {
    */
   private refuseDuplicate(ws: WebSocket, hello: Hello): boolean {
     if (!hello.browserId) return false;
+    // #224: the extension reloading itself on the owner's request is not a copied profile.
+    if (this.reloader.reloading(hello.browserId)) return false;
     const old = this.conns.get(hello.browserId);
     const t = this.now();
     if (!this.live(old) || t - old.lastSeen > HEALTHY_MS) return false;
@@ -1005,6 +1026,7 @@ export class Daemon {
       name,
       tabCount: hello.tabCount ?? null,
       version: hello.extensionVersion,
+      buildId: hello.buildId ?? null,
       features: new Set(hello.features ?? []),
       lastSeen: now,
       connectedAt: old ? old.connectedAt : now,
@@ -1134,6 +1156,8 @@ export class Daemon {
     // AD2/AD14: agents.* only on a current paired extension socket.
     if (c && this.agents.onExtMessage(msg, c.send, c.browserId)) return;
     if (c && this.onBrowserMessage(c, msg)) return;
+    // #224: the ack for `tabagent extension reload`; also from a socket the reload already replaced.
+    if (this.reloader.onExtMessage(msg)) return;
     if (c && this.onTasksMessage(ws, msg)) return;
     // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
     if (c && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
@@ -1483,6 +1507,33 @@ export class Daemon {
         const er = toTabAgentError(e);
         return this.err(res, er.code, er.message);
       }
+    }
+    // #224: `tabagent extension reload | version`. Local owner only; never a tool, so no agent token or MCP client reaches it.
+    if (path === "/v1/extension" || path === "/v1/extension/reload") {
+      if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can reload or inspect the extension", 403);
+      if (path === "/v1/extension" && req.method === "GET") {
+        const browsers = this.liveConns().map((c) => ({ browserId: c.browserId, name: c.name, version: c.version, buildId: c.buildId, reload: c.features.has(EXTENSION_RELOAD_FEATURE) }));
+        return this.sendJson(res, 200, { ok: true, browsers });
+      }
+      if (path === "/v1/extension/reload" && req.method === "POST") {
+        try {
+          const body = ((await this.readBody(req)) ?? {}) as { browser?: unknown };
+          if (body.browser !== undefined && typeof body.browser !== "string") throw new TabAgentError("BAD_REQUEST", "Expected {browser?: <name or id>}");
+          let targets = this.liveConns();
+          if (typeof body.browser === "string") {
+            const id = this.resolveProfile(body.browser);
+            targets = targets.filter((c) => c.browserId === id);
+            if (!targets.length) throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${this.nameOf(id)}" is not connected`);
+          }
+          if (!targets.length) throw new TabAgentError("NO_EXTENSION", "No TabAgent extension is connected", PAIRING_HINT);
+          const results = await this.reloader.reloadAll(targets);
+          return this.sendJson(res, 200, { ok: results.every((r) => r.outcome === "reloaded"), results });
+        } catch (e) {
+          const er = toTabAgentError(e);
+          return this.err(res, er.code, er.message);
+        }
+      }
+      return this.err(res, "NOT_FOUND", `No route ${req.method} ${path}`);
     }
     if (path === "/v1/pair" && req.method === "POST") {
       if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can create pairing codes", 403);

@@ -1,6 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
+import { buildIdOf, EXTENSION_RELOAD_FEATURE } from "@tabagent/protocol";
 import { BROWSERS_FEATURE, BrowsersListSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
 import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
@@ -8,6 +9,7 @@ import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
 import { badgeState, BADGE } from "./badge";
 import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
+import { createExtensionReload } from "./extensionReload";
 import { createBrowserIdentity } from "./browserIdentity";
 import { agentHistory, agentSendRequest, agentsSupported, listAgents, onAgentsBridgeMessage, rewatchAgents, sendToAgent, setAgentsSender, setAgentStatusListener, watchAgent, watchedAgents as watchedAgentsList } from "./bridgeAgents";
 import { onFilesResolved, rejectAllFiles, setFilesSender } from "./bridgeFiles";
@@ -48,7 +50,9 @@ import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
+/** #224: set at build time in version_name; `tabagent extension version` shows it. */
+const BUILD_ID = buildIdOf(chrome.runtime.getManifest().version_name);
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
@@ -107,6 +111,7 @@ const bridge = createBridgeClient({
   extensionVersion: VERSION,
   extensionId: chrome.runtime.id,
   features: FEATURES,
+  buildId: BUILD_ID,
   setInterval: (fn, ms) => setInterval(fn, ms),
   clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -140,7 +145,11 @@ function flushQueuedEvents() {
 // #107: each applied draft edit (agent or side panel) is one audit event.
 onWorkflowEdit((e) => sendEvent("workflow.edit", e));
 
+// #224: `tabagent extension reload` (the local owner's CLI only; never a tool). Ack, then reload from disk.
+const onExtensionReload = createExtensionReload({ send: (m) => bridge.send(m), reload: () => chrome.runtime.reload(), setTimeout: (fn, ms) => setTimeout(fn, ms) });
+
 function onBridgeMessage(msg: any) {
+  if (onExtensionReload(msg)) return;
   if (onAgentsBridgeMessage(msg)) return;
   if (onTasksBridgeMessage(msg)) return;
   if (onRecordingsBridgeMessage(msg)) return;
