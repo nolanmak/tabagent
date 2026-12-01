@@ -806,6 +806,9 @@ function renderSettings() {
   ($("recordMotion") as HTMLInputElement).checked = !!s.recordMotion || !!state.recording?.motionBridge;
   ($("recordMotion") as HTMLInputElement).disabled = !!state.recording?.motionBridge;
   $("recordAlways").hidden = state.recording?.bridge !== "always";
+  // #218: live view needs a bridge that serves it; the value lives in the bridge config.
+  $("liveGroup").hidden = !state.live?.supported;
+  ($("liveEnabled") as HTMLInputElement).checked = !!state.live?.enabled;
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
   // #188: shown for as long as Gmail is open to agents, with a Turn off button.
@@ -1173,6 +1176,8 @@ for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outs
 // #188: only the panel (and the bridge CLI) opens Gmail to agents; the worker writes it through to the bridge.
 const setGmail = (allow: boolean) => send({ type: "ui.gmail", allow }).then(refresh);
 $("allowGmail").addEventListener("change", (e) => setGmail((e.target as HTMLInputElement).checked));
+// #218: the bridge saves it and sends live.config back, which refreshes this panel.
+$("liveEnabled").addEventListener("change", (e) => send({ type: "ui.live", enabled: (e.target as HTMLInputElement).checked }).then(refresh));
 $("gmailOff").addEventListener("click", () => setGmail(false));
 // #108: a one-time link to approve prompts from a phone (tailnet only). Clicking here is the presence proof.
 $("phoneLinkBtn").addEventListener("click", async () => {

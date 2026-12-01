@@ -1,7 +1,7 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
-import { BROWSERS_FEATURE, BrowsersListSchema, type BrowsersList } from "@tabagent/protocol";
+import { BROWSERS_FEATURE, BrowsersListSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
 import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
@@ -35,7 +35,10 @@ import { createRouter } from "./router";
 import { attachTarget, sessionHandlers } from "./sessionTools";
 import { endAllHandoffs, endHandoff, endSession, getSession, sessionById, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, setSessionViewLookups, type Session } from "./sessions";
 import { createRecorder, type ActiveRecording } from "./recorder";
-import { captureMaskedFrame, placeholderFrame } from "./recordCapture";
+import { captureLiveFrame, captureMaskedFrame, livePlaceholderFrame, placeholderFrame } from "./recordCapture";
+import { createLiveCapture } from "./live";
+import { liveTargetTab } from "../pure/liveCapture";
+import { tabState } from "./capture";
 import { createMotionLoop } from "./motion";
 
 import { recordingWanted } from "../pure/recording";
@@ -45,7 +48,7 @@ import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
 
 // ---------------------------------------------------------------------------
 // Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
@@ -97,6 +100,8 @@ const bridge = createBridgeClient({
     if (status === "connected") rewatchAgents();
     // #173: recordings that were active before a worker restart pick their motion back up.
     if (status === "connected") motionLoop.kick();
+    // #218: live state does not outlive the socket; the bridge subscribes again after the next welcome.
+    if (status !== "connected") liveCapture.stopAll();
   },
   protocolVersion: PROTOCOL_VERSION,
   extensionVersion: VERSION,
@@ -157,10 +162,38 @@ function onBridgeMessage(msg: any) {
       // #199: a running command holds its session's recording open past the idle window.
       const sid = typeof msg.session?.id === "string" ? (msg.session.id as string) : "";
       if (sid) recorder.commandStarted(sid);
+      // #218 LV1: live capture skips a session's tab while one of its commands runs.
+      if (sid) liveRunning.set(sid, (liveRunning.get(sid) ?? 0) + 1);
       router
         .handle(msg)
         .then((env) => bridge.send(env))
-        .finally(() => sid && recorder.commandEnded(sid));
+        .finally(() => {
+          if (!sid) return;
+          recorder.commandEnded(sid);
+          const n = (liveRunning.get(sid) ?? 1) - 1;
+          if (n > 0) liveRunning.set(sid, n);
+          else liveRunning.delete(sid);
+        });
+      break;
+    }
+    case "live.config": {
+      // #218 LV4: the bridge's live.* (only the user sets them).
+      const r = LiveConfigSchema.safeParse(msg);
+      if (r.success) {
+        liveConfig = { enabled: r.data.enabled, fps: r.data.fps, allowGmail: r.data.allowGmail };
+        liveCapture.configChanged();
+        broadcast({ type: "settings" });
+      }
+      break;
+    }
+    case "live.subscribe": {
+      const r = LiveSubscribeSchema.safeParse(msg);
+      if (r.success) liveCapture.subscribe(r.data);
+      break;
+    }
+    case "live.unsubscribe": {
+      const r = LiveUnsubscribeSchema.safeParse(msg);
+      if (r.success) liveCapture.unsubscribe(r.data.sessionId);
       break;
     }
     case "recording.config": {
@@ -203,6 +236,7 @@ function onBridgeMessage(msg: any) {
       break;
     }
     case "session.closed":
+      liveSessionEnded(msg.sessionId);
       void sessionRecordingEnded(msg.sessionId);
       void screencasts.onSessionEnded(msg.sessionId);
       activity = activityReducer(activity, { forget: msg.sessionId });
@@ -336,7 +370,11 @@ export const router = createRouter<Session>({
     return out;
   },
   // #171: a masked step (and frame) to the bridge after each command of a session that records.
-  afterCommand: (c) => recorder.afterCommand({ sessionId: c.meta.id, label: c.meta.label, tool: c.tool, action: c.action, tabId: c.tabId, outcome: c.outcome, errorCode: c.errorCode, ms: c.ms }),
+  // #218: and a live step for a watched session, whether or not it records.
+  afterCommand: (c) => {
+    liveAfterCommand(c);
+    return recorder.afterCommand({ sessionId: c.meta.id, label: c.meta.label, tool: c.tool, action: c.action, tabId: c.tabId, outcome: c.outcome, errorCode: c.errorCode, ms: c.ms });
+  },
   feed: (e) => {
     feedPush(e);
     // #164: which sessions are working in the browser right now (busy badges, agentBrowser).
@@ -380,7 +418,7 @@ function recordingFor(sessionId: string) {
 }
 setRecordingLookup((id) => recordingFor(id).on);
 // #189: renamed sessions and running commands show in the panel's Sessions rows.
-setSessionViewLookups({ names: () => sessionNames(), running: (id) => (activity.running[id]?.length ?? 0) > 0 });
+setSessionViewLookups({ names: () => sessionNames(), running: (id) => (activity.running[id]?.length ?? 0) > 0, live: (id) => liveCapture.viewers(id) });
 onSessionNamesChanged(() => refreshSessionsView());
 
 function recordingChanged() {
@@ -461,7 +499,64 @@ async function setSessionRecording(sessionId: string, on: boolean) {
   recordingChanged();
 }
 
-onSessionEnd((id) => void sessionRecordingEnded(id));
+onSessionEnd((id) => {
+  liveSessionEnded(id);
+  void sessionRecordingEnded(id);
+});
+
+// ---------------------------------------------------------------------------
+// #218 Live view outside the browser (docs/specs/live-view.md LV1-LV6). The bridge subscribes a session when
+// someone watches it over GET /v1/live; this loop captures that session's tab (masked like recordings) and
+// sends frames, steps and status back over the paired socket. Off unless the user turned it on in the bridge
+// config or the panel; with no viewer nothing is captured.
+// ---------------------------------------------------------------------------
+let liveConfig: { enabled: boolean; fps: number; allowGmail: boolean } = { enabled: false, fps: LIVE_LIMITS.fpsDefault, allowGmail: false };
+/** The tab each session last acted on (its live view shows that one). */
+const liveLastTab = new Map<string, number>();
+/** Commands running per session (live capture waits for them). */
+const liveRunning = new Map<string, number>();
+
+const liveCapture = createLiveCapture({
+  send: (m) => bridge.send(m),
+  config: () => liveConfig,
+  gmailAllowed: async () => !!(await getSettings()).allowGmail,
+  targetTab: (sessionId) => liveTargetTab(sessionById(sessionId), liveLastTab.get(sessionId)),
+  tabInfo: async (tabId) => {
+    const t = await chrome.tabs.get(tabId);
+    return { url: t.pendingUrl || t.url || "", title: t.title || "" };
+  },
+  denylist: async () => (await getSettings()).denylist,
+  lite: (_tabId, url) => liteForUrl(url),
+  busy: (sessionId, tabId) => (liveRunning.get(sessionId) ?? 0) > 0 || tabState(tabId).dialogs.current() != null,
+  capture: captureLiveFrame,
+  placeholder: livePlaceholderFrame,
+  now: () => Date.now(),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+  onChange: () => refreshSessionsView(),
+});
+
+function liveAfterCommand(c: { meta: { id: string }; tool: string; action?: string; tabId?: number; outcome: "ok" | "error" | "denied"; errorCode?: string }) {
+  try {
+    if (c.tabId != null) liveLastTab.set(c.meta.id, c.tabId);
+    liveCapture.afterCommand({ sessionId: c.meta.id, tool: c.tool, ...(c.action ? { action: c.action } : {}), outcome: c.outcome, ...(c.errorCode ? { errorCode: c.errorCode } : {}) });
+  } catch {
+    /* live view never breaks a command */
+  }
+}
+
+function liveSessionEnded(sessionId: string) {
+  liveCapture.unsubscribe(sessionId);
+  liveLastTab.delete(sessionId);
+  liveRunning.delete(sessionId);
+}
+
+/** The panel toggle "Allow live view outside the browser": written to the bridge config (live.set), like Gmail's. */
+function setLiveFromPanel(enabled: boolean): { ok: boolean; error?: string } {
+  if (!bridge.bridgeFeatures().includes(LIVE_FEATURE)) return { ok: false, error: "The bridge does not support live view; update @nolmak/tabagent" };
+  if (!bridge.send({ type: "live.set", enabled })) return { ok: false, error: "The bridge is not connected" };
+  return { ok: true };
+}
 
 /** A session ended: close its recording and forget its toggle. */
 async function sessionRecordingEnded(sessionId: string) {
@@ -742,7 +837,7 @@ function stoppedTabs() {
 async function uiState() {
   const s = await getSettings();
   const workflowTabs = (await chrome.tabs.query({})).filter((tab) => tab.id != null && /^https?:/i.test(tab.pendingUrl || tab.url || "")).map((tab) => ({ id: tab.id!, title: tab.title || tab.url || `Tab ${tab.id}`, url: tab.pendingUrl || tab.url || "" }));
-  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil(), profile: await profileState() };
+  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, live: { supported: bridge.bridgeFeatures().includes(LIVE_FEATURE), ...liveConfig }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil(), profile: await profileState() };
 }
 
 /** Multi-profile: the panel's Profile row (MP8) and, with several connected, the names it shows (D5). */
@@ -858,6 +953,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (!recordingsUploadSupported(bridge.bridgeFeatures(), FEATURES)) return { ok: false, error: { code: "UNSUPPORTED", message: "The bridge does not support Upload to S3; update @nolmak/tabagent" } };
         return uploadRecording(String(msg.recordingId ?? ""));
       case "ui.endSession":
+        liveSessionEnded(msg.id);
         await sessionRecordingEnded(msg.id);
         await screencasts.onSessionEnded(msg.id);
         activity = activityReducer(activity, { forget: msg.id });
@@ -928,6 +1024,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         for (const k of UI_KEYS) if (msg.patch && k in msg.patch) patch[k] = msg.patch[k];
         const s = await updateSettings(patch);
         return { ok: true, settings: publicSettings(s) };
+      }
+      case "ui.live": {
+        // #218 LV4: "Allow live view outside the browser". Only extension pages reach ui.*; agents never do.
+        if (typeof msg.enabled !== "boolean") return { ok: false, error: "bad request" };
+        return setLiveFromPanel(msg.enabled);
       }
       case "ui.gmail": {
         // #188: "Allow agents in Gmail" and the banner's Turn off. Only extension pages reach ui.*.
@@ -1135,6 +1236,12 @@ chrome.runtime.onInstalled.addListener(() => bridge.connect());
   /** #207 OT1 spike: the recorder's masked capture of a tab, as a step would take it. */
   recordFrame: (tabId: number, url: string) => captureMaskedFrame(tabId, url),
   recordingFor: (id: string) => recordingFor(id).on,
+  /** #218: live capture count (0 with no viewers) and capture times (LOT2), and the sessions being watched. */
+  liveStats: () => liveCapture.stats(),
+  liveSubscribed: () => liveCapture.subscribed(),
+  liveConfig: () => liveConfig,
+  /** #218 e2e: drop the bridge socket (the extension reconnects on connect() or the next alarm). */
+  dropBridge: () => bridge.disconnect("disconnected"),
   sessionNames: () => sessionNames(),
   /** #189 e2e: drop the worker's copy of the names, so only the bridge can bring them back. */
   forgetSessionNames: () => {

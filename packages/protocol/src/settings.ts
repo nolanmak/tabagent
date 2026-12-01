@@ -38,6 +38,8 @@ export const PREFERENCE_CHANGES = z.looseObject(Object.fromEntries(PREFERENCE_KE
 const RECORDING_HINT = "Session recording is turned on only by the user: the record toggle on a session or \"Record agent sessions\" in the TabAgent side panel, or `tabagent config replay.record always`.";
 /** #188: agents never open Gmail to themselves. */
 const GMAIL_HINT = 'Gmail is opened to agents only by the user: "Allow agents in Gmail" in TabAgent Settings, or `tabagent config gmail.allow on`.';
+/** #218 LV4: agents never turn live view on or raise its rate. */
+const LIVE_HINT = 'Live view outside the browser is turned on only by the user: "Allow live view outside the browser" in TabAgent Settings, or `tabagent config live.enabled on` (also live.fps and live.allowGmail).';
 const MODE_HINT = "Request policy.mode_change: turning it off applies at once; turning it on needs the user's approval in the TabAgent side panel.";
 /** Settings that exist but are not preferences, and where an agent should go instead. */
 const PROTECTED: Record<string, { code: "PERMISSION_DENIED"; hint: string }> = {
@@ -57,6 +59,11 @@ const PROTECTED: Record<string, { code: "PERMISSION_DENIED"; hint: string }> = {
   "gmail.allow": { code: "PERMISSION_DENIED", hint: GMAIL_HINT },
   recording: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
   replay: { code: "PERMISSION_DENIED", hint: RECORDING_HINT },
+  live: { code: "PERMISSION_DENIED", hint: LIVE_HINT },
+  liveEnabled: { code: "PERMISSION_DENIED", hint: LIVE_HINT },
+  "live.enabled": { code: "PERMISSION_DENIED", hint: LIVE_HINT },
+  "live.fps": { code: "PERMISSION_DENIED", hint: LIVE_HINT },
+  "live.allowGmail": { code: "PERMISSION_DENIED", hint: LIVE_HINT },
 };
 
 /**
