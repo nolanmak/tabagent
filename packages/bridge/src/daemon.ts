@@ -12,6 +12,8 @@ import {
   captchaExtraTimeout,
   defaultTimeout,
   FilesResolveSchema,
+  WORKFLOW_RUNNER_FEATURE,
+  WorkflowHashSchema,
   getTool,
   HelloSchema,
   INBOX_ACK_PATH,
@@ -78,7 +80,7 @@ import { findRecordingDir } from "./recordings/s3-cli";
 import { readS3Config } from "./recordings/s3-config";
 import { execRunner } from "./setup";
 import { auditPath, configPath, home, saveConfig, taskIdleMs, type Config } from "./config";
-import { readDownload, resolveUploads, SessionDownloads } from "./files";
+import { hashDownload, readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
@@ -175,7 +177,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE, WORKFLOW_RUNNER_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -745,6 +747,16 @@ export class Daemon {
     } catch {
       /* no file yet */
     }
+    let workflowMinute = Math.floor(this.now() / 60_000);
+    this.timers.push(setInterval(() => {
+      const at = this.now();
+      const minute = Math.floor(at / 60_000);
+      if (minute <= workflowMinute) return;
+      workflowMinute = minute;
+      for (const browser of this.liveConns()) {
+        if (browser.features.has(WORKFLOW_RUNNER_FEATURE)) browser.send({ type: "workflow.tick", at });
+      }
+    }, 1000));
     this.timers.push(setInterval(() => this.gcRestSessions(), 60_000));
     this.timers.push(setInterval(() => this.handoff.sweep(), 15_000));
     this.timers.push(setInterval(() => this.checkSilent(), this.opts.heartbeatCheckMs ?? 5_000));
@@ -1054,6 +1066,17 @@ export class Daemon {
     // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
     if (c && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
     if (c && onRecordingReadMessage(msg, { store: this.recordings, nameOf: (s) => this.sessionNames.forSession(s), send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
+    if (c?.features.has(WORKFLOW_RUNNER_FEATURE) && msg?.type === "workflow.hash") {
+      const result = WorkflowHashSchema.safeParse(msg);
+      if (result.success) {
+        const { id, filename, bytes } = result.data;
+        void hashDownload(filename, bytes).then(
+          (sha256) => c.send({ type: "workflow.hashed", id, sha256 }),
+          () => c.send({ type: "workflow.hashed", id }),
+        );
+      }
+      return;
+    }
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });

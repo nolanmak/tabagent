@@ -691,7 +691,8 @@ MCP name `workflow_run` · level act · profiles full only · lite supported · 
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes |  |
+| `recipeId` | string |  |  |
+| `id` | string |  |  |
 | `tabId` | number |  | Default: active tab |
 | `inputs` | object |  |  |
 
@@ -703,10 +704,12 @@ MCP name `workflow_schedule` · level act · profiles full only · lite supporte
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes |  |
+| `recipeId` | string |  |  |
+| `id` | string |  |  |
 | `tabId` | number |  | Default: active tab |
 | `cron` | string | yes |  |
-| `timeZone` | string | yes |  |
+| `timezone` | string |  |  |
+| `timeZone` | string |  |  |
 | `inputs` | object |  |  |
 
 ### workflow.unschedule
@@ -717,7 +720,8 @@ MCP name `workflow_unschedule` · level none · profiles full only · lite suppo
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes |  |
+| `scheduleId` | string |  |  |
+| `id` | string |  |  |
 
 ### workflow.runs
 
@@ -727,6 +731,7 @@ MCP name `workflow_runs` · level none · profiles full only · lite supported �
 
 | Param | Type | Required | Description |
 |---|---|---|---|
+| `recipeId` | string |  |  |
 | `id` | string |  |  |
 
 ### workflow.edit_draft

@@ -30,6 +30,16 @@ function fixtureServer(host: string): Promise<{ server: Server; origin: string }
       res.end("name,qty\nwidget,3\ngadget,5\n");
       return;
     }
+    if (u.pathname === "/download/statement.csv") {
+      const period = u.searchParams.get("period");
+      if (period !== "2026-10" && period !== "2026-11") {
+        res.writeHead(400).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="statement.csv"' });
+      res.end(`period,total\n${period},42\n`);
+      return;
+    }
     if (u.pathname.startsWith("/p/")) {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(`<title>${u.pathname}</title><h1>${u.pathname}</h1>`);

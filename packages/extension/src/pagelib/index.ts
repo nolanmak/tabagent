@@ -7,7 +7,8 @@
 import { clickGateInfo, clickSensitivity, comboOptions, describeFields, fieldInfo, formBlockers, isFormControl, keyGateInfo, keySensitivity, requestSubmit, resolveFileInput, submitInfo, submitLike, twinControl, twinInput } from "./forms";
 import { extractLinks, extractSchema, extractTable, markdown, nextControl, storage, text } from "./extract";
 
-import { authApi, isAuthMasked } from "./auth";
+import { classifyInput, workflowAuthText, workflowSensitiveText, workflowUrlBlock, type WorkflowStep } from "../pure/workflow";
+import { authApi, authFields, isAuthMasked } from "./auth";
 import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
@@ -519,6 +520,65 @@ function info(el: El) {
     value: "value" in el ? String((el as HTMLInputElement).value ?? "") : null,
     visible: isVisible(el),
   };
+}
+
+function workflowPage(_self?: El | null) {
+  const restricted = workflowUrlBlock(location.href);
+  if (restricted) return restricted;
+  const authenticationField = authFields().value.some((field) => field.visible && (
+    field.type === "password" || /\b(?:username|one-time-code|current-password|new-password|webauthn)\b/.test(field.autocomplete) ||
+    workflowAuthText([field.label, field.name, field.id, field.placeholder].join(" "))
+  ));
+  const authenticationControl = deepQueryAll(document, "button,[role=button]").some((el) =>
+    isVisible(el) && /\b(?:passkey|authenticator|verification code)\b/i.test(nameOf(el)));
+  return authenticationField || authenticationControl || workflowAuthText(document.title) ? "AUTH_REQUIRED" : null;
+}
+
+/** Read live element descriptors in the isolated world without returning field values. */
+function workflowTarget(el: El, kind?: WorkflowStep["kind"], selector?: string) {
+  const tag = el.tagName.toLowerCase();
+  const name = nameOf(el).slice(0, 120);
+  const role = roleOf(el);
+  const text = ["button", "link", "menuitem", "tab", "option"].includes(role) && !isFormControl(el)
+    ? textOf(el).slice(0, 120)
+    : undefined;
+  const landmark = closestDeep(el, "main,nav,aside,header,footer,section,dialog,[role=region],[role=dialog],[role=menu]");
+  const context = landmark ? (landmark.getAttribute("aria-label") || roleOf(landmark) || landmark.tagName).slice(0, 120) : undefined;
+  const testId = el.getAttribute("data-testid");
+  const classes = [...el.classList].slice(0, 4).sort();
+  const fingerprint = `${tag}${classes.map((part) => "." + CSS.escape(part)).join("")}`;
+  const capturedSelector = el.id ? "#" + CSS.escape(el.id) : testId ? `[data-testid="${CSS.escape(testId)}"]` : classes.length ? fingerprint : "";
+  let selectorMatches = false;
+  if (selector) {
+    try { selectorMatches = el.matches(selector); } catch { /* Invalid or obsolete selector. */ }
+  }
+
+  const control = el instanceof HTMLLabelElement ? el.control ?? el : el;
+  const input = control instanceof HTMLInputElement ? control : null;
+  const button = control instanceof HTMLButtonElement ? control : null;
+  const anchor = closestDeep(el, "a[href]") as HTMLAnchorElement | null;
+  const form = input?.form ?? button?.form ?? closestDeep(el, "form") as HTMLFormElement | null;
+  const submitter = button?.type === "submit" || input?.type === "submit" || input?.type === "image";
+  const submits = (kind === "click" && submitter) || (kind === "press" && form != null);
+  const formAction = form && submits ? ((button ?? input)?.getAttribute("formaction") ?? form.action) : null;
+  const formMethod = (button ?? input)?.getAttribute("formmethod") ?? form?.method;
+  const controlName = [name, nameOf(control), control.getAttribute("name"), control.id].filter(Boolean).join(" ");
+  const purpose = [controlName, text, context, form?.id, form?.getAttribute("aria-label"), document.title].filter(Boolean).join(" ");
+  const sensitiveInput = kind === "input" && (classifyInput(controlName, "").kind !== "fixed" || /\bcc-/.test(control.getAttribute("autocomplete") ?? ""));
+  let destination = anchor?.href;
+  if (formAction != null) {
+    try { destination = new URL(formAction, location.href).href; } catch { destination = "invalid:"; }
+  }
+  const reason = kind ? (workflowAuthText(purpose) ? "AUTH_REQUIRED" : null)
+    ?? (sensitiveInput || input?.type === "file" || el.querySelector("input[type=file]") || workflowSensitiveText(purpose) ||
+      (form && submits && formMethod !== "get") ? "SENSITIVE_ACTION" : null)
+    ?? (destination ? workflowUrlBlock(destination) : null) : null;
+  const compatible = el.isConnected && isVisible(el) && (kind === "input" ? isEditable(control)
+    : kind === "select" ? control instanceof HTMLSelectElement
+    : kind === "check" ? getChecked(control) != null
+    : kind === "click" ? !input || !["hidden", "file"].includes(input.type)
+    : true);
+  return { role, name, text, context, selector: capturedSelector, fingerprint, selectorMatches, compatible, reason, url: location.href, destination };
 }
 
 function scrollIntoView(el: El) {
@@ -1152,6 +1212,8 @@ const api = {
   // queries
   find,
   info,
+  workflowPage,
+  workflowTarget,
   rectOf,
   describeEl: (el: El) => describeEl(el),
   // action prep

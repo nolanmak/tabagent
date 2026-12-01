@@ -6,6 +6,7 @@ export const NO_ELEMENT = "TA_NO_ELEMENT";
 /** pagelib functions whose first argument must be an element. */
 export const NEEDS_ELEMENT: ReadonlySet<string> = new Set([
   "info",
+  "workflowTarget",
   "rectOf",
   "describeEl",
   "prepareAction",

@@ -318,6 +318,22 @@ describe("policy.site_change accepts authAuto (#131)", () => {
   });
 });
 
+describe("workflow replay params", () => {
+  const recipeId = "00000000-0000-4000-8000-000000000001";
+  const scheduleId = "00000000-0000-4000-8000-000000000002";
+
+  it("accepts recipe and schedule ids as well as earlier aliases", () => {
+    const run = getTool("workflow.run")!;
+    const schedule = getTool("workflow.schedule")!;
+    expect(validateParams(run, { recipeId })).toEqual({ recipeId });
+    expect(validateParams(run, { id: recipeId })).toEqual({ id: recipeId });
+    expect(validateParams(schedule, { recipeId, cron: "0 9 * * *", timezone: "America/New_York" })).toMatchObject({ recipeId });
+    expect(validateParams(getTool("workflow.unschedule")!, { scheduleId })).toEqual({ scheduleId });
+    expect(() => validateParams(run, { recipeId, id: scheduleId })).toThrow(/recipeId/);
+    expect(() => validateParams(schedule, { recipeId, cron: "0 9 * * *" })).toThrow(/timezone/);
+  });
+});
+
 describe("workflow.edit_draft params (#107)", () => {
   const tool = () => getTool("workflow.edit_draft")!;
   const id = "7b0f3c1e-2d4a-4c6b-9e8f-0a1b2c3d4e5f";

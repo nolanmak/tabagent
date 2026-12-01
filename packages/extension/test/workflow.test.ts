@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type LocatorCandidate } from "../src/pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, workflowUrlBlock, type LocatorCandidate } from "../src/pure/workflow";
 
 describe("workflow capture (#68, #69)", () => {
   it("redacts secrets and retains a semantic locator instead of a raw DOM snapshot", () => {
@@ -77,6 +77,24 @@ describe("workflow capture (#68, #69)", () => {
     expect(chooseLocatorCandidate(wanted, [{ role: "link", name: "Contact us", selector: "#contact" }])).toBeNull();
   });
 
+  it("rejects a weak, repeated-word match and honors a stricter recipe threshold", () => {
+    const wanted = { role: "button", name: "Download statement", selector: "#old" };
+    expect(chooseLocatorCandidate(wanted, [{ role: "button", name: "Download Download Download", selector: "#new" }])).toBeNull();
+    expect(chooseLocatorCandidate(wanted, [{ role: "button", name: "Download statement PDF", selector: "#new" }], 0.8)).toBeNull();
+  });
+
+  it.each(["Delete record", "Send message", "Make purchase", "Transfer funds", "Account settings", "Upload file"])(
+    "blocks the sensitive target %s even for a targeted key press",
+    (name) => expect(replayBlockCode({ kind: "press", key: "Enter", locator: { role: "button", name } })).toBe("SENSITIVE_ACTION"),
+  );
+
+  it("stops on auth destinations, unsafe navigation, and unfocused presses", () => {
+    expect(workflowUrlBlock("https://example.test/oauth/authorize")).toBe("AUTH_REQUIRED");
+    expect(workflowUrlBlock("https://example.test/settings?action=delete")).toBe("SENSITIVE_ACTION");
+    expect(workflowUrlBlock("https://example.test/search?q=transfer")).toBeNull();
+    expect(replayBlockCode({ kind: "press", key: "Enter" })).toBe("AMBIGUOUS_TARGET");
+  });
+
   it("stops replay before secrets and irreversible-looking actions", () => {
     expect(replayBlockReason({ kind: "input", locator: { role: "textbox", name: "API token" }, value: { kind: "secret-ref", placeholder: "{{API_TOKEN}}" } })).toMatch(/secret/i);
     expect(replayBlockReason({ kind: "click", locator: { role: "button", name: "Transfer funds" } })).toMatch(/sensitive/i);
@@ -92,7 +110,7 @@ describe("workflow capture (#68, #69)", () => {
   });
 
   it("uses stable, structured stop reasons", () => {
-    expect(replayBlockCode({ kind: "input", locator: { role: "textbox", name: "Password" }, value: { kind: "omit" } })).toBe("SENSITIVE_ACTION");
+    expect(replayBlockCode({ kind: "input", locator: { role: "textbox", name: "Password" }, value: { kind: "omit" } })).toBe("AUTH_REQUIRED");
     expect(replayBlockCode({ kind: "click" })).toBe("AMBIGUOUS_TARGET");
   });
 

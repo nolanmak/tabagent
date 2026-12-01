@@ -1,7 +1,7 @@
 // chrome.downloads adapter. Attribution (D31) is by the tab that started the
 // download (CDP Page.downloadWillBegin), mapped to that tab's owning session,
 // never by "whoever acted last". Decisions live in ../pure/dlattr.
-import { DownloadTracker, wireDownload, type DlItem } from "../pure/dlattr";
+import { DownloadTracker, wireDownload, type DlItem, type DlRecord } from "../pure/dlattr";
 import { ownerOf } from "./sessions";
 
 export const tracker = new DownloadTracker((tabId) => ownerOf(tabId) ?? undefined);
@@ -34,8 +34,8 @@ export function getDownload(id: number) {
 }
 
 /** Wait for a download created by this session after a workflow run started. */
-export async function downloadAfter(sessionId: string, after: number, timeoutMs: number) {
-  const item = await tracker.waitAfter(sessionId, after, timeoutMs);
+export async function downloadAfter(sessionId: string, tabId: number, after: number, timeoutMs: number, matches: (item: DlRecord) => boolean) {
+  const item = await tracker.waitAfter(sessionId, after, timeoutMs, (d) => d.tabId === tabId && matches(d));
   return item ? wireDownload(item) : undefined;
 }
 

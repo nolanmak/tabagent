@@ -1,14 +1,14 @@
 /** Browser-independent recipe capture, redaction, and bounded locator healing. */
 import { TabAgentError } from "@tabagent/protocol";
-export type Locator = { role?: string; name?: string; label?: string; text?: string; selector?: string; context?: string };
+export type Locator = { role?: string; name?: string; label?: string; text?: string; selector?: string; context?: string; fingerprint?: string };
 export type InputValue = { kind: "fixed"; value: string } | { kind: "parameter"; placeholder: string } | { kind: "secret-ref"; placeholder: string } | { kind: "omit" };
 /** Metadata-only expectation for a download. Names, URLs, and file contents never enter a recipe. */
 export type DownloadExpectation = { extension?: string; mime?: string; bytes?: number };
 export type WorkflowStep = { kind: "navigate" | "wait" | "click" | "input" | "select" | "press" | "download" | "check" | "scroll"; url?: string; checked?: boolean; dx?: number; dy?: number; locator?: Locator; value?: InputValue; options?: string[]; key?: string; waitFor?: "load" | "networkidle" | "selector" | "text" | "url"; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
 export type WorkflowAssertion = { kind: "url_includes"; value: string };
 export type CaptureEvent = { kind: WorkflowStep["kind"]; url?: string; checked?: boolean; dx?: number; dy?: number; target?: Locator & { value?: string }; values?: string[]; key?: string; waitFor?: WorkflowStep["waitFor"]; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
-export type LocatorCandidate = Required<Pick<Locator, "role" | "name" | "selector">> & Pick<Locator, "label" | "text" | "context">;
-export type WorkflowRecipe = { version: 1; id: string; name: string; createdAt: number; source: "agent" | "manual" | "mixed"; status: "draft" | "reviewed"; steps: WorkflowStep[]; assertions?: WorkflowAssertion[]; stopRules: string[]; /** Human-reviewed key identifying an artifact/outcome that must not repeat. */ dedupeKey?: string };
+export type LocatorCandidate = Required<Pick<Locator, "role" | "name" | "selector">> & Pick<Locator, "label" | "text" | "context" | "fingerprint">;
+export type WorkflowRecipe = { version: 1; id: string; name: string; createdAt: number; source: "agent" | "manual" | "mixed"; status: "draft" | "reviewed"; steps: WorkflowStep[]; assertions?: WorkflowAssertion[]; stopRules: string[]; /** Human-reviewed key identifying an artifact/outcome that must not repeat. */ dedupeKey?: string; repairThreshold?: number };
 export type RunState = "queued" | "running" | "succeeded" | "skipped" | "blocked" | "failed" | "cancelled";
 export type WorkflowRunReason = "NO_EXTENSION" | "AUTH_REQUIRED" | "AMBIGUOUS_TARGET" | "POLICY_DENIED" | "ASSERTION_FAILED" | "SENSITIVE_ACTION";
 
@@ -31,8 +31,8 @@ export function resolveReplayInput(value: InputValue | undefined, inputs: Record
 
 function locator(target: CaptureEvent["target"]): Locator | undefined {
   if (!target) return undefined;
-  const { role, name, label, text, selector, context } = target;
-  const out = { role, name, label, text, selector, context };
+  const { role, name, label, text, selector, context, fingerprint } = target;
+  const out = { role, name, label, text, selector, context, fingerprint };
   return Object.values(out).some(Boolean) ? out : undefined;
 }
 
@@ -111,33 +111,58 @@ export function buildRecipe(id: string, name: string, source: WorkflowRecipe["so
   };
 }
 
-const UNSAFE = /delete|remove|destroy|send|submit|pay|purchase|buy|transfer|withdraw|deposit|wire|upload|invite|share|account|password|sign.?in|log.?in|mfa|otp|verify/i;
+const UNSAFE = /\b(delete|remove|destroy|erase|send|submit|publish|pay|payment|purchase|buy|place order|transfer|withdraw|deposit|wire|upload|attach files?|invite|share|account settings?|change password|checkout)\b/i;
+const AUTH = /\b(sign[\s_-]*in|log[\s_-]*in|passkeys?|mfa|otp|2fa|one[\s_-]*time[\s_-]*code|verification[\s_-]*code|authenticator|password)\b/i;
 const STEP_KINDS = new Set<WorkflowStep["kind"]>(["navigate", "wait", "click", "input", "select", "press", "download", "check", "scroll"]);
+
+export function workflowAuthText(value: string) {
+  return AUTH.test(value.replace(/([a-z])([A-Z])/g, "$1 $2"));
+}
+
+export function workflowSensitiveText(value: string) {
+  return UNSAFE.test(value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_/-]/g, " "));
+}
+
+export function workflowUrlBlock(url: string): WorkflowRunReason | null {
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) return "POLICY_DENIED";
+    const path = decodeURIComponent(parsed.pathname);
+    const action = ["action", "operation", "intent"].map((key) => parsed.searchParams.get(key) ?? "").join(" ");
+    if (workflowAuthText(`${path} ${action}`) || /(?:^|\/)(?:oauth2?|sso|challenge)(?:\/|$)/i.test(path)) return "AUTH_REQUIRED";
+    if (workflowSensitiveText(`${path} ${action}`)) return "SENSITIVE_ACTION";
+    return null;
+  } catch {
+    return "POLICY_DENIED";
+  }
+}
+
 /** A replay recipe is deliberately narrower than interactive agent actions. */
-export function replayBlockReason(step: WorkflowStep): string | null {
-  if (!STEP_KINDS.has(step.kind)) return "unknown workflow step kind";
-  if (step.kind === "input" && !step.value) return "input has no value";
-  if (step.kind === "input" && (step.value?.kind === "secret-ref" || step.value?.kind === "omit")) return "input needs a secret, or was intentionally omitted";
-  if (step.kind === "input" && OMIT.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "input target looks sensitive, so its value cannot be replayed";
-  if ((step.kind === "click" || step.kind === "check") && UNSAFE.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "target looks like a sensitive or irreversible action";
-  if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check") && !step.locator) return "step has no semantic target";
-  if (step.kind === "scroll" && !step.dx && !step.dy && !step.locator) return "scroll step has no distance or target";
-  if (step.kind === "select" && !step.options?.length) return "select step has no selected option";
-  if (step.kind === "wait" && !step.waitFor) return "wait step has no condition";
-  if (step.kind === "download" && !step.download?.extension && !step.download?.mime) return "download has no safe metadata expectation";
-  if (step.kind === "navigate" && !step.url) return "navigation has no URL";
+export function replayBlock(step: WorkflowStep): { code: WorkflowRunReason; reason: string } | null {
+  const target = [step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" ");
+  if (!STEP_KINDS.has(step.kind)) return { code: "SENSITIVE_ACTION", reason: "unknown workflow step kind" };
+  if (step.kind === "input" && OMIT.test(target)) return { code: workflowAuthText(target) ? "AUTH_REQUIRED" : "SENSITIVE_ACTION", reason: "input target looks sensitive" };
+  if (step.kind === "input" && step.value?.kind !== "fixed" && step.value?.kind !== "parameter") return { code: "SENSITIVE_ACTION", reason: "input needs a secret, or was intentionally omitted" };
+  if (["click", "check", "select", "input", "press"].includes(step.kind)) {
+    if (!step.locator) return { code: "AMBIGUOUS_TARGET", reason: "step has no semantic target" };
+    if (workflowAuthText(target)) return { code: "AUTH_REQUIRED", reason: "target looks like an authentication control" };
+    if (workflowSensitiveText(target)) return { code: "SENSITIVE_ACTION", reason: "target looks like a sensitive or irreversible action" };
+  }
+  if (step.kind === "press" && !["Enter", "Escape", "Tab"].includes(step.key ?? "")) return { code: "SENSITIVE_ACTION", reason: "key cannot be replayed safely" };
+  if (step.kind === "navigate" && step.url) {
+    const code = workflowUrlBlock(step.url);
+    if (code) return { code, reason: "navigation destination is restricted" };
+  }
+  if (step.kind === "scroll" && !step.dx && !step.dy && !step.locator) return { code: "ASSERTION_FAILED", reason: "scroll step has no distance or target" };
+  if (step.kind === "select" && !step.options?.length) return { code: "ASSERTION_FAILED", reason: "select step has no selected option" };
+  if (step.kind === "wait" && !step.waitFor) return { code: "ASSERTION_FAILED", reason: "wait step has no condition" };
+  if (step.kind === "download" && !step.download?.extension && !step.download?.mime) return { code: "ASSERTION_FAILED", reason: "download has no safe metadata expectation" };
+  if (step.kind === "navigate" && !step.url) return { code: "ASSERTION_FAILED", reason: "navigation has no URL" };
   return null;
 }
 
-/** Machine-readable counterpart to replayBlockReason for history, CLI and notifications. */
-export function replayBlockCode(step: WorkflowStep): WorkflowRunReason | null {
-  if (!STEP_KINDS.has(step.kind)) return "SENSITIVE_ACTION";
-  if (step.kind === "input" && (!step.value || step.value.kind === "secret-ref" || step.value.kind === "omit")) return "SENSITIVE_ACTION";
-  if (step.kind === "input" && OMIT.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "SENSITIVE_ACTION";
-  if ((step.kind === "click" || step.kind === "check") && UNSAFE.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "SENSITIVE_ACTION";
-  if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check") && !step.locator) return "AMBIGUOUS_TARGET";
-  return null;
-}
+export function replayBlockReason(step: WorkflowStep) { return replayBlock(step)?.reason ?? null; }
+export function replayBlockCode(step: WorkflowStep) { return replayBlock(step)?.code ?? null; }
 
 /** Only completed keys suppress a run; failed/blocked attempts remain safely retryable. */
 export function shouldSkipDuplicate(key: string | undefined, priorRuns: readonly { dedupeKey?: string; state: string }[]) {
@@ -153,7 +178,7 @@ export function resolveDedupeKey(template: string | undefined, inputs: Record<st
     if (input == null) { missing = true; return placeholder; }
     return input;
   });
-  return missing ? null : value;
+  return missing || !value.trim() ? null : value;
 }
 
 export function assertionsPass(assertions: readonly WorkflowAssertion[] | undefined, url: string) {
@@ -172,24 +197,27 @@ const similarity = (a: string | undefined, b: string | undefined) => {
   if (!x || !y) return 0;
   if (x === y) return 1;
   const words = new Set(x.split(" "));
-  const overlap = y.split(" ").filter((w) => words.has(w)).length;
-  return overlap / Math.max(words.size, new Set(y.split(" ")).size);
+  const other = new Set(y.split(" "));
+  const overlap = [...other].filter((w) => words.has(w)).length;
+  return overlap / Math.max(words.size, other.size);
 };
 
 /** Returns a repair only above threshold and with a clear margin over runner-up. */
-export function chooseLocatorCandidate(wanted: Locator, candidates: readonly LocatorCandidate[]): (LocatorCandidate & { score: number }) | null {
+export function chooseLocatorCandidate<T extends LocatorCandidate>(wanted: Locator, candidates: readonly T[], threshold = 0.65): (T & { score: number }) | null {
   const ranked = candidates
+    .filter((candidate) => !wanted.role || norm(wanted.role) === norm(candidate.role))
     .map((candidate) => {
-      const role = norm(wanted.role) && norm(wanted.role) === norm(candidate.role) ? 0.25 : 0;
-      const name = similarity(wanted.name ?? wanted.label ?? wanted.text, candidate.name ?? candidate.label ?? candidate.text) * 0.65;
+      const role = wanted.role ? 0.25 : 0;
+      const name = similarity(wanted.name ?? wanted.label ?? wanted.text, candidate.name || candidate.label || candidate.text);
+      const text = similarity(wanted.text, candidate.text) * 0.05;
       const context = similarity(wanted.context, candidate.context) * 0.1;
-      return { ...candidate, score: role + name + context };
+      const fingerprint = wanted.fingerprint && wanted.fingerprint === candidate.fingerprint ? 0.05 : 0;
+      return { ...candidate, score: name >= 0.5 ? Math.min(1, role + name * 0.65 + text + context + fingerprint) : 0 };
     })
     .sort((a, b) => b.score - a.score);
   const best = ranked[0];
-  // A same-role candidate sharing most of the semantic name is a bounded repair; the
-  // substantial runner-up margin prevents a near-tie from becoming an unattended click.
-  if (!best || best.score < 0.65 || (ranked[1] && best.score - ranked[1].score < 0.15)) return null;
+  const minimum = Number.isFinite(threshold) ? Math.max(0.65, threshold) : 0.65;
+  if (!best || best.score < minimum || (ranked[1] && best.score - ranked[1].score < 0.15)) return null;
   return best;
 }
 

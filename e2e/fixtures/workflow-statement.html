@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Statement fixture</title></head>
+<body>
+<main>
+  <label>Statement period <input id="period" value="2026-10"></label>
+  <a id="statement" href="/download/statement.csv?period=2026-10">Download statement</a>
+</main>
+<script>
+  const period = document.querySelector("#period");
+  const statement = document.querySelector("#statement");
+  period.addEventListener("input", () => {
+    statement.href = "/download/statement.csv?period=" + encodeURIComponent(period.value);
+  });
+</script>
+</body>
+</html>

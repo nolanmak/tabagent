@@ -825,7 +825,7 @@ export const TOOLS = [
     name: "workflow.run",
     group: "workflow",
     description: "Run a user-reviewed low-risk recipe in an owned tab. Supply values only for user-reviewed input parameters; stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.",
-    params: z.object({ id: z.string().uuid(), tabId, inputs: z.record(z.string(), z.string().max(1000)).optional() }),
+    params: z.object({ recipeId: z.string().uuid().optional(), id: z.string().uuid().optional(), tabId, inputs: z.record(z.string(), z.string().max(1000)).optional() }).refine((p) => !!(p.recipeId ?? p.id) && (!p.recipeId || !p.id || p.recipeId === p.id), { message: "Provide one recipeId (id is also accepted)" }),
     result: loose({ run: z.unknown() }),
     level: "act",
     pageContent: [],
@@ -833,9 +833,9 @@ export const TOOLS = [
     lite: "supported",
     handledBy: "extension",
   }),
-  def({ name: "workflow.schedule", group: "workflow", description: "Schedule a reviewed low-risk recipe using five-field cron and an IANA timezone. Inputs are explicit reviewed parameter values; missed runs are not replayed.", params: z.object({ id: z.string().uuid(), tabId, cron: z.string(), timeZone: z.string(), inputs: z.record(z.string(), z.string().max(1000)).optional() }), result: loose({ schedule: z.unknown() }), level: "act", pageContent: [], profiles: [], lite: "supported", handledBy: "extension" }),
-  def({ name: "workflow.unschedule", group: "workflow", description: "Disable a saved workflow schedule.", params: z.object({ id: z.string().uuid() }), result: loose({ ok: z.boolean() }), level: "none", pageContent: [], profiles: [], lite: "supported", handledBy: "extension" }),
-  def({ name: "workflow.runs", group: "workflow", description: "List inspectable local run history for workflow recipes.", params: z.object({ id: z.string().uuid().optional() }), result: loose({ runs: z.array(z.unknown()) }), level: "none", pageContent: [], profiles: [], lite: "supported", handledBy: "extension" }),
+  def({ name: "workflow.schedule", group: "workflow", description: "Schedule a reviewed low-risk recipe using five-field cron and an IANA timezone. Inputs are explicit reviewed parameter values; missed runs are not replayed.", params: z.object({ recipeId: z.string().uuid().optional(), id: z.string().uuid().optional(), tabId, cron: z.string(), timezone: z.string().optional(), timeZone: z.string().optional(), inputs: z.record(z.string(), z.string().max(1000)).optional() }).refine((p) => !!(p.recipeId ?? p.id) && (!p.recipeId || !p.id || p.recipeId === p.id) && !!(p.timezone ?? p.timeZone) && (!p.timezone || !p.timeZone || p.timezone === p.timeZone), { message: "Provide one recipeId and timezone" }), result: loose({ schedule: z.unknown() }), level: "act", pageContent: [], profiles: [], lite: "supported", handledBy: "extension" }),
+  def({ name: "workflow.unschedule", group: "workflow", description: "Disable a saved workflow schedule.", params: z.object({ scheduleId: z.string().uuid().optional(), id: z.string().uuid().optional() }).refine((p) => !!(p.scheduleId ?? p.id) && (!p.scheduleId || !p.id || p.scheduleId === p.id), { message: "Provide one scheduleId (id is also accepted)" }), result: loose({ ok: z.boolean() }), level: "none", pageContent: [], profiles: [], lite: "supported", handledBy: "extension" }),
+  def({ name: "workflow.runs", group: "workflow", description: "List inspectable local run history for workflow recipes.", params: z.object({ recipeId: z.string().uuid().optional(), id: z.string().uuid().optional() }).refine((p) => !p.recipeId || !p.id || p.recipeId === p.id, { message: "Provide one recipeId (id is also accepted)" }), result: loose({ runs: z.array(z.unknown()) }), level: "none", pageContent: [], profiles: [], lite: "supported", handledBy: "extension" }),
   def({
     name: "workflow.edit_draft",
     group: "workflow",
@@ -1031,6 +1031,7 @@ export function sensitiveFor(tool: ToolDef, params: Record<string, unknown> = {}
 
 /** D15 default timeout for a tool's `timeout` param. */
 export function defaultTimeout(toolName: string): number {
+  if (toolName === "workflow.run") return TIMEOUTS.max;
   return ["nav.goto", "nav.back", "nav.forward", "nav.reload", "nav.wait", "downloads.wait"].includes(toolName) ? TIMEOUTS.navigation : TIMEOUTS.action;
 }
 

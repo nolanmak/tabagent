@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, Harness } from "./fixture";
@@ -38,21 +39,25 @@ test("#68/#69 agent capture produces a reviewed recipe that replays safely", asy
   const history = await h.ok(c, "workflow.runs", { id: recipe.id });
   expect(history.json.runs.at(-1).state).toBe("succeeded");
 
-  await h.ok(c, "workflow.schedule", { id: recipe.id, tabId, cron: "* * * * *", timeZone: "UTC", inputs: { "{{SEARCH}}": "widgets" } });
+  const tick = Date.now() + 180_000;
+  const cron = `${new Date(tick).getUTCMinutes()} * * * *`;
+  const { json: { schedule } } = await h.ok(c, "workflow.schedule", { id: recipe.id, tabId, cron, timeZone: "UTC", inputs: { "{{SEARCH}}": "widgets" } });
+  const scheduleId = schedule.id;
   const before = history.json.runs.length;
   // Alarm delivery and a foreground tick can overlap. The cron minute still has exactly one run.
   await Promise.all([
-    h.sw.evaluate(() => (globalThis as any).__tabagent.runDueSchedules()),
-    h.sw.evaluate(() => (globalThis as any).__tabagent.runDueSchedules()),
+    h.sw.evaluate((at) => (globalThis as any).__tabagent.runDueSchedules(new Date(at)), tick),
+    h.sw.evaluate((at) => (globalThis as any).__tabagent.runDueSchedules(new Date(at)), tick),
   ]);
   const scheduled = await h.ok(c, "workflow.runs", { id: recipe.id });
   expect(scheduled.json.runs).toHaveLength(before + 1);
   expect(scheduled.json.runs.at(-1).state).toBe("skipped");
   expect(scheduled.json.runs.at(-1).dedupeKey).toBe("fixture-widgets");
 
-  await h.sw.evaluate(() => (globalThis as any).__tabagent.runDueSchedules(new Date(Date.now() + 60_000), false));
+  await h.sw.evaluate((at) => (globalThis as any).__tabagent.runDueSchedules(new Date(at), false), tick + 3_600_000);
   const offline = await h.ok(c, "workflow.runs", { id: recipe.id });
-  expect(offline.json.runs.at(-1)).toMatchObject({ state: "blocked", reasonCode: "NO_EXTENSION" });
+  expect(offline.json.runs.at(-1)).toMatchObject({ state: "blocked", reasonCode: "NO_EXTENSION", scheduleId });
+  await h.ok(c, "workflow.unschedule", { scheduleId });
 });
 
 test("#68 manual capture records trusted user events without raw secrets", async ({ h }) => {
@@ -85,14 +90,16 @@ test("#68 manual capture records trusted user events without raw secrets", async
   expect(JSON.stringify(recipe)).not.toMatch(/password|cookie|otp/i);
 });
 
-test("#68/#69 agent capture replays a metadata-only download checkpoint", async ({ h }) => {
+test("#68/#69 scheduled statement workflow verifies the artifact hash and skips a duplicate period", async ({ h }) => {
   await h.trustFixtures();
   const c = await h.mcp({ label: "workflow-download-e2e" });
   const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
-  await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: "download csv" });
-  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/downloads.html` });
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-statement.html` });
+  await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: "download statement" });
   const snap = await h.ok(c, "page.snapshot", { tabId });
-  await h.ok(c, "act.click", { tabId, ref: Harness.ref(snap.text, /link "Download CSV"/) });
+  await h.ok(c, "act.fill", { tabId, ref: Harness.ref(snap.text, /textbox "Statement period"/), value: "2026-10" });
+  const afterFill = await h.ok(c, "page.snapshot", { tabId });
+  await h.ok(c, "act.click", { tabId, ref: Harness.ref(afterFill.text, /link "Download statement"/) });
   await h.ok(c, "downloads.wait", { timeout: 15000 });
   const stopped = await h.ok(c, "workflow.capture_stop", { tabId });
   const recipe = stopped.json.recipe;
@@ -100,16 +107,36 @@ test("#68/#69 agent capture replays a metadata-only download checkpoint", async 
   // Chrome may provide a generated temporary filename, so MIME is the stable
   // reviewed expectation here; a usable extension is included when available.
   expect(checkpoint).toMatchObject({ kind: "download", download: { mime: "text/csv" } });
-  expect(JSON.stringify(checkpoint)).not.toMatch(/data\.csv|https?:/i);
+  expect(JSON.stringify(checkpoint)).not.toMatch(/statement\.csv|https?:/i);
 
   const panel = await h.openPanel();
   try {
+    await panel.locator(`button[data-parameterize-workflow-step="${recipe.id}"]`).click();
+    await expect(panel.locator("#workflows")).toContainText("{{STATEMENT_PERIOD}}");
+    await panel.locator(`input[data-dedupe-key="${recipe.id}"]`).fill("statement-{{STATEMENT_PERIOD}}");
     await panel.locator(`button[data-review-workflow="${recipe.id}"]`).click();
   } finally {
     await panel.close();
   }
-  const replay = await h.ok(c, "workflow.run", { id: recipe.id, tabId });
-  expect(replay.json.run.state, JSON.stringify(replay.json.run)).toBe("succeeded");
+  const digest = (period: string) => createHash("sha256").update(`period,total\n${period},42\n`).digest("hex");
+  const oldRun = await h.ok(c, "workflow.run", { recipeId: recipe.id, tabId, inputs: { "{{STATEMENT_PERIOD}}": "2026-10" } });
+  expect(oldRun.json.run).toMatchObject({ state: "succeeded", artifacts: [{ sha256: digest("2026-10"), mime: "text/csv" }] });
+
+  const tick = Date.now() + 180_000;
+  const cron = `${new Date(tick).getUTCMinutes()} * * * *`;
+  const scheduled = await h.ok(c, "workflow.schedule", {
+    recipeId: recipe.id, tabId, cron, timezone: "America/New_York", inputs: { "{{STATEMENT_PERIOD}}": "2026-11" },
+  });
+  const scheduleId = scheduled.json.schedule.id;
+  // Drive two matching minutes with two missed occurrences in between.
+  await h.sw.evaluate((at) => (globalThis as any).__tabagent.runDueSchedules(new Date(at)), tick);
+  await h.sw.evaluate((at) => (globalThis as any).__tabagent.runDueSchedules(new Date(at)), tick + 3 * 3_600_000);
+  await h.ok(c, "workflow.unschedule", { scheduleId });
+  const history = await h.ok(c, "workflow.runs", { recipeId: recipe.id });
+  expect(history.json.runs.filter((run: any) => run.scheduleId === scheduleId)).toEqual([
+    expect.objectContaining({ state: "succeeded", dedupeKey: "statement-2026-11", artifacts: [expect.objectContaining({ sha256: digest("2026-11") })] }),
+    expect.objectContaining({ state: "skipped", dedupeKey: "statement-2026-11" }),
+  ]);
 });
 
 test("#68 manual capture records a tab-attributed download without its filename or URL", async ({ h }) => {
@@ -239,4 +266,83 @@ test("#107 workflow.edit_draft edits a captured draft that still needs side-pane
     expect.objectContaining({ recipeId: recipe.id, source: "agent", op: "remove_step", index: 1, kind: "wait" }),
     expect.objectContaining({ recipeId: recipe.id, source: "agent", op: "parameterize", index: 2, placeholder: "{{QUERY}}" }),
   ]);
+});
+
+test("workflow healing verifies the result and gates locator changes on review", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "workflow-repair" });
+  const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-repair.html` });
+  const page = h.ctx.pages().filter((p) => p.url().includes("/workflow-repair.html")).at(-1)!;
+  await h.ok(c, "workflow.capture_start", { tabId, name: "open report", source: "agent" });
+  const snap = await h.ok(c, "page.snapshot", { tabId });
+  await h.ok(c, "act.click", { tabId, ref: Harness.ref(snap.text, /button "Open report"/) });
+  const recipe = (await h.ok(c, "workflow.capture_stop", { tabId })).json.recipe;
+  expect(recipe.steps[0].locator.selector).toBe("button.original-report");
+
+  const panel = await h.openPanel();
+  try {
+    await panel.locator(`input[data-url-assertion="${recipe.id}"]`).fill("#report-open");
+    await panel.locator(`button[data-review-workflow="${recipe.id}"]`).click();
+    await expect(panel.locator("#workflows")).toContainText("reviewed");
+  } finally {
+    await panel.close();
+  }
+  const replay = async () => (await h.ok(c, "workflow.run", { recipeId: recipe.id, tabId })).json.run;
+  const trusted = async () => (await h.ok(c, "workflow.list", {})).json.workflows.find((entry: any) => entry.id === recipe.id).steps[0].locator;
+
+  await page.getByRole("button", { name: "Open report" }).evaluate((button) => {
+    button.setAttribute("class", "renamed-report");
+    (button as HTMLElement).dataset.result = "#wrong-result";
+    history.replaceState(null, "", location.pathname);
+  });
+  expect(await replay()).toMatchObject({ state: "blocked", reasonCode: "ASSERTION_FAILED", repairs: [] });
+  expect(await trusted()).toEqual(recipe.steps[0].locator);
+
+  await page.getByRole("button", { name: "Open report" }).evaluate((button) => {
+    (button as HTMLElement).dataset.result = "#report-open";
+  });
+  const classRepair = await replay();
+  expect(classRepair).toMatchObject({ state: "succeeded", repairs: [{ to: { name: "Open report", selector: "button.renamed-report" } }] });
+  await h.answerPrompt("once", () => h.ok(c, "workflow.review_repair", {
+    recipeId: recipe.id, repairId: classRepair.repairs[0].id, decision: "reject",
+  }));
+  expect(await trusted()).toEqual(recipe.steps[0].locator);
+
+  await page.getByRole("button", { name: "Open report" }).evaluate((button) => {
+    button.append(document.createTextNode(" PDF"));
+    const duplicate = button.cloneNode(true);
+    button.after(duplicate);
+    history.replaceState(null, "", location.pathname);
+  });
+  const before = await page.locator("output").textContent();
+  expect(await replay()).toMatchObject({ state: "blocked", reasonCode: "AMBIGUOUS_TARGET" });
+  await expect(page.locator("output")).toHaveText(before!);
+
+  await page.getByRole("button", { name: "Open report PDF" }).last().evaluate((button) => button.remove());
+  const fixed = await replay();
+  expect(fixed).toMatchObject({ state: "succeeded", repairs: [{ to: { name: "Open report PDF", selector: "button.renamed-report" } }] });
+  expect(await trusted()).toEqual(recipe.steps[0].locator);
+  await h.answerPrompt("once", () => h.ok(c, "workflow.review_repair", { recipeId: recipe.id, repairId: fixed.repairs[0].id, decision: "accept" }));
+  expect(await trusted()).toEqual(fixed.repairs[0].to);
+  expect(await replay()).toMatchObject({ state: "succeeded", repairs: [] });
+
+  // The reviewed name stays constant while the live page replaces its surrounding context.
+  for (const [fixture, reasonCode] of [
+    ["<input type=password aria-label='Password'>", "AUTH_REQUIRED"],
+    ["<input autocomplete=one-time-code aria-label='Code'>", "AUTH_REQUIRED"],
+    ["<input type=file aria-label='Open report PDF'>", "SENSITIVE_ACTION"],
+    ["<form id=transfer-funds method=post><button class=renamed-report>Open report PDF</button></form>", "SENSITIVE_ACTION"],
+  ]) {
+    await page.locator("main").evaluate((main, html) => {
+      main.innerHTML = html;
+      if (!main.querySelector("button,input[type=file]")) {
+        main.insertAdjacentHTML("beforeend", "<button class=renamed-report>Open report PDF</button>");
+      }
+      main.insertAdjacentHTML("beforeend", "<output>0</output>");
+      main.addEventListener("submit", (event) => event.preventDefault(), { once: true });
+    }, fixture);
+    expect(await replay()).toMatchObject({ state: "blocked", reasonCode });
+    await expect(page.locator("output")).toHaveText("0");
+  }
 });

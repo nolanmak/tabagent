@@ -37,7 +37,7 @@ interface Note {
   used: boolean;
 }
 
-type Waiter = { sessionId: string; id?: number; after?: number; resolve: (d: DlRecord | null) => void; timer: ReturnType<typeof setTimeout> };
+type Waiter = { sessionId: string; id?: number; matches?: (d: DlRecord) => boolean; resolve: (d: DlRecord | null) => void; timer: ReturnType<typeof setTimeout> };
 
 export class DownloadTracker {
   private byId = new Map<number, DlRecord>();
@@ -85,7 +85,7 @@ export class DownloadTracker {
 
   private notify(d: DlRecord) {
     for (const w of [...this.waiters]) {
-      if (w.sessionId === d.sessionId && (w.id == null || w.id === d.id) && (w.after == null || d.createdAt >= w.after)) {
+      if (w.sessionId === d.sessionId && (w.id == null || w.id === d.id) && (!w.matches || w.matches(d))) {
         this.waiters.delete(w);
         clearTimeout(w.timer);
         w.resolve(d);
@@ -131,13 +131,14 @@ export class DownloadTracker {
   }
 
   /** A completed download attributed to this session after a workflow run began. */
-  waitAfter(sessionId: string, after: number, timeoutMs: number): Promise<DlRecord | null> {
-    const existing = this.list(sessionId).find((d) => d.createdAt >= after && d.state === "complete");
+  waitAfter(sessionId: string, after: number, timeoutMs: number, accept: (d: DlRecord) => boolean = () => true): Promise<DlRecord | null> {
+    const matches = (d: DlRecord) => d.createdAt >= after && d.state === "complete" && accept(d);
+    const existing = this.list(sessionId).find(matches);
     if (existing) return Promise.resolve(existing);
     return new Promise((resolve) => {
       const w: Waiter = {
         sessionId,
-        after,
+        matches,
         resolve,
         timer: setTimeout(() => {
           if (this.waiters.delete(w)) resolve(null);

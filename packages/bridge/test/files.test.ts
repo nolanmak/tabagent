@@ -16,7 +16,7 @@ vi.mock("../src/files", async (orig) => {
   };
 });
 
-import { readDownload, resolveUploads, SessionDownloads } from "../src/files";
+import { hashDownload, readDownload, resolveUploads, SessionDownloads } from "../src/files";
 import { loadConfig } from "../src/config";
 import type { Daemon } from "../src/daemon";
 import { okEnvelope, pairedExt, rest, startDaemon } from "./helpers";
@@ -42,6 +42,13 @@ function dirs() {
   symlinkSync(join(out, "secret.txt"), join(up, "link.txt"));
   return { root, up, out };
 }
+
+it("hashes completed artifact bytes and refuses symlinks and size mismatches", async () => {
+  const { up } = dirs();
+  expect(await hashDownload(join(up, "a.txt"))).toBe("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+  await expect(hashDownload(join(up, "link.txt"))).rejects.toThrow();
+  await expect(hashDownload(join(up, "a.txt"), 4)).rejects.toThrow(/cannot be hashed/);
+});
 
 describe("upload paths (D31)", () => {
   it("inside uploadDirs is allowed and canonicalised", () => {

@@ -1,38 +1,65 @@
 // Extension-owned capture state and local recipe store. Recipes are drafts until the user reviews
 // them; no credentials, cookies, raw DOM, or sensitive input values are persisted.
-import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
-import { driverFor } from "./driver";
+import { TabAgentError, TIMEOUTS, type SessionMeta } from "@tabagent/protocol";
+import { cronMatches, parseCron } from "../pure/cron";
+import {
+  agentCaptureEvent, applyDraftEdits, assertionsPass, buildRecipe, chooseLocatorCandidate, draftSummary,
+  exactNameMatch, panelParameterName, repairCanPersist, replayBlock, resolveDedupeKey,
+  resolveReplayInput, shouldSkipDuplicate, workflowUrlBlock, type AppliedDraftEdit, type CaptureEvent,
+  type DraftEditOp, type Locator, type LocatorCandidate, type RunState, type WorkflowRecipe,
+  type WorkflowRunReason, type WorkflowStep,
+} from "../pure/workflow";
+import { driverFor, type Driver } from "./driver";
 import { setCheckState } from "./handlers/check";
 import { downloadAfter, downloadsFromTabSince } from "./downloads";
 import { requireSite } from "./permissions";
-import { cronMatches, parseCron } from "../pure/cron";
-import { getSession, resolveTab } from "./sessions";
+import { restoreSessions, sessionById, resolveTab } from "./sessions";
+import { withTabLock } from "./tabctx";
+import { isPaused } from "./settings";
+import { hashWorkflowDownload } from "./workflowBridge";
 import { pollUntil, urlMatcher } from "./wait";
 
 type CaptureSource = "agent" | "manual";
 type ActiveCapture = { source: CaptureSource; name: string; events: CaptureEvent[]; startedAt: number; sessionId?: string };
 const active = new Map<number, ActiveCapture>();
 let recipes: WorkflowRecipe[] | null = null;
-export type WorkflowRun = { id: string; recipeId: string; startedAt: number; endedAt?: number; state: RunState; step?: number; reason?: string; reasonCode?: WorkflowRunReason; dedupeKey?: string; repairs: { id: string; step: number; from: Locator; to: Locator; decision?: "accept" | "reject" }[] };
-let runs: WorkflowRun[] | null = null;
-export type WorkflowSchedule = { id: string; recipeId: string; tabId: number; meta: any; inputs: Record<string, string>; cron: string; timeZone: string; enabled: boolean; lastMinute?: number };
+export type WorkflowRun = { id: string; recipeId: string; startedAt: number; endedAt?: number; scheduleId?: string; state: RunState; step?: number; reason?: string; reasonCode?: WorkflowRunReason; dedupeKey?: string; artifacts?: { id: number; sha256: string; mime?: string; bytes?: number }[]; repairs: { id: string; step: number; from: Locator; to: Locator; decision?: "accept" | "reject" }[] };
+export type WorkflowSchedule = { id: string; recipeId: string; tabId: number; meta: SessionMeta; inputs: Record<string, string>; cron: string; timeZone: string; enabled: boolean; lastMinute?: number; createdAt?: number };
 let schedules: WorkflowSchedule[] | null = null;
-// Chrome alarms and test/manual ticks may arrive together. Loading storage is async, so the
-// lastMinute guard alone is not a mutex; serialize a tick to prevent duplicate cron runs.
-let scheduleTick: Promise<WorkflowRun[]> | null = null;
+const activeTabs = new Set<number>();
+const activeKeys = new Set<string>();
+type WorkflowRuntime = { connected: () => boolean; canHash: () => boolean; audit: (run: WorkflowRun) => void };
+let runtime: WorkflowRuntime = { connected: () => false, canHash: () => false, audit: () => {} };
 
-async function load() {
-  if (!recipes) recipes = ((await chrome.storage.local.get("workflows")).workflows as WorkflowRecipe[] | undefined) ?? [];
-  return recipes;
+export function configureWorkflowRuns(configuration: WorkflowRuntime) {
+  runtime = configuration;
 }
+
+// Bridge ticks and alarms can overlap before the persisted minute has been claimed.
+const scheduleTicks = new Map<number, Promise<WorkflowRun[]>>();
+
+const load = () => recipeLoad ??= chrome.storage.local.get("workflows").then(({ workflows }) => recipes = (workflows as WorkflowRecipe[] | undefined) ?? []);
+let recipeLoad: Promise<WorkflowRecipe[]> | undefined;
 async function save() {
   await chrome.storage.local.set({ workflows: recipes ?? [] });
 }
-async function loadSchedules() { if (!schedules) schedules = ((await chrome.storage.local.get("workflowSchedules")).workflowSchedules as WorkflowSchedule[] | undefined) ?? []; return schedules; }
+const loadSchedules = () => scheduleLoad ??= chrome.storage.local.get("workflowSchedules").then(({ workflowSchedules }) => schedules = (workflowSchedules as WorkflowSchedule[] | undefined) ?? []);
+let scheduleLoad: Promise<WorkflowSchedule[]> | undefined;
 async function saveSchedules() { await chrome.storage.local.set({ workflowSchedules: schedules ?? [] }); }
-async function loadRuns() { if (!runs) runs = ((await chrome.storage.local.get("workflowRuns")).workflowRuns as WorkflowRun[] | undefined) ?? []; return runs; }
-async function saveRuns() { await chrome.storage.local.set({ workflowRuns: runs ?? [] }); }
+let runLoad: Promise<WorkflowRun[]> | undefined;
+function loadRuns() {
+  return runLoad ??= chrome.storage.local.get("workflowRuns").then(async ({ workflowRuns }) => {
+    const history = (workflowRuns as WorkflowRun[] | undefined) ?? [];
+    const interrupted = history.filter((run) => run.state === "queued" || run.state === "running");
+    for (const run of interrupted) Object.assign(run, { state: "cancelled", endedAt: Date.now(), reason: "workflow runner restarted" });
+    if (interrupted.length) {
+      await chrome.storage.local.set({ workflowRuns: history });
+      for (const run of interrupted) runtime.audit(run);
+    }
+    return history;
+  });
+}
+async function saveRuns() { await chrome.storage.local.set({ workflowRuns: await loadRuns() }); }
 
 function sourceFor(c: ActiveCapture): WorkflowRecipe["source"] {
   return c.source;
@@ -71,7 +98,7 @@ export async function stopCapture(tabId: number): Promise<WorkflowRecipe> {
   }
   const recipe = buildRecipe(crypto.randomUUID(), capture.name, sourceFor(capture), capture.events, Date.now());
   const all = await load();
-  recipes = [...all, recipe];
+  all.push(recipe);
   await save();
   return recipe;
 }
@@ -114,8 +141,11 @@ export async function captureAgentStep(tabId: number | undefined, tool: string, 
   let target: Locator | undefined;
   if (typeof params.ref === "string" && tool.startsWith("act.")) {
     const ref = params.ref;
-    const info = (await driverFor(tabId, url).then((d) => d.call("info", [], { ref })).catch(() => null)) as { role?: string; name?: string; label?: string; selector?: string } | null;
-    if (info) target = { role: info.role, name: info.name, label: info.label, selector: info.selector };
+    const info = (await driverFor(tabId, url).then((d) => d.call("workflowTarget", [], { ref })).catch(() => null)) as Locator | null;
+    if (info) {
+      const { role, name, label, text, selector, context, fingerprint } = info;
+      target = { role, name, label, text, selector, context, fingerprint };
+    }
   }
   const event = agentCaptureEvent(tool, params, url, target);
   return event ? { tabId, event } : undefined;
@@ -145,11 +175,17 @@ export async function listWorkflows() {
   return (await load()).map((r) => ({ ...r, steps: [...r.steps] }));
 }
 
-export async function reviewWorkflow(id: string, approve: boolean, dedupeKey?: string, urlIncludes?: string) {
+export async function reviewWorkflow(id: string, approve: boolean, dedupeKey?: string, urlIncludes?: string, repairThreshold?: number) {
   const all = await load();
   const recipe = all.find((r) => r.id === id);
   if (!recipe) throw new Error(`No workflow recipe "${id}"`);
   if (approve) {
+    if (repairThreshold !== undefined) {
+      if (!Number.isFinite(repairThreshold) || repairThreshold < 0.65 || repairThreshold > 1) {
+        throw new TabAgentError("BAD_REQUEST", "Repair confidence must be between 0.65 and 1");
+      }
+      recipe.repairThreshold = repairThreshold;
+    }
     recipe.status = "reviewed";
     const key = dedupeKey?.trim().slice(0, 200);
     if (key) recipe.dedupeKey = key;
@@ -209,110 +245,223 @@ export async function reviewRepair(recipeId: string, repairId: string, decision:
   const run = (await loadRuns()).find((r) => r.recipeId === recipeId && r.repairs.some((x) => x.id === repairId));
   const repair = run?.repairs.find((x) => x.id === repairId);
   const recipe = (await load()).find((r) => r.id === recipeId);
-  if (!run || !repair || !recipe) throw new Error("Repair proposal not found");
-  if (decision === "accept" && !repairCanPersist(run.state)) throw new Error("Only repairs from a successful, postcondition-verified run can be accepted");
+  if (!run || !repair || !recipe) throw new TabAgentError("NOT_FOUND", "Repair proposal not found");
+  if (repair.decision === decision) return { repair, recipe };
+  if (repair.decision) throw new TabAgentError("BAD_REQUEST", "This repair proposal has already been reviewed");
+  const step = recipe.steps[repair.step];
+  const original = step?.locator;
+  if (decision === "accept") {
+    if (!repairCanPersist(run.state) || recipe.status !== "reviewed" || !step?.locator ||
+        JSON.stringify(step.locator) !== JSON.stringify(repair.from)) {
+      throw new TabAgentError("BAD_REQUEST", "The proposal must come from a successful verified run and match the current reviewed locator");
+    }
+    step.locator = repair.to;
+  }
   repair.decision = decision;
-  if (decision === "accept" && recipe.steps[repair.step]) recipe.steps[repair.step].locator = repair.to;
-  await save();
-  await saveRuns();
+  try {
+    await chrome.storage.local.set({ workflows: await load(), workflowRuns: await loadRuns() });
+  } catch (error) {
+    delete repair.decision;
+    if (decision === "accept" && step.locator === repair.to) step.locator = original;
+    throw error;
+  }
   return { repair, recipe };
 }
 export async function listWorkflowSchedules() { return (await loadSchedules()).map((s) => ({ ...s, meta: undefined })); }
-export async function scheduleWorkflow(recipeId: string, tabId: number, meta: any, cron: string, timeZone: string, inputs: Record<string, string> = {}) {
-  const recipe = (await load()).find((r) => r.id === recipeId);
-  if (!recipe) throw new Error(`No workflow recipe "${recipeId}"`);
-  if (recipe.status !== "reviewed") throw new Error("Only reviewed recipes can be scheduled");
-  parseCron(cron); new Intl.DateTimeFormat("en-US", { timeZone }).format();
-  const schedule: WorkflowSchedule = { id: crypto.randomUUID(), recipeId, tabId, meta: { id: meta.id, label: meta.label, cap: meta.cap, sites: meta.sites }, inputs, cron, timeZone, enabled: true };
-  schedules = [...await loadSchedules(), schedule]; await saveSchedules();
-  await chrome.alarms.create("tabagent-workflows", { periodInMinutes: 1 });
-  return schedule;
-}
-export async function unscheduleWorkflow(id: string) { schedules = (await loadSchedules()).filter((s) => s.id !== id); await saveSchedules(); }
-/** Invoked from the extension alarm. A missed minute is never replayed (no catch-up). */
-async function recordScheduledBlock(recipeId: string, reasonCode: WorkflowRunReason, reason: string) {
-  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, startedAt: Date.now(), endedAt: Date.now(), state: "blocked", reasonCode, reason, repairs: [] };
-  runs = [...(await loadRuns()).slice(-99), run];
-  await saveRuns();
-  return run;
-}
+const WORKFLOW_ALARM = "tabagent-workflows";
 
-async function runDueSchedulesOnce(now: Date, extensionConnected: boolean) {
-  const minute = Math.floor(now.getTime() / 60_000); const due: WorkflowRun[] = [];
-  for (const s of await loadSchedules()) if (s.enabled && s.lastMinute !== minute && cronMatches(s.cron, now, s.timeZone)) {
-    s.lastMinute = minute;
-    due.push(extensionConnected ? await runWorkflow(s.recipeId, s.tabId, s.meta, s.inputs) : await recordScheduledBlock(s.recipeId, "NO_EXTENSION", "the paired extension bridge is offline"));
+export async function ensureWorkflowAlarm() {
+  if ((await loadSchedules()).some((s) => s.enabled) && !await chrome.alarms.get(WORKFLOW_ALARM)) {
+    const nextMinute = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+    await chrome.alarms.create(WORKFLOW_ALARM, { when: nextMinute, periodInMinutes: 1 });
   }
-  await saveSchedules(); return due;
 }
 
-export function runDueSchedules(now = new Date(), extensionConnected = true) {
-  if (scheduleTick) return scheduleTick;
-  scheduleTick = runDueSchedulesOnce(now, extensionConnected).finally(() => { scheduleTick = null; });
-  return scheduleTick;
-}
-
-async function findRef(tabId: number, url: string, locator: Locator): Promise<{ ref: string; repair?: Locator } | null> {
-  const drv = await driverFor(tabId, url);
-  const by = locator.role ? "role" : locator.label ? "label" : locator.text ? "text" : locator.selector ? "css" : "text";
-  const value = locator.role ?? locator.label ?? locator.text ?? locator.selector ?? locator.name ?? "";
-  let matches = await drv.find({ by, value, ...(locator.role && locator.name ? { name: locator.name } : {}) } as any);
-  if (matches.matches.length === 1) return { ref: matches.matches[0].ref };
-  // find() matches names by substring ("new" also hits "Hacker News"); one exact name is not a repair.
-  const exact = exactNameMatch(locator, matches.matches as { ref: string; name?: string; role?: string }[]);
-  if (exact) return { ref: exact.ref };
-  // Exact role/name lookup failed or is ambiguous. Search only within the original role
-  // before scoring a repair; never broaden to arbitrary controls on the page.
-  if (locator.role) matches = await drv.find({ by: "role", value: locator.role } as any);
-  const candidates = matches.matches.map((m: any) => ({ role: m.role ?? locator.role ?? "", name: m.name ?? "", selector: m.selector ?? "" }));
-  const repaired = chooseLocatorCandidate(locator, candidates);
-  if (!repaired) return null;
-  const hit = matches.matches.find((m: any) => m.name === repaired.name && (m.role ?? "") === repaired.role);
-  return hit ? { ref: hit.ref, repair: repaired } : null;
-}
-
-/** Execute a reviewed, low-risk recipe in an already-owned tab. Every navigated origin is re-authorized. */
-export async function runWorkflow(recipeId: string, tabId: number, meta: any, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
+export async function scheduleWorkflow(recipeId: string, tabId: number, meta: SessionMeta, cron: string, timeZone: string, inputs: Record<string, string> = {}) {
   const recipe = (await load()).find((r) => r.id === recipeId);
-  if (!recipe) throw new Error(`No workflow recipe "${recipeId}"`);
-  const priorRuns = await loadRuns();
-  const resolvedDedupeKey = resolveDedupeKey(recipe.dedupeKey, inputs);
-  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, startedAt: Date.now(), state: "queued", ...(typeof resolvedDedupeKey === "string" ? { dedupeKey: resolvedDedupeKey } : {}), repairs: [] };
-  runs = [...priorRuns.slice(-99), run];
-  const finish = async <T extends Partial<WorkflowRun>>(patch: T) => { Object.assign(run, patch); await saveRuns(); return run; };
-  if (recipe.status !== "reviewed") return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "recipe has not been reviewed in the extension" });
-  if (resolvedDedupeKey === null) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "a required dedupe-key input was not provided", reasonCode: "ASSERTION_FAILED" });
-  if (shouldSkipDuplicate(resolvedDedupeKey, priorRuns.filter((candidate) => candidate.recipeId === recipeId))) return finish({ state: "skipped" as const, endedAt: Date.now(), reason: "a completed run already has this recipe's dedupe key" });
-  run.state = "running";
+  if (!recipe) throw new TabAgentError("NOT_FOUND", "Workflow recipe not found");
+  if (recipe.status !== "reviewed") throw new TabAgentError("BAD_REQUEST", "Only reviewed recipes can be scheduled");
   try {
-    // A scheduled recipe never gains access merely because it remembers a tab id.
-    // The original session must still exist and still own that tab.
-    await resolveTab(await getSession(meta), tabId);
-    for (let i = 0; i < recipe.steps.length; i++) {
+    parseCron(cron);
+    new Intl.DateTimeFormat("en-US", { timeZone }).format();
+    if (/^[+-]/.test(timeZone)) throw new Error("Expected an IANA timezone name");
+  } catch (error) {
+    throw new TabAgentError("BAD_REQUEST", String((error as Error).message));
+  }
+  const storedInputs = Object.fromEntries(Object.entries(inputs).filter(([key]) =>
+    (/^\{\{[A-Z][A-Z0-9_]*\}\}$/.test(key) && recipe.dedupeKey?.includes(key)) || recipe.steps.some((step) => step.value?.kind === "parameter" && step.value.placeholder === key)));
+  const schedule: WorkflowSchedule = { id: crypto.randomUUID(), recipeId, tabId, meta: { id: meta.id, label: meta.label, cap: meta.cap, sites: meta.sites }, inputs: storedInputs, cron, timeZone, enabled: true, createdAt: Date.now() };
+  (await loadSchedules()).push(schedule);
+  await saveSchedules();
+  await ensureWorkflowAlarm();
+  return { ...schedule, meta: undefined };
+}
+
+export async function unscheduleWorkflow(id: string) {
+  const all = await loadSchedules();
+  const schedule = all.find((entry) => entry.id === id);
+  if (!schedule) return;
+  schedule.enabled = false;
+  all.splice(all.indexOf(schedule), 1);
+  await saveSchedules();
+}
+
+async function runDueSchedulesOnce(now: Date, minute: number, connected: () => boolean) {
+  const due = (await loadSchedules()).filter((schedule) => schedule.enabled && (schedule.lastMinute ?? -1) < minute &&
+    now.getTime() >= (schedule.createdAt ?? 0) && cronMatches(schedule.cron, now, schedule.timeZone));
+  if (!due.length) return [];
+  // Claim the nominal minute before launching work. A restarted worker never replays it.
+  for (const schedule of due) schedule.lastMinute = minute;
+  await saveSchedules();
+  return Promise.all(due.filter((schedule) => schedule.enabled).map((schedule) =>
+    runWorkflow(schedule.recipeId, schedule.tabId, schedule.meta, schedule.inputs, { connected, scheduleId: schedule.id })));
+}
+
+export function runDueSchedules(now = new Date(), connected: boolean | (() => boolean) = runtime.connected) {
+  const minute = Math.floor(now.getTime() / 60_000);
+  const pending = scheduleTicks.get(minute);
+  if (pending) return pending;
+  const checkConnection = typeof connected === "function" ? connected : () => connected;
+  const available = checkConnection();
+  const tick = runDueSchedulesOnce(now, minute, () => available && checkConnection())
+    .finally(() => { scheduleTicks.delete(minute); });
+  scheduleTicks.set(minute, tick);
+  return tick;
+}
+
+type LiveTarget = LocatorCandidate & { ref: string; compatible: boolean; selectorMatches: boolean; reason: WorkflowRunReason | null; url: string; destination?: string };
+
+async function findTarget(drv: Driver, step: WorkflowStep, threshold: number | undefined) {
+  const locator = step.locator!;
+  const by = locator.role ? "role" : locator.label ? "label" : locator.text ? "text" : locator.selector ? "css" : "text";
+  const value = locator.role || locator.label || locator.text || locator.selector || locator.name;
+  if (!value) return null;
+  const inspect = async (name?: string) => {
+    const result = await drv.find({ by, value, name });
+    if (result.truncated) return null;
+    return Promise.all(result.matches.filter((match) => !match.hidden).map(async ({ ref }) =>
+      ({ ...await drv.call("workflowTarget", [step.kind, locator.selector], { ref }), ref }) as LiveTarget));
+  };
+  const narrow = await inspect(locator.role ? locator.name : undefined);
+  if (!narrow) return null;
+  const exact = (locator.name || locator.label || locator.text)
+    ? exactNameMatch(locator, narrow)
+    : narrow.length === 1 ? narrow[0] : null;
+  if ((exact?.compatible || exact?.reason) && (!locator.selector || exact.selectorMatches)) return { target: exact };
+  if (!locator.role) return null;
+  const candidates = locator.name ? await inspect() : narrow;
+  if (!candidates) return null;
+  const repaired = chooseLocatorCandidate(locator, candidates.filter((candidate) => candidate.compatible || candidate.reason), threshold);
+  if (!repaired || (!repaired.compatible && !repaired.reason)) return null;
+  const { role, name, text, selector, context, fingerprint } = repaired;
+  return { target: repaired, repair: { role, name, text, selector, context, fingerprint } };
+}
+
+/** Execute a reviewed recipe inside the original session's already-owned tab. */
+export async function runWorkflow(recipeId: string, tabId: number, meta: SessionMeta, inputs: Record<string, string> = {}, options: { connected?: () => boolean; scheduleId?: string; assertActive?: () => void } = {}): Promise<WorkflowRun> {
+  const { connected = runtime.connected, scheduleId, assertActive } = options;
+  const history = await loadRuns();
+  const stored = (await load()).find((r) => r.id === recipeId);
+  const recipe = stored ? structuredClone(stored) : undefined;
+  const dedupeKey = resolveDedupeKey(recipe?.dedupeKey, inputs);
+  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, startedAt: Date.now(), state: "queued", scheduleId, ...(typeof dedupeKey === "string" ? { dedupeKey } : {}), repairs: [] };
+  history.push(run);
+  const persist = async () => {
+    await saveRuns();
+    runtime.audit(run);
+    return run;
+  };
+  const finish = (state: RunState, reason?: string, reasonCode?: WorkflowRunReason) => {
+    Object.assign(run, { state, endedAt: Date.now(), reason, reasonCode });
+    return persist();
+  };
+  const block = (code: WorkflowRunReason, reason: string) => finish("blocked", reason, code);
+  await persist();
+  if (!connected()) return block("NO_EXTENSION", "the paired extension bridge is offline");
+  if (!recipe || recipe.status !== "reviewed") return block("POLICY_DENIED", "recipe has not been reviewed in the extension");
+  if (dedupeKey === null) return block("ASSERTION_FAILED", "a required dedupe-key input was not provided");
+  if (shouldSkipDuplicate(dedupeKey, history.filter((candidate) => candidate.recipeId === recipeId))) return finish("skipped", "a completed run already has this recipe's dedupe key");
+  if (recipe.steps.some((step) => step.value?.kind === "parameter" && resolveReplayInput(step.value, inputs) == null)) {
+    return block("ASSERTION_FAILED", "a required replay input was not provided");
+  }
+  if (recipe.steps.some((step) => step.kind === "download") && !runtime.canHash()) return block("POLICY_DENIED", "the paired bridge cannot verify download artifacts");
+  const key = dedupeKey ? JSON.stringify([recipeId, dedupeKey]) : undefined;
+  if (activeTabs.has(tabId) || (key && activeKeys.has(key))) return block("POLICY_DENIED", "another workflow is in progress for this tab or dedupe key");
+  activeTabs.add(tabId);
+  if (key) activeKeys.add(key);
+
+  const remaining = (limit: number) => Math.max(1, Math.min(limit, run.startedAt + TIMEOUTS.max - Date.now()));
+  const assertRunning = async () => {
+    assertActive?.();
+    if (Date.now() - run.startedAt >= TIMEOUTS.max) throw new TabAgentError("TIMEOUT", "workflow reached its execution deadline");
+    if (!connected()) throw new TabAgentError("NO_EXTENSION", "the paired extension bridge disconnected");
+    if (await isPaused()) throw new TabAgentError("KILLED", "the user paused browser automation");
+    await restoreSessions();
+    const session = sessionById(meta.id);
+    if (!session) throw new TabAgentError("PERMISSION_DENIED", "the workflow no longer has an active session");
+    await resolveTab(session, tabId);
+    return session.meta;
+  };
+  const authorizeUrl = async (url: string) => {
+    const current = await assertRunning();
+    if (current.cap !== meta.cap || JSON.stringify(current.sites) !== JSON.stringify(meta.sites)) {
+      await requireSite(meta, url, "act", "workflow.run", "replay a reviewed workflow");
+    }
+    await requireSite(current, url, "act", "workflow.run", "replay a reviewed workflow");
+    await assertRunning();
+  };
+  const proposals: WorkflowRun["repairs"] = [];
+  const usedDownloads = new Set<number>();
+  const execute = async () => {
+    run.state = "running";
+    await persist();
+    await assertRunning();
+    for (const [i, step] of recipe.steps.entries()) {
       run.step = i;
-      const step = recipe.steps[i];
-      const blocked = replayBlockReason(step);
-      if (blocked) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: ${blocked}`, reasonCode: replayBlockCode(step) ?? "SENSITIVE_ACTION" });
+      const blocked = replayBlock(step);
+      if (blocked) return block(blocked.code, `step ${i + 1}: ${blocked.reason}`);
       const tab = await chrome.tabs.get(tabId);
-      const url = tab.pendingUrl || tab.url || "";
+      if (tab.pendingUrl && tab.pendingUrl !== tab.url) {
+        return block(workflowUrlBlock(tab.pendingUrl) ?? "POLICY_DENIED", "a navigation is already in progress");
+      }
+      const url = tab.url ?? "";
       if (step.kind === "navigate") {
-        await requireSite(meta, step.url!, "act", "workflow.run", `replay workflow navigation to ${step.url}`);
-        await (await driverFor(tabId, step.url!)).navigate(step.url!, "load", 30_000);
+        if (/^https?:/i.test(url)) {
+          await authorizeUrl(url);
+          const reason = await (await driverFor(tabId, url)).call("workflowPage", []);
+          if (reason) return block(reason, "current page requires authentication or is restricted");
+        }
+        await authorizeUrl(step.url!);
+        await assertRunning();
+        await (await driverFor(tabId, step.url!)).navigate(step.url!, "load", remaining(30_000));
         continue;
       }
-      await requireSite(meta, url, "act", "workflow.run", `replay workflow step ${i + 1}`);
+      const restricted = workflowUrlBlock(url);
+      if (restricted) return block(restricted, "current page is restricted");
+      if (step.url && new URL(step.url).origin !== new URL(url).origin) {
+        return block("POLICY_DENIED", "the current origin differs from the reviewed step origin");
+      }
+      await authorizeUrl(url);
+      const drv = await driverFor(tabId, url);
+      const pageReason = await drv.call("workflowPage", []);
+      if (pageReason) return block(pageReason, "current page requires authentication or is restricted");
       if (step.kind === "download") {
-        const timeout = Math.min(Math.max(1, step.timeoutMs ?? 30_000), 120_000);
-        const output = await downloadAfter(meta.id, run.startedAt, timeout);
-        const filename = typeof output?.filename === "string" ? output.filename : "";
-        const extension = filename.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase();
+        const timeout = remaining(step.timeoutMs ?? 30_000);
         const expected = step.download!;
-        if (!output || (expected.extension && extension !== expected.extension) || (expected.mime && output.mime !== expected.mime)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: expected download artifact did not arrive`, reasonCode: "ASSERTION_FAILED" });
+        const output = await downloadAfter(meta.id, tabId, run.startedAt, timeout, (item) => {
+          const extension = item.filename.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase();
+          return !usedDownloads.has(item.id) && (!expected.extension || extension === expected.extension) &&
+            (!expected.mime || item.mime === expected.mime);
+        });
+        await assertRunning();
+        if (!output) return block("ASSERTION_FAILED", `step ${i + 1}: expected download artifact did not arrive`);
+        usedDownloads.add(output.id);
+        const sha256 = await hashWorkflowDownload(output.filename, output.bytes, remaining(30_000));
+        (run.artifacts ??= []).push({ id: output.id, sha256, mime: output.mime, bytes: output.bytes });
         continue;
       }
       if (step.kind === "wait") {
-        const timeout = Math.min(Math.max(1, step.timeoutMs ?? 30_000), 120_000);
-        const drv = await driverFor(tabId, url);
+        const timeout = remaining(step.timeoutMs ?? 30_000);
         const clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
         let ok = false;
         if (step.waitFor === "load") ok = await drv.waitLoad(timeout);
@@ -320,35 +469,67 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
         else if (step.waitFor === "selector") ok = await pollUntil(async () => !!(await drv.call("waitSelector", [step.waitValue])), timeout, clock);
         else if (step.waitFor === "text") ok = await pollUntil(async () => !!(await drv.call("waitText", [step.waitValue])), timeout, clock);
         else if (step.waitFor === "url") ok = await pollUntil(async () => urlMatcher(step.waitValue ?? "")(await drv.currentUrl()), timeout, clock);
-        if (!ok) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: wait condition did not complete`, reasonCode: "ASSERTION_FAILED" });
+        await assertRunning();
+        if (!ok) return block("ASSERTION_FAILED", `step ${i + 1}: wait condition did not complete`);
         continue;
       }
-      const found = step.locator ? await findRef(tabId, url, step.locator) : null;
-      if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check" || (step.kind === "press" && step.locator)) && !found) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: target was missing or ambiguous`, reasonCode: "AMBIGUOUS_TARGET" });
-      if (found?.repair && step.locator) run.repairs.push({ id: crypto.randomUUID(), step: i, from: step.locator, to: found.repair });
-      const drv = await driverFor(tabId, url);
-      if (step.kind === "click") await drv.click(found!.ref);
+      const found = step.locator ? await findTarget(drv, step, recipe.repairThreshold) : null;
+      if (step.locator && !found) return block("AMBIGUOUS_TARGET", `step ${i + 1}: target was missing or ambiguous`);
+      if (found?.target.reason) return block(found.target.reason, `step ${i + 1}: live target is restricted`);
+      if (found?.repair && !recipe.assertions?.length && !recipe.steps.slice(i + 1).some((next) => next.kind === "download" || (next.kind === "wait" && ["selector", "text", "url"].includes(next.waitFor ?? "")))) {
+        return block("ASSERTION_FAILED", `step ${i + 1}: a repaired target requires a reviewed postcondition`);
+      }
+      const ref = found?.target.ref;
+      if (found) {
+        await authorizeUrl(found.target.url);
+        if (found.target.destination) await authorizeUrl(found.target.destination);
+        await assertRunning();
+        const targetPageReason = await drv.call("workflowPage", [], { ref });
+        if (targetPageReason) return block(targetPageReason, `step ${i + 1}: target page is restricted`);
+        const live = await drv.call("workflowTarget", [step.kind, step.locator?.selector], { ref }) as LiveTarget;
+        if (live.reason) return block(live.reason, `step ${i + 1}: live target is restricted`);
+        if (!live.compatible || (["role", "name", "text", "context", "fingerprint", "selector", "url", "destination"] as const).some((field) => live[field] !== found.target[field])) {
+          return block("AMBIGUOUS_TARGET", `step ${i + 1}: target changed before the action`);
+        }
+      } else await assertRunning();
+      if (step.kind === "click") await drv.click(ref!);
       else if (step.kind === "input") {
-        const value = resolveReplayInput(step.value!, inputs);
-        if (value == null) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: required input parameter was not provided`, reasonCode: "ASSERTION_FAILED" });
-        await drv.fill(found!.ref, value);
-      }
-      else if (step.kind === "select") await drv.call("selectOptions", [step.options!], { ref: found!.ref });
-      else if (step.kind === "check") await setCheckState(drv, found!.ref, step.checked !== false);
+        const value = resolveReplayInput(step.value, inputs);
+        if (value == null) return block("ASSERTION_FAILED", `step ${i + 1}: required input parameter was not provided`);
+        await drv.fill(ref!, value);
+      } else if (step.kind === "select") await drv.call("selectOptions", [step.options!], { ref });
+      else if (step.kind === "check") await setCheckState(drv, ref!, step.checked !== false);
       else if (step.kind === "press") {
-        if (found) await drv.focus(found.ref, true);
+        await drv.focus(ref!, true);
+        await assertRunning();
         await drv.press(step.key ?? "");
-      }
-      else if (step.kind === "scroll") await drv.scroll(found?.ref, step.dx ?? 0, step.dy ?? 0);
+      } else if (step.kind === "scroll") await drv.scroll(ref, step.dx ?? 0, step.dy ?? 0);
+      if (found?.repair && step.locator) proposals.push({ id: crypto.randomUUID(), step: i, from: step.locator, to: found.repair });
     }
-    const finalTab = await chrome.tabs.get(tabId);
-    const finalUrl = finalTab.pendingUrl || finalTab.url || "";
-    if (!assertionsPass(recipe.assertions, finalUrl)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "one or more reviewed postconditions did not pass", reasonCode: "ASSERTION_FAILED" });
-    return finish({ state: "succeeded" as const, endedAt: Date.now() });
+    await assertRunning();
+    const finalUrl = (await chrome.tabs.get(tabId)).url ?? "";
+    const restricted = workflowUrlBlock(finalUrl);
+    if (restricted) return block(restricted, "final page is restricted");
+    await authorizeUrl(finalUrl);
+    const reason = await (await driverFor(tabId, finalUrl)).call("workflowPage", []);
+    if (reason) return block(reason, "final page requires authentication or is restricted");
+    if (!assertionsPass(recipe.assertions, finalUrl)) return block("ASSERTION_FAILED", "one or more reviewed postconditions did not pass");
+    run.repairs = proposals;
+    return finish("succeeded");
+  };
+  try {
+    return await withTabLock(tabId, execute);
   } catch (e) {
-    const reason = String((e as Error).message ?? e).slice(0, 300);
-    const reasonCode: WorkflowRunReason | undefined = /sign.?in|auth|mfa|passkey/i.test(reason) ? "AUTH_REQUIRED" : /permission|deny|scope/i.test(reason) ? "POLICY_DENIED" : undefined;
-    return finish({ state: reasonCode ? "blocked" as const : "failed" as const, endedAt: Date.now(), reason, ...(reasonCode ? { reasonCode } : {}) });
+    const code = (e as { code?: unknown } | null)?.code;
+    if (code === "NO_EXTENSION") return block("NO_EXTENSION", "the paired extension bridge disconnected");
+    if (code === "KILLED") return finish("cancelled", "the user paused browser automation");
+    if (code && ["PERMISSION_DENIED", "UNAUTHORIZED", "TAB_BUSY", "NOT_FOUND", "PROMPT_TIMEOUT"].includes(String(code))) return block("POLICY_DENIED", "workflow session or site access was denied");
+    if (code === "TIMEOUT") return finish("failed", "workflow reached its execution deadline");
+    if (code === "REF_STALE") return block("AMBIGUOUS_TARGET", "the workflow target changed before the action");
+    return finish("failed", "workflow step could not complete");
+  } finally {
+    activeTabs.delete(tabId);
+    if (key) activeKeys.delete(key);
   }
 }
 
