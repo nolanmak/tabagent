@@ -5,7 +5,7 @@ import { TabAgentError, type ToolDef } from "@tabagent/protocol";
 export type Flags = Record<string, string | boolean>;
 
 /** Flags that configure the CLI itself, never tool params. */
-export const CLI_FLAGS = ["json", "raw", "out", "session", "port"] as const;
+export const CLI_FLAGS = ["json", "raw", "out", "session", "port", "browser"] as const;
 
 export function parseFlags(args: string[]): { f: Flags; rest: string[] } {
   const f: Flags = {};
