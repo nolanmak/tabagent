@@ -20,3 +20,7 @@ Install the usage skill too: `npx -y @nolmak/tabagent skill install --claude --c
 initializes an MCP session and lists tools, so a config that stops working fails CI.
 
 Claude Desktop is not listed because nobody has run it yet (#23).
+
+## Scheduled workflow examples
+
+- [Daily friends briefing](daily-friends-briefing.md)
