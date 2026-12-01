@@ -95,6 +95,19 @@ TabAgent tracks navigations and frame loads in session tabs to report what an ac
 example "this click navigated to …"), to wait for page loads, to invalidate element references when
 a document is replaced, and to keep popups opened by a session tab inside that session.
 
+### `identity`
+
+Optional; never requested at install. When several Chrome profiles are connected to one TabAgent bridge,
+the user can click "Use my Chrome account email" in the side panel so this profile is named by its
+signed-in account instead of a typed label. Only `chrome.identity.getProfileUserInfo` is used; no OAuth
+token is ever requested. "Stop using email" removes the permission again.
+
+### `identity.email`
+
+Optional, requested together with `identity` by the same side-panel click, because
+`getProfileUserInfo` returns the email only with it. The email is sent to the local bridge as the
+profile's display name and stored in the bridge's config on the same machine; it never leaves it.
+
 ## Host permissions
 
 ### `<all_urls>`

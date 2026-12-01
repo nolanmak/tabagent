@@ -98,6 +98,11 @@ export class TranscriptWatchers {
     for (const id of [...this.watches.keys()]) this.unwatch(id);
   }
 
+  /** Multi-profile: stop only the watches a browser that left opened (they push through its `send`). */
+  stopFor(send: (m: AgentEntries) => void) {
+    for (const [id, w] of [...this.watches]) if (w.send === send) this.unwatch(id);
+  }
+
   /** Begin at the end of the last complete line, so only lines written from now on are pushed. */
   private async startAt(w: Watch, path: string | null) {
     w.path = path;

@@ -841,3 +841,5 @@ input.rename-input { flex: 1 1 auto; min-width: 0; width: 100%; font-size: var(-
 .session-summary.editing { flex: 1 1 auto; }
 .session-text { min-width: 0; }
 .session-meta { overflow-wrap: anywhere; }
+/* Multi-profile: this Chrome profile's name, shown only while several profiles are connected. */
+.profile-tag { display: inline-block; margin-left: 4px; padding: 0 6px; border: 1px solid currentColor; border-radius: 8px; font-size: 11px; opacity: 0.75; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }

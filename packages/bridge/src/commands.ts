@@ -481,9 +481,13 @@ export function helpText(): string {
 
 Usage:
   tabagent serve [--port N]            Run the bridge (prints a pairing code)
-  tabagent mcp [--profile core,dev]    MCP stdio server; proxies to the bridge, starting one in the background if needed
-  tabagent pair                        Mint a new pairing code on the running bridge
-  tabagent status                      Bridge + extension status (and the pairing code when unpaired)
+  tabagent mcp [--profile core,dev] [--browser <name>]
+                                       MCP stdio server; proxies to the bridge, starting one in the background if needed.
+                                       --browser (or TABAGENT_BROWSER) picks the Chrome profile for the whole session
+  tabagent pair                        Mint a new pairing code on the running bridge (one per Chrome profile)
+  tabagent status                      Bridge status, every connected Chrome profile (and the pairing code when unpaired)
+  tabagent profiles [list] | default <name|id> | default --clear
+                                       Chrome profiles paired with this bridge, and the default for new sessions
   tabagent tools [--profile P]         List tools (profiles: ${PROFILES.join(", ")})
   tabagent token create --name N [--caps read|act|full] [--sites a.com,*.b.com] [--auto-captcha]
   tabagent token list | revoke <name> | auto-captcha <name> on|off
@@ -606,4 +610,60 @@ export async function approveCommand(pos: string[], f: Flags, d: ApproveDeps): P
   if (r?.ok) return ok([`${answerLabel(answer as PromptAnswer, p.alwaysLabel)}: ${p.title}`, "Confirmed with Touch ID or your password."]);
   if (r?.outcome === "already_answered") return fail(`Already answered${r.by ? ` (${r.by === "panel" ? "in the side panel" : r.by === "phone" ? "on the phone page" : "with tabagent approve"})` : ""}; nothing changed.`);
   return fail(r?.error?.message ?? OUTCOME_TEXT[r?.outcome] ?? "The answer was not applied.");
+}
+
+// ---------------------------------------------------------------------------
+// Several Chrome profiles (docs/specs/multi-profile.md): `tabagent status` and `tabagent profiles`
+// ---------------------------------------------------------------------------
+interface BrowserRow {
+  id: string;
+  name: string;
+  connected: boolean;
+  isDefault: boolean;
+  tabCount: number | null;
+}
+
+/** One line per Chrome profile: name, short id, state, tabs, default. */
+function browserLines(browsers: BrowserRow[]): string[] {
+  const w = Math.max(...browsers.map((b) => b.name.length), 4);
+  return browsers.map((b) => {
+    const state = b.connected ? `connected${b.tabCount != null ? `, ${b.tabCount} tab${b.tabCount === 1 ? "" : "s"}` : ""}` : "not connected";
+    return `  ${b.isDefault ? "*" : " "} ${b.name.padEnd(w)}  ${b.id.slice(0, 8).padEnd(8)}  ${state}${b.isDefault ? ", default" : ""}`;
+  });
+}
+
+/** `tabagent status` body from GET /v1/status. With at most one browser it reads exactly as before (D5). */
+export function statusLines(s: Record<string, any>, port: number): string[] {
+  const out = [`Bridge: running v${s.bridgeVersion} (protocol ${s.protocolVersion}) on 127.0.0.1:${port}`];
+  const browsers: BrowserRow[] = Array.isArray(s.browsers) ? s.browsers : [];
+  if (browsers.length > 1) {
+    out.push(`Chrome profiles: ${browsers.filter((b) => b.connected).length} connected${s.paired ? "" : " — not paired yet"}`);
+    out.push(...browserLines(browsers));
+  } else out.push(`Extension: ${s.extension ? `connected (v${s.extensionVersion})` : "NOT connected"}${s.paired ? "" : " — not paired yet"}`);
+  if (!s.extension) out.push(s.pairCode ? `Pairing code: ${s.pairCode}  (enter it in the TabAgent side panel)` : "No valid pairing code; run `tabagent pair`.");
+  out.push(`Sessions: ${s.mcpSessions} MCP-HTTP, ${s.restSessions} REST/stdio`);
+  return out;
+}
+
+export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
+
+/** `tabagent profiles [list] | default <name|id> | default --clear`. */
+export async function profilesCommand(rest: string[], f: Flags, api: Api): Promise<Out> {
+  const sub = rest[0] ?? "list";
+  if (sub === "list") {
+    const r = await api("/v1/browsers");
+    if (!r?.ok) return fail(`${r?.error?.code ?? "INTERNAL"}: ${r?.error?.message ?? "Could not list Chrome profiles"}`);
+    if (!r.browsers.length) return ok(["No Chrome profile has connected yet. Pair one: open the TabAgent side panel and enter the code from `tabagent pair`."]);
+    return ok([...browserLines(r.browsers), "", "* = default for sessions that name no profile (`tabagent profiles default <name>`)."]);
+  }
+  if (sub === "default") {
+    const want = f.clear ? null : rest[1];
+    if (want === undefined) return fail("Usage: tabagent profiles default <name|id> | default --clear");
+    const r = await api("/v1/browsers/default", "POST", { browser: want });
+    if (!r?.ok) return fail(`${r?.error?.code ?? "INTERNAL"}: ${r?.error?.message ?? "Could not set the default"}`);
+    if (!r.defaultBrowser) return ok(["No default Chrome profile: new sessions use the first connected one."]);
+    const b = (r.browsers as BrowserRow[]).find((x) => x.id === r.defaultBrowser);
+    return ok([`Default Chrome profile: ${b?.name ?? r.defaultBrowser} (${String(r.defaultBrowser).slice(0, 8)}). Sessions already bound keep their profile.`]);
+  }
+  return fail("Usage: tabagent profiles [list] | default <name|id> | default --clear");
 }

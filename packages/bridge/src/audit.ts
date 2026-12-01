@@ -14,6 +14,13 @@ export interface Caller {
   /** Session label (token name, clientInfo.name or "local"). */
   caller: string;
   session?: string;
+  /** Multi-profile (D4): the Chrome profile the call or event belongs to. */
+  browser?: { id: string; name: string };
+}
+
+/** D4: `browserId` / `browserName` audit fields, when the caller names a browser. */
+function browserFields(who?: Caller): Record<string, string> {
+  return who?.browser ? { browserId: who.browser.id, browserName: who.browser.name } : {};
 }
 
 export class AuditWriter {
@@ -43,7 +50,7 @@ export class AuditWriter {
     }
     const a: AuditRecord = r.data;
     const extra = this.stamp?.(who, a);
-    this.write({ ts: this.now().toISOString(), caller: who.caller, ...(who.session ? { session: who.session } : {}), ...a, ...extra });
+    this.write({ ts: this.now().toISOString(), caller: who.caller, ...(who.session ? { session: who.session } : {}), ...browserFields(who), ...a, ...extra });
   }
 
   /** Bridge-built record for calls that never reached the extension (or a legacy extension). No params. */
@@ -54,6 +61,7 @@ export class AuditWriter {
       ts: this.now().toISOString(),
       caller: who.caller,
       ...(who.session ? { session: who.session } : {}),
+      ...browserFields(who),
       tool,
       origin: null,
       outcome,
@@ -67,7 +75,7 @@ export class AuditWriter {
 
   /** prompt, decision, killed, resumed, session.ended (D20), settings.changed (YOLO / devAllowSensitive toggles). */
   event(event: string, data: Record<string, unknown> | undefined, who?: Caller): void {
-    this.write({ ts: this.now().toISOString(), event, ...(who ? { caller: who.caller } : {}), ...(data ? { data } : {}) });
+    this.write({ ts: this.now().toISOString(), event, ...(who ? { caller: who.caller } : {}), ...browserFields(who), ...(data ? { data } : {}) });
   }
 
   private write(obj: Record<string, unknown>) {

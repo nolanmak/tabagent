@@ -343,7 +343,8 @@ describe("events (D20)", () => {
     for (const ev of ["prompt", "decision", "killed", "resumed"]) e.send({ type: "event", event: ev, data: { origin: "http://a.test" } });
     e.send({ type: "ping" });
     await e.next("pong");
-    const log = readFileSync(join(home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    // Connection events (multi-profile D4) are audited too; this test is about the extension's own events.
+    const log = readFileSync(join(home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => !String(l.event).startsWith("browser."));
     expect(log.map((l) => l.event)).toEqual(["prompt", "decision", "killed", "resumed"]);
     expect(log[0].data).toEqual({ origin: "http://a.test" });
     e.close();

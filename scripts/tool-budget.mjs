@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // #30 tool budget gate. A token is ceil(chars / 4) (D23) of the JSON that MCP tools/list returns.
-// Gates: core <= 2000, full <= 8000. The skill (SKILL.md) has a 1500 soft cap: reported, not gated.
+// Gates: core <= 2100 (2000 until multi-profile added the browsers tool, docs/specs/multi-profile.md), full <= 8000. The skill (SKILL.md) has a 1500 soft cap: reported, not gated.
 //
 //   node scripts/tool-budget.mjs                       # real tools/list from the built bridge
 //   node scripts/tool-budget.mjs --fixture core=a.json  # use a saved tools/list JSON for a profile (tests)
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = join(ROOT, "packages/bridge/dist/cli.js");
-export const BUDGETS = { core: 2000, full: 8000 };
+export const BUDGETS = { core: 2100, full: 8000 };
 export const SKILL_SOFT_CAP = 1500;
 export const tokens = (s) => Math.ceil(s.length / 4);
 

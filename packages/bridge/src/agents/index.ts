@@ -34,8 +34,16 @@ import { TranscriptWatchers } from "./watch";
 export interface AgentsOpts extends DiscoveryOpts {
   /** AD15 audit sink (the daemon's AuditWriter). */
   audit?: { event(event: string, data: Record<string, unknown>, who?: { caller: string }): void };
-  /** Delivers later agent.status events to whichever extension socket is current. */
-  sendToExt?: (m: BridgeToExt) => void;
+  /**
+   * Delivers later agent.status / agent.release events. Multi-profile: with `browserId` only to that browser
+   * (a released tab id means something only there); without it to every connected browser.
+   */
+  sendToExt?: (m: BridgeToExt, browserId?: string) => void;
+  /**
+   * Multi-profile (D2, D3): may a tab of `browserId` be granted into `sessionId`? The daemon binds an unbound
+   * session to that browser and refuses a session bound to another one. Absent = always (single browser).
+   */
+  bindForGrant?: (sessionId: string, browserId: string) => boolean;
   spawnTimeoutMs?: number;
   queueTimeoutMs?: number;
   queuePollMs?: number;
@@ -71,6 +79,8 @@ const LATE_GRANT_MS = 60_000;
 export interface GrantResult {
   audit: GrantAudit;
   added: boolean;
+  /** Multi-profile: the browser whose tab was granted; a release goes only there. */
+  browserId?: string;
 }
 
 /** One piggybacked message waiting for its session's next successful tool result (AD8). */
@@ -166,19 +176,22 @@ export class AgentsBridge {
     if (state === "expired" && m.grant) this.release(m.grant);
   }
 
-  private release(g: GrantResult, send: Send | undefined = this.o.sendToExt) {
-    if (g.audit.ok && g.added) send?.({ type: "agent.release", sessionId: g.audit.sessionId, tabId: g.audit.tabId });
+  private release(g: GrantResult, send?: Send) {
+    if (!g.audit.ok || !g.added) return;
+    const m: BridgeToExt = { type: "agent.release", sessionId: g.audit.sessionId, tabId: g.audit.tabId };
+    if (send) send(m);
+    else this.o.sendToExt?.(m, g.browserId);
   }
 
   /** Returns true when the message was an agents.* / agent.* message (handled or dropped). */
-  onExtMessage(msg: unknown, send: Send): boolean {
+  onExtMessage(msg: unknown, send: Send, browserId?: string): boolean {
     const type = (msg as { type?: unknown } | null)?.type;
     if (type === "agents.list") {
       this.onList(msg, send);
       return true;
     }
     if (type === "agent.send") {
-      void this.onSend(msg, send);
+      void this.onSend(msg, send, browserId);
       return true;
     }
     if (type === "agent.granted") {
@@ -203,8 +216,9 @@ export class AgentsBridge {
   }
 
   /** The extension socket closed: nobody is left to push chat entries to. */
-  onExtGone() {
-    this.transcripts.stopAll();
+  onExtGone(send?: Send) {
+    if (send) this.transcripts.stopFor(send);
+    else this.transcripts.stopAll();
   }
 
   /**
@@ -276,7 +290,7 @@ export class AgentsBridge {
   }
 
   /** §6. Always replies agent.sent once the request carries a requestId, then audits (AD15). */
-  private async onSend(msg: unknown, send: Send) {
+  private async onSend(msg: unknown, send: Send, browserId?: string) {
     const parsed = AgentSendSchema.safeParse(msg);
     if (!parsed.success) {
       const raw = msg as { requestId?: unknown; agentId?: unknown };
@@ -289,14 +303,14 @@ export class AgentsBridge {
     let out: Outcome;
     try {
       agent = await this.discovery.resolve(req.agentId);
-      out = await this.deliver(req, agent, send);
+      out = await this.deliver(req, agent, send, browserId);
     } catch (e) {
       out = { route: "none", state: "failed", code: "AGENT_GONE", detail: (e as Error).message };
     }
     this.finish(send, req, agent, out);
   }
 
-  private async deliver(req: AgentSend, agent: Agent | null, send: Send): Promise<Outcome> {
+  private async deliver(req: AgentSend, agent: Agent | null, send: Send, browserId?: string): Promise<Outcome> {
     // 1. Fresh re-resolution (AD3).
     if (!agent) return { route: "none", state: "failed", code: "AGENT_GONE", detail: "That agent is no longer running" };
     // 2. Route (AD6), from the fresh link.
@@ -312,7 +326,7 @@ export class AgentsBridge {
     // A full hold queue fails before any tab is granted.
     if (route === "piggyback" && this.held.count(stream!.key) >= this.held.max) return full;
     // 4. Tab grant (AD11): canDriveTab targets only; the message waits for agent.granted (or the timeout).
-    const grant = await this.tabGrant(req, route, stream, send);
+    const grant = await this.tabGrant(req, route, stream, send, browserId);
     const tabNote = grant && !grant.audit.ok ? { detail: `tab not shared: ${grant.audit.code}` } : {};
     // 5. Compose (AD12): the with-tab template only when the grant succeeded.
     const text = composeAgentMessage(req, { grant: grant?.audit.ok ? { tabId: grant.audit.tabId } : null });
@@ -379,11 +393,13 @@ export class AgentsBridge {
    * a route that reaches that agent's own session: send agent.grant {requestId, meta, tabId} and wait up to
    * the grant timeout for agent.granted. null means no grant was asked for (the no-tab template, no note).
    */
-  private async tabGrant(req: AgentSend, route: AgentRoute, stream: InboxStream | undefined, send: Send): Promise<GrantResult | null> {
+  private async tabGrant(req: AgentSend, route: AgentRoute, stream: InboxStream | undefined, send: Send, browserId?: string): Promise<GrantResult | null> {
     if (!req.includeTab || req.tabId == null || !stream?.meta || (route !== "piggyback" && route !== "channel") || !profileCanDriveTab(stream.profile)) return null;
     const { requestId } = req;
     const tabId = req.tabId;
     const sessionId = stream.meta.id;
+    // D2/D3: a tab from one Chrome profile never goes into a session bound to another.
+    if (browserId && this.o.bindForGrant && !this.o.bindForGrant(sessionId, browserId)) return { audit: { sessionId, tabId, ok: false, code: "OTHER_PROFILE" }, added: false };
     const reply = await new Promise<AgentGranted | null>((resolve) => {
       const timer = setTimeout(() => done(null), this.o.grantTimeoutMs ?? GRANT_TIMEOUT_MS);
       timer.unref?.();
@@ -402,7 +418,7 @@ export class AgentsBridge {
       return { audit: { sessionId, tabId, ok: false, code: "TIMEOUT" }, added: false };
     }
     if (!reply.ok) return { audit: { sessionId, tabId, ok: false, code: reply.code ?? "FAILED" }, added: false };
-    return { audit: { sessionId, tabId, ok: true }, added: reply.added === true };
+    return { audit: { sessionId, tabId, ok: true }, added: reply.added === true, ...(browserId ? { browserId } : {}) };
   }
 
   private finish(send: Send, req: { requestId: string; agentId: string }, agent: Agent | null, out: Outcome) {

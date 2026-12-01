@@ -13,7 +13,7 @@ import { buildMcpServer, channelPushHandler } from "./mcp";
 import { findAgentPid, readPs } from "./agents/ancestry";
 import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
-import { approveCommand, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, sessionsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
+import { approveCommand, profilesCommand, statusLines, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, sessionsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
 import { setupCommand } from "./setup";
 import { AuditWriter } from "./audit";
 import { recordingsS3Command } from "./recordings/s3-cli";
@@ -92,7 +92,9 @@ async function cmdMcp(f: Flags) {
     if (s?.ok && !s.extension && s.pairCode) log(`TabAgent pairing code: ${s.pairCode}  (enter it in the TabAgent side panel; \`tabagent status\` shows it again)`);
   }
 
-  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(client ? { "x-tabagent-client": client } : {}), ...run });
+  // Multi-profile MP3: the Chrome profile for this whole session (`--profile` already picks the tool set).
+  const browser = typeof f.browser === "string" ? f.browser : (process.env.TABAGENT_BROWSER ?? "");
+  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(client ? { "x-tabagent-client": client } : {}), ...(browser ? { "x-tabagent-browser": browser } : {}), ...run });
   const call = async (tool: string, params: Record<string, unknown>): Promise<OutputResponse> => {
     let r = await restCall({ port: cfg.port, token, headers: headers() }, tool, params);
     if (!r.ok && r.error?.code === "NO_EXTENSION" && /Cannot reach/.test(r.error.message)) {
@@ -165,10 +167,13 @@ async function cmdStatus(f: Flags) {
     process.exit(1);
   }
   const s = await api(cfg.port, cfg.secret, "/v1/status");
-  console.log(`Bridge: running v${s.bridgeVersion} (protocol ${s.protocolVersion}) on 127.0.0.1:${cfg.port}`);
-  console.log(`Extension: ${s.extension ? `connected (v${s.extensionVersion})` : "NOT connected"}${s.paired ? "" : " — not paired yet"}`);
-  if (!s.extension) console.log(s.pairCode ? `Pairing code: ${s.pairCode}  (enter it in the TabAgent side panel)` : "No valid pairing code; run `tabagent pair`.");
-  console.log(`Sessions: ${s.mcpSessions} MCP-HTTP, ${s.restSessions} REST/stdio`);
+  for (const l of statusLines(s, cfg.port)) console.log(l);
+}
+
+async function cmdProfiles(pos: string[], f: Flags) {
+  const cfg = portOf(f);
+  if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
+  print(await profilesCommand(pos, f, (path, method, body) => api(cfg.port, cfg.secret, path, method, body)));
 }
 
 async function cmdPair(f: Flags) {
@@ -237,7 +242,16 @@ async function cmdTool(name: string, args: string[]) {
   const run = runTagHeaders();
   if (!(await health(cfg.port))) die("NO_EXTENSION: Bridge is not running. Start it with `tabagent serve`.");
   const resp = await restCall(
-    { port: cfg.port, token: process.env.TABAGENT_TOKEN ?? cfg.secret, headers: { ...(typeof f.session === "string" ? { "x-tabagent-session": f.session } : {}), ...run } },
+    {
+      port: cfg.port,
+      token: process.env.TABAGENT_TOKEN ?? cfg.secret,
+      headers: {
+        ...(typeof f.session === "string" ? { "x-tabagent-session": f.session } : {}),
+        // MP3: --browser / TABAGENT_BROWSER pick the Chrome profile when the session is new.
+        ...(typeof f.browser === "string" ? { "x-tabagent-browser": f.browser } : process.env.TABAGENT_BROWSER ? { "x-tabagent-browser": process.env.TABAGENT_BROWSER } : {}),
+        ...run,
+      },
+    },
     tool.name,
     params,
   );
@@ -265,6 +279,9 @@ switch (cmd) {
     break;
   case "pair":
     await cmdPair(f);
+    break;
+  case "profiles":
+    await cmdProfiles(pos, f);
     break;
   case "tools":
     await cmdTools(f);

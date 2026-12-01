@@ -1,12 +1,14 @@
 // TabAgent service worker: wires the bridge client, the command router, the
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
+import { BROWSERS_FEATURE, BrowsersListSchema, type BrowsersList } from "@tabagent/protocol";
 import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
 import { badgeState, BADGE } from "./badge";
 import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
+import { createBrowserIdentity } from "./browserIdentity";
 import { agentHistory, agentSendRequest, agentsSupported, listAgents, onAgentsBridgeMessage, rewatchAgents, sendToAgent, setAgentsSender, setAgentStatusListener, watchAgent, watchedAgents as watchedAgentsList } from "./bridgeAgents";
 import { onFilesResolved, rejectAllFiles, setFilesSender } from "./bridgeFiles";
 import { labelTask, listTasks, onTasksBridgeMessage, setTasksChangedListener, setTasksSender, tasksSupported } from "./bridgeTasks";
@@ -43,7 +45,27 @@ import { handlers } from "./tools";
 import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE];
+
+// ---------------------------------------------------------------------------
+// Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
+// ---------------------------------------------------------------------------
+/** The optional permissions behind "Use my Chrome account email" (MP8). Never required. */
+const EMAIL_PERMISSIONS: chrome.permissions.Permissions = { permissions: ["identity", "identity.email"] as chrome.runtime.ManifestPermission[] };
+async function profileEmail(): Promise<string | null> {
+  if (!chrome.identity?.getProfileUserInfo || !(await chrome.permissions.contains(EMAIL_PERMISSIONS).catch(() => false))) return null;
+  const info = await chrome.identity.getProfileUserInfo({ accountStatus: "ANY" as chrome.identity.AccountStatus });
+  return info?.email || null;
+}
+const browserIdentity = createBrowserIdentity({
+  get: async (k) => (await chrome.storage.local.get(k))[k],
+  set: (o) => chrome.storage.local.set(o),
+  randomUUID: () => crypto.randomUUID(),
+  countTabs: async () => (await chrome.tabs.query({})).length,
+  email: profileEmail,
+});
+/** The bridge's last browsers.list (null until a multi-profile bridge sends one). */
+let browsersList: BrowsersList | null = null;
 
 // ---------------------------------------------------------------------------
 // Bridge connection (D4, D5, D11)
@@ -54,6 +76,7 @@ const bridge = createBridgeClient({
     const s = await getSettings();
     return { port: s.port, secret: s.secret };
   },
+  identity: () => browserIdentity.identity(),
   saveSecret: async (secret) => {
     await updateSettings({ secret });
   },
@@ -61,6 +84,11 @@ const bridge = createBridgeClient({
   onStatus: (status, error) => {
     broadcast({ type: "status", status, error });
     refreshBadge();
+    // Multi-profile: the list is only true while connected; a new one comes after the next welcome.
+    if (status !== "connected" && browsersList) {
+      browsersList = null;
+      broadcast({ type: "browsers", list: null });
+    }
     // #92: re-validate the menu's recent agents once the bridge can list them.
     if (status === "connected") void rebuildMenus(currentAgents).catch(() => {});
     if (status === "connected") flushQueuedEvents();
@@ -113,6 +141,18 @@ function onBridgeMessage(msg: any) {
   if (onRecordingsBridgeMessage(msg)) return;
   if (onSessionNamesBridgeMessage(msg)) return;
   switch (msg?.type) {
+    case "browsers.list": {
+      // MP9: every Chrome profile on this bridge; the panel names this one when there are several (D5).
+      const r = BrowsersListSchema.safeParse(msg);
+      if (r.success) {
+        browsersList = { ...r.data };
+        broadcast({ type: "browsers", list: browsersList });
+      }
+      break;
+    }
+    case "browsers.defaultSet":
+      broadcast({ type: "browsers.defaultSet", ok: !!msg.ok });
+      break;
     case "command": {
       // #199: a running command holds its session's recording open past the idle window.
       const sid = typeof msg.session?.id === "string" ? (msg.session.id as string) : "";
@@ -701,8 +741,38 @@ function stoppedTabs() {
 async function uiState() {
   const s = await getSettings();
   const workflowTabs = (await chrome.tabs.query({})).filter((tab) => tab.id != null && /^https?:/i.test(tab.pendingUrl || tab.url || "")).map((tab) => ({ id: tab.id!, title: tab.title || tab.url || `Tab ${tab.id}`, url: tab.pendingUrl || tab.url || "" }));
-  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil() };
+  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil(), profile: await profileState() };
 }
+
+/** Multi-profile: the panel's Profile row (MP8) and, with several connected, the names it shows (D5). */
+async function profileState() {
+  const emailOn = await chrome.permissions.contains(EMAIL_PERMISSIONS).catch(() => false);
+  return {
+    browserId: await browserIdentity.browserId(),
+    name: await browserIdentity.name(),
+    label: await browserIdentity.label(),
+    emailOn,
+    supported: bridge.bridgeFeatures().includes(BROWSERS_FEATURE),
+    list: browsersList,
+  };
+}
+
+/** MP8/MP10: tell the bridge this profile's current name and tab count (multi-profile bridges only). */
+async function sendBrowserUpdate() {
+  if (!bridge.bridgeFeatures().includes(BROWSERS_FEATURE)) return;
+  const me = await browserIdentity.identity();
+  bridge.send({ type: "browser.update", browserName: me.browserName, ...(me.tabCount !== undefined ? { tabCount: me.tabCount } : {}) });
+}
+let tabCountTimer: ReturnType<typeof setTimeout> | null = null;
+function tabCountChanged() {
+  if (tabCountTimer) clearTimeout(tabCountTimer);
+  tabCountTimer = setTimeout(() => {
+    tabCountTimer = null;
+    void sendBrowserUpdate().catch(() => {});
+  }, 1_000);
+}
+chrome.tabs.onCreated.addListener(tabCountChanged);
+chrome.tabs.onRemoved.addListener(tabCountChanged);
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const manualEvent = msg?.type === "workflow.manual_event" && sender.id === chrome.runtime.id && sender.tab?.id != null;
@@ -727,6 +797,23 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "ui.reconnect":
         await bridge.reconnect();
         return { ok: true };
+      // Multi-profile (MP5, MP7, MP8). The panel requests or removes the optional email permission itself
+      // (it needs the click); these only store, re-send the name, or reset the id.
+      case "ui.profile.label":
+        await browserIdentity.setLabel(String(msg.label ?? ""));
+        await sendBrowserUpdate();
+        return { ok: true, profile: await profileState() };
+      case "ui.profile.refresh":
+        await sendBrowserUpdate();
+        return { ok: true, profile: await profileState() };
+      case "ui.profile.default":
+        return { ok: bridge.send({ type: "browsers.setDefault", id: crypto.randomUUID(), browserId: msg.clear ? null : await browserIdentity.browserId() }) };
+      case "ui.profile.reset":
+        await browserIdentity.reset();
+        // The bridge keys this profile by its id: reconnect with the new one.
+        bridge.disconnect("disconnected");
+        await bridge.reconnect();
+        return { ok: true, profile: await profileState() };
       case "ui.kill":
         await kill();
         return { ok: true };

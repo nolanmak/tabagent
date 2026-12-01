@@ -2,6 +2,7 @@
 // escaped HTML out. The worker builds the view (it has the tab titles); sidepanel.ts renders and wires it.
 import { sessionNameKey } from "@tabagent/protocol";
 import { esc } from "./html";
+import { profileTagHtml } from "./profileView";
 import { replayHref } from "./replay";
 import { activeText, renameButtonHtml, renameInputHtml } from "./sessionOrder";
 
@@ -74,6 +75,8 @@ export interface SessionRowOpts {
   activeAt?: number;
   /** This row's name is being edited; the input holds this value. */
   editing?: string;
+  /** Multi-profile D5: this Chrome profile's name, given only while several profiles are connected. */
+  profile?: string;
 }
 
 /** `replayable` (#172): the session has a recording on disk, so the row links to its replay even after recording stopped. */
@@ -83,7 +86,7 @@ export function sessionRowHtml(s: SessionView, replayable = false, o: SessionRow
   const rec = s.recording ? `<span class="rec-dot" role="img" aria-label="Recording" title="Recording this session"></span>` : "";
   const active = o.now != null ? activeText(o.activeAt ?? s.lastUsed, o.now) : "";
   const meta = [`${n} tab${n === 1 ? "" : "s"}`, s.cap, ...(s.name && s.name !== s.label ? [s.label] : []), ...(active ? [active] : [])].map(esc).join(" · ");
-  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span class="session-text"><b class="session-label" data-rename-name="${esc(s.nameKey)}" title="${esc(shown)}">${esc(shown)}</b>${rec} <span class="muted small session-meta">${meta}</span></span>`;
+  const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span class="session-text"><b class="session-label" data-rename-name="${esc(s.nameKey)}" title="${esc(shown)}">${esc(shown)}</b>${rec} <span class="muted small session-meta">${meta}</span>${profileTagHtml(o.profile)}</span>`;
   const recBtn = `<button type="button" class="ghost sm rec-toggle${s.recording ? " on" : ""}" data-record="${esc(s.id)}" aria-pressed="${s.recording ? "true" : "false"}" title="${s.recording ? "Stop recording this session" : "Record this session (masked steps, kept on this computer)"}" aria-label="${s.recording ? "Stop recording" : "Record"} session ${esc(shown)}">${s.recording ? "Recording" : "Record"}</button>`;
   const replay = s.recording || replayable ? `<a class="rec-replay" href="${esc(replayHref({ sessionId: s.id }))}" target="_blank" rel="noopener" data-replay-session="${esc(s.id)}" title="Open the replay of this session's newest recording" aria-label="Replay session ${esc(shown)}">Replay</a>` : "";
   const head = o.editing !== undefined

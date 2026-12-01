@@ -21,6 +21,11 @@ export interface WsLike {
 export interface BridgeClientDeps {
   makeSocket(url: string): WsLike;
   loadConfig(): Promise<{ port: number; secret: string | null }>;
+  /**
+   * Multi-profile (docs/specs/multi-profile.md): this Chrome profile's stable browserId, display name and
+   * open tab count, sent in the hello. Absent or failing = a legacy hello (the bridge treats it as MP6).
+   */
+  identity?(): Promise<{ browserId: string; browserName?: string; tabCount?: number }>;
   saveSecret(secret: string | null): Promise<void>;
   onMessage(msg: any): void;
   onStatus?(status: Status, error: string): void;
@@ -111,6 +116,8 @@ export function createBridgeClient(d: BridgeClientDeps) {
       setStatus("unpaired");
       return;
     }
+    const who = await (d.identity?.() ?? Promise.resolve(null)).catch(() => null);
+    if (mine !== epoch || live()) return;
     setStatus("connecting");
     let sock: WsLike;
     try {
@@ -132,6 +139,9 @@ export function createBridgeClient(d: BridgeClientDeps) {
         version: d.extensionVersion,
         extensionId: d.extensionId,
         ...(d.features?.length ? { features: d.features } : {}),
+        ...(who?.browserId ? { browserId: who.browserId } : {}),
+        ...(who?.browserId && who.browserName ? { browserName: who.browserName } : {}),
+        ...(who?.browserId && typeof who.tabCount === "number" ? { tabCount: who.tabCount } : {}),
         ...(cfg.secret ? { secret: cfg.secret } : {}),
         ...(pairCode ? { pairCode } : {}),
       };

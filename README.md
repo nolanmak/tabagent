@@ -60,7 +60,19 @@ your existing sign-ins, under permissions you control.
 5. Ask your agent to do something in the browser. It works in its own tab group; the first time it
    touches a site, TabAgent asks you in the side panel.
 
-The default `core` profile keeps the tool list small (13 tools). Add more with
+### Several Chrome profiles
+
+Each Chrome profile (work, personal, ...) can be paired with the same bridge and used at the same time:
+install or load the extension in each profile, run `tabagent pair` and enter a fresh code in that
+profile's side panel. `tabagent status` and `tabagent profiles` list them. Agents see them through the
+`browsers` tool and choose one with `tabs {action: "new", profile: "work"}`; a session stays in one
+profile for its whole life, and sessions in different profiles run side by side. Without a choice they
+use the default: `tabagent profiles default <name>` (or "Make default" in the side panel), else the first
+connected profile. `tabagent mcp --browser <name>` (or `TABAGENT_BROWSER`) pins a whole MCP session to
+one profile. Profiles are named by the label you type in the side panel, or by the profile's Google
+account email if you click "Use my Chrome account email". Details: [docs/specs/multi-profile.md](docs/specs/multi-profile.md).
+
+The default `core` profile keeps the tool list small (16 tools). Add more with
 `npx -y @nolmak/tabagent mcp --profile forms,data` (`forms`, `data`, `dev`, `full`, `auth`). Sign-in tools live in `auth`. Shell-only agents can
 use `tabagent <tool> --json '{…}'`.
 

@@ -69,6 +69,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 | [`session.permissions`](#sessionpermissions) | `session_permissions` | none | — | full only | supported | extension |
 | [`session.end`](#sessionend) | `session_end` | none | — | full only | supported | extension |
 | [`session.kill_all`](#sessionkill_all) | `session_kill_all` | none | — | full only | supported | extension |
+| [`browsers`](#browsers) | `browsers` | none | — | core | supported | bridge |
 | [`task.start`](#taskstart) | `task_start` | none | — | core | supported | bridge |
 | [`task.end`](#taskend) | `task_end` | none | — | core | supported | bridge |
 | [`settings.get`](#settingsget) | `settings_get` | none | — | full only | supported | extension |
@@ -85,7 +86,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 
 ### tabs
 
-Manage this session's tabs. action=list\|new\|select\|close\|attach. attach adopts the user's active tab (always asks).
+Manage this session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.
 
 MCP name `tabs` · level list: none, new: act, select: none, close: none, attach: read · profiles core · lite supported · handled by extension · page content `tabs[].url`, `tabs[].title`, `url`, `title`
 
@@ -94,6 +95,7 @@ MCP name `tabs` · level list: none, new: act, select: none, close: none, attach
 | `action` | "list" \| "new" \| "select" \| "close" \| "attach" | yes |  |
 | `tabId` | number |  | Default: active tab |
 | `url` | string |  | For new |
+| `profile` | string |  |  |
 
 ## nav
 
@@ -783,6 +785,14 @@ No parameters.
 Stop every agent now (the kill switch). Needs no session or approval. Only the user can resume, in the side panel.
 
 MCP name `session_kill_all` · level none · profiles full only · lite supported · handled by extension
+
+No parameters.
+
+### browsers
+
+Chrome profiles you can use, and the one this session is bound to.
+
+MCP name `browsers` · level none · profiles core · lite supported · handled by bridge
 
 No parameters.
 

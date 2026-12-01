@@ -20,6 +20,7 @@ export * from "./recording-motion";
 export * from "./motion";
 export * from "./motion-replay";
 export * from "./session-names";
+export * from "./browsers";
 export * from "./gmail";
 
 // ---------------------------------------------------------------------------

@@ -73,6 +73,12 @@ New accounts, only when the user asks: `auth.signup {email}` fills a sign-up for
 - Downloads show up in results. `downloads.wait`, then `downloads.read {id}` (up to 5 MB).
 - `page.screenshot {target}` is for visual checks; snapshots are cheaper.
 
+## Several Chrome profiles
+
+- The user may have more than one Chrome profile connected (say "work" and "personal"). `browsers` lists them: `id`, `name` (often the account email), `connected`, `isDefault`, `tabCount`, and `bound`, the one your session uses.
+- Pick one with your first tab: `tabs {action: "new", url, profile: "work"}` (a name or an id). Without `profile` you get the user's default. Ask the user which profile when the task depends on an account and it is unclear.
+- Your session stays in that profile for its whole life; tab ids are only valid there. A `profile` naming another one fails: finish, `session.end`, and start again to switch. `NO_EXTENSION` naming a profile means it closed; tell the user, never carry on in another profile.
+
 ## Tool profiles
 
 `tabagent mcp` exposes `core` by default; add `--profile forms,data,dev,auth` or `full`. forms: `form.describe`, `form.blockers`, `act.fill`, `act.upload`. data: `page.text`, `extract.links`, `extract.schema`, `downloads.read`. dev: `js.eval`, `network.get`, `cookies.get`. auth: sign-in tools. full: everything.

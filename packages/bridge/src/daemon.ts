@@ -54,6 +54,15 @@ import {
   type RecordMode,
   type RunTag,
   SESSION_NAMES_FEATURE,
+  BROWSERS_FEATURE,
+  BrowsersSetDefaultSchema,
+  BrowserUpdateSchema,
+  LEGACY_BROWSER_NAME,
+  LEGACY_BROWSER_PREFIX,
+  resolveBrowser,
+  shortBrowserId,
+  type BrowserInfo,
+  type Hello,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { ApprovalsBridge, approveStatus } from "./approvals";
@@ -96,15 +105,35 @@ interface Pending {
   params: Record<string, unknown>;
   /** #158: when the bridge sent the command, for durationMs when an old extension sends none. */
   startedAt: number;
+  /** Multi-profile: the browser the command went to (audit). */
+  browserId?: string;
 }
 
+/** One connected browser: a Chrome profile's extension (docs/specs/multi-profile.md). */
 interface ExtConn {
   ws: WebSocket;
+  /** Chrome extension id (the same in every profile, because the manifest pins a key). */
   id: string;
+  /** Stable per profile (MP2); "legacy-<extension id>" for an extension that sends none (MP6). */
+  browserId: string;
+  legacy: boolean;
+  name: string;
+  tabCount: number | null;
   version: string;
   features: Set<string>;
   lastSeen: number;
+  connectedAt: number;
+  /** Sends on this socket; stable for the connection, so per-browser listeners can be found by it. */
+  send: (m: BridgeToExt) => void;
 }
+
+/** MP7: a healthy connection taken over this many times within DUPLICATE_WINDOW_MS is a duplicate browserId. */
+const DUPLICATE_TAKEOVERS = 3;
+const DUPLICATE_WINDOW_MS = 60_000;
+/** A connection pinged within this long counts as healthy (a ping is every 20 s). */
+const HEALTHY_MS = 25_000;
+/** MP8: names of at most this many browsers are remembered in config.json. */
+const KNOWN_BROWSERS_MAX = 20;
 
 interface RestSession {
   meta: SessionMeta;
@@ -146,7 +175,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -229,7 +258,14 @@ export class Daemon {
   /** #174: auto-uploads in flight (tests await them). */
   readonly uploads = new Set<Promise<void>>();
   private wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
-  private ext: ExtConn | null = null;
+  /** Multi-profile: connected browsers by browserId (MP2). Replaces the single `ext` of v1. */
+  private conns = new Map<string, ExtConn>();
+  /** D2: the browser each session is bound to, for its lifetime. */
+  private bindings = new Map<string, string>();
+  /** MP3: a browser a session asked for (x-tabagent-browser, ?browser=) before its first routed call. */
+  private wants = new Map<string, string>();
+  /** MP7: recent takeovers of a healthy connection, per browserId. */
+  private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
   private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta }>();
   private restSessions = new Map<string, RestSession>();
@@ -261,7 +297,8 @@ export class Daemon {
     this.agents = new AgentsBridge({
       now: this.now,
       audit: this.audit,
-      sendToExt: (m) => this.ext && this.sendTo(this.ext.ws, m),
+      sendToExt: (m, browserId) => this.sendToBrowsers(m, browserId),
+      bindForGrant: (sessionId, browserId) => this.bindForGrant(sessionId, browserId),
       nameOf: (key) => this.sessionNames.get(key),
       ...opts.agents,
     });
@@ -277,9 +314,11 @@ export class Daemon {
     });
     this.approvals = new ApprovalsBridge({
       presence: opts.presence ?? defaultPresenceProvider(),
-      sendToExt: (m) => {
-        if (!this.ext || !this.extensionConnected) return false;
-        this.sendTo(this.ext.ws, m as BridgeToExt);
+      // Multi-profile: an answer goes to the browser that mirrored the prompt.
+      sendToExt: (m, source) => {
+        const c = this.conns.get(source) ?? (this.conns.size <= 1 ? this.liveConns()[0] : undefined);
+        if (!this.live(c)) return false;
+        c.send(m as BridgeToExt);
         return true;
       },
       audit: { event: (e, d) => this.audit.event(e, d, { caller: "bridge" }) },
@@ -312,7 +351,7 @@ export class Daemon {
 
   /** #158: tell the panel to re-list tasks (only an extension that asked for tasks gets it). */
   private tasksChanged() {
-    if (this.extensionConnected && this.ext!.features.has(TASKS_FEATURE)) this.sendTo(this.ext!.ws, { type: "tasks.changed" });
+    for (const c of this.liveConns()) if (c.features.has(TASKS_FEATURE)) c.send({ type: "tasks.changed" });
   }
 
   /** #158: tasks.list / tasks.label from the paired extension. */
@@ -334,7 +373,7 @@ export class Daemon {
   }
 
   /** #171: recording.start / step / stop from the paired extension. Frames arrive already masked (RD3). */
-  private onRecordingMessage(msg: unknown): boolean {
+  private onRecordingMessage(ws: WebSocket, msg: unknown): boolean {
     const t = (msg as { type?: unknown })?.type;
     if (t !== "recording.start" && t !== "recording.step" && t !== "recording.stop" && t !== "recording.motion") return false;
     try {
@@ -356,12 +395,12 @@ export class Daemon {
       const motion = RecordingMotionSchema.safeParse(msg);
       if (motion.success) {
         const r = this.recordings.motion(motion.data);
-        if (r.capped && this.ext) {
+        if (r.capped) {
           if (!this.cappedNotified.has(motion.data.recordingId)) {
             this.cappedNotified.add(motion.data.recordingId);
             this.audit.event("recording.motion_capped", { recordingId: motion.data.recordingId, maxBytes: this.recordings.motionMaxBytes }, { caller: "bridge" });
           }
-          this.sendTo(this.ext.ws, { type: "recording.motionCapped", recordingId: motion.data.recordingId, reason: "size" });
+          this.sendTo(ws, { type: "recording.motionCapped", recordingId: motion.data.recordingId, reason: "size" });
         }
         return true;
       }
@@ -399,11 +438,14 @@ export class Daemon {
    * extension closes it first and the new run's first call starts a recording tagged with the new run id.
    */
   private closeOtherRuns(sessionId: string, runId: string) {
-    if (!this.extensionConnected || !this.ext!.features.has(RECORDING_CLOSE_FEATURE)) return;
+    // Multi-profile: the recording lives in the session's own browser.
+    const bound = this.bindings.get(sessionId);
+    const c = bound ? this.conns.get(bound) : undefined;
+    if (!this.live(c) || !c.features.has(RECORDING_CLOSE_FEATURE)) return;
     const stale = this.recordings.openFor(sessionId).filter((o) => o.runId !== runId && !this.closeAsked.has(o.recordingId));
     if (!stale.length) return;
     for (const o of stale) this.closeAsked.add(o.recordingId);
-    this.sendTo(this.ext!.ws, { type: "recording.close", sessionId, reason: "run-change" });
+    c.send({ type: "recording.close", sessionId, reason: "run-change" });
   }
 
   /** #174 (RD9): replay.s3.auto uploads a recording when it ends. Never forced; refusals and failures are audited. */
@@ -433,8 +475,8 @@ export class Daemon {
   }
 
   /** #189: every session name, to an extension that applies them (after welcome and on each change). */
-  sendSessionNames() {
-    if (this.extensionConnected && this.ext!.features.has(SESSION_NAMES_FEATURE)) this.sendTo(this.ext!.ws, { type: "session.names", names: this.sessionNames.all() });
+  sendSessionNames(only?: ExtConn) {
+    for (const c of this.targets(only)) if (c.features.has(SESSION_NAMES_FEATURE)) c.send({ type: "session.names", names: this.sessionNames.all() });
   }
 
   /** #189: `tabagent sessions rename` writes the file; pick the change up and tell the panel. */
@@ -443,13 +485,13 @@ export class Daemon {
   }
 
   /** RD12: tell a recording-capable extension the bridge's replay.record setting. */
-  private sendRecordingConfig() {
-    if (this.extensionConnected && this.ext!.features.has(RECORDING_FEATURE)) this.sendTo(this.ext!.ws, { type: "recording.config", record: this.recordMode, motion: this.motionMode, idleCloseMs: this.idleCloseMs });
+  private sendRecordingConfig(only?: ExtConn) {
+    for (const c of this.targets(only)) if (c.features.has(RECORDING_FEATURE)) c.send({ type: "recording.config", record: this.recordMode, motion: this.motionMode, idleCloseMs: this.idleCloseMs });
   }
 
   /** #188: tell a Gmail-capable extension the bridge's gmail.allow. */
-  private sendGmailConfig() {
-    if (this.extensionConnected && this.ext!.features.has(GMAIL_FEATURE)) this.sendTo(this.ext!.ws, { type: "gmail.config", allow: this.gmailAllow });
+  private sendGmailConfig(only?: ExtConn) {
+    for (const c of this.targets(only)) if (c.features.has(GMAIL_FEATURE)) c.send({ type: "gmail.config", allow: this.gmailAllow });
   }
 
   /**
@@ -477,15 +519,190 @@ export class Daemon {
         return { ok: true, result: this.tasks.start(who, String(params.goal ?? "")) };
       case "task.end":
         return { ok: true, result: this.tasks.end(who, { outcome: params.outcome as TaskOutcome, note: params.note as string | undefined }) };
+      case "browsers":
+        // D2: never binds; `bound` is this session's browser, if it has one yet.
+        return { ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(meta.id) ?? null } };
     }
     throw new TabAgentError("UNSUPPORTED", `${tool} is not handled by the bridge`);
   }
 
+  // -------------------------------------------------------------------------
+  // Browsers (docs/specs/multi-profile.md)
+  // -------------------------------------------------------------------------
+  /** Any browser connected. */
   get extensionConnected() {
-    return !!this.ext && this.ext.ws.readyState === 1;
+    return this.liveConns().length > 0;
   }
+  /** The default browser's extension version, else the first connected one's. */
   get extensionVersion() {
-    return this.ext?.version ?? null;
+    const d = this.cfg.defaultBrowser ? this.conns.get(this.cfg.defaultBrowser) : undefined;
+    return (this.live(d) ? d : this.liveConns()[0])?.version ?? null;
+  }
+
+  private live(c: ExtConn | undefined): c is ExtConn {
+    return !!c && c.ws.readyState === 1;
+  }
+
+  /** Connected browsers, earliest connected first ("the first connected" of D2). */
+  private liveConns(): ExtConn[] {
+    return [...this.conns.values()].filter((c) => this.live(c)).sort((a, b) => a.connectedAt - b.connectedAt);
+  }
+
+  /** The current connection of a socket (undefined for a replaced or unauthenticated one). */
+  private connOf(ws: WebSocket): ExtConn | undefined {
+    for (const c of this.conns.values()) if (c.ws === ws) return c;
+    return undefined;
+  }
+
+  private targets(only?: ExtConn): ExtConn[] {
+    return only ? (this.live(only) ? [only] : []) : this.liveConns();
+  }
+
+  /** To one browser, or to every connected browser. */
+  private sendToBrowsers(m: BridgeToExt, browserId?: string) {
+    for (const c of browserId ? [this.conns.get(browserId)].filter((x) => this.live(x)) : this.liveConns()) c!.send(m);
+  }
+
+  private nameOf(id: string): string {
+    return this.conns.get(id)?.name ?? this.cfg.browsers?.find((b) => b.id === id)?.name ?? `Profile ${shortBrowserId(id)}`;
+  }
+
+  /** Every known browser: remembered ones (config.json) in first-seen order, then any not yet saved. */
+  browserList(): BrowserInfo[] {
+    const ids = [...new Set([...(this.cfg.browsers ?? []).map((b) => b.id), ...this.conns.keys()])];
+    return ids.map((id) => {
+      const c = this.conns.get(id);
+      const on = this.live(c);
+      return { id, name: this.nameOf(id), connected: on, isDefault: this.cfg.defaultBrowser === id, tabCount: on ? c.tabCount : null };
+    });
+  }
+
+  /** MP9: tell every browser that asked for it what is connected. */
+  private pushBrowsers() {
+    const browsers = this.browserList();
+    for (const c of this.liveConns()) if (c.features.has(BROWSERS_FEATURE)) c.send({ type: "browsers.list", self: c.browserId, browsers });
+  }
+
+  /** MP8: remember a browser's name so it can be listed and named while offline. Saves only on a change. */
+  private rememberBrowser(c: ExtConn) {
+    const list = (this.cfg.browsers ??= []);
+    const at = new Date(this.now()).toISOString();
+    const known = list.find((b) => b.id === c.browserId);
+    if (known && known.name === c.name) {
+      known.lastSeen = at;
+      return;
+    }
+    if (known) known.name = c.name;
+    else list.push({ id: c.browserId, name: c.name, lastSeen: at });
+    while (list.length > KNOWN_BROWSERS_MAX) {
+      const offline = list.filter((b) => !this.live(this.conns.get(b.id))).sort((a, b) => a.lastSeen.localeCompare(b.lastSeen))[0];
+      if (!offline) break;
+      list.splice(list.indexOf(offline), 1);
+    }
+    this.persist();
+  }
+
+  private persist() {
+    // cfgMtime is left alone so refreshConfig still picks up edits other processes made before this save.
+    try {
+      saveConfig(this.cfg);
+    } catch (e) {
+      this.log(`config: ${(e as Error).message}`);
+    }
+  }
+
+  /** MP4: a `profile` value to a known browserId, or a NOT_FOUND / BAD_REQUEST error. */
+  private resolveProfile(want: string): string {
+    const r = resolveBrowser(want, this.browserList().map((b) => ({ id: b.id, name: b.name })));
+    if (!r.ok) throw new TabAgentError(r.code, r.message, "The browsers tool lists the Chrome profiles TabAgent knows.");
+    return r.id;
+  }
+
+  /** MP5: set (or clear, with null) the owner's default browser. */
+  setDefaultBrowser(want: string | null): string | null {
+    const id = want === null ? null : this.resolveProfile(want);
+    if (id) this.cfg.defaultBrowser = id;
+    else delete this.cfg.defaultBrowser;
+    this.persist();
+    this.audit.event("browser.default", { browserId: id, ...(id ? { browserName: this.nameOf(id) } : {}) }, { caller: "owner" });
+    this.pushBrowsers();
+    return id;
+  }
+
+  /** AD11 + D2: a Send-to-agent tab grant from `browserId` may only go into a session bound to it (or unbound). */
+  private bindForGrant(sessionId: string, browserId: string): boolean {
+    const cur = this.bindings.get(sessionId);
+    if (!cur) {
+      this.bindings.set(sessionId, browserId);
+      return true;
+    }
+    return cur === browserId;
+  }
+
+  /** Audit identity of a call that went to (or is bound to) a browser (D4). */
+  private whoFor(meta: SessionMeta, browserId?: string) {
+    const id = browserId ?? this.bindings.get(meta.id);
+    return { caller: meta.label, session: meta.id, ...(id ? { browser: { id, name: this.nameOf(id) } } : {}) };
+  }
+
+  /**
+   * D2/MP3: the browser a session's call goes to, binding the session on its first routed call. Waits up to
+   * extWaitMs for it to (re)connect. Never falls back from a bound or chosen browser to another one.
+   */
+  private async route(meta: SessionMeta, tool: string, params: Record<string, unknown>): Promise<ExtConn> {
+    const sid = meta.id;
+    const asked = tool === "tabs" && typeof params.profile === "string" ? params.profile : undefined;
+    delete params.profile;
+    if (asked !== undefined && (!asked.trim() || asked.length > 100)) throw new TabAgentError("BAD_REQUEST", "profile must be a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
+    const bound = this.bindings.get(sid);
+    let id = bound;
+    if (bound && asked !== undefined) {
+      const want = this.resolveProfile(asked);
+      if (want !== bound) throw new TabAgentError("BAD_REQUEST", `This session is bound to "${this.nameOf(bound)}"; start a new session to use "${this.nameOf(want)}"`, "A session drives one Chrome profile for its whole life.");
+    }
+    let why: "bound" | "chosen" | "default" | null = bound ? "bound" : null;
+    if (!id) {
+      const req = asked ?? this.wants.get(sid);
+      if (req !== undefined) {
+        id = this.resolveProfile(req);
+        why = "chosen";
+      } else if (this.cfg.defaultBrowser) {
+        id = this.cfg.defaultBrowser;
+        why = "default";
+      }
+    }
+    // Never route to a socket already past the silence limit: drop it now and wait for the reconnect.
+    this.checkSilent();
+    const pick = () => (id ? this.conns.get(id) : this.liveConns()[0]);
+    let c = pick();
+    if (!this.live(c)) {
+      await this.waitForExtension(this.opts.extWaitMs ?? 3000, id);
+      c = pick();
+    }
+    if (!this.live(c)) {
+      if (!id) throw new TabAgentError("NO_EXTENSION", "The TabAgent Chrome extension is not connected", PAIRING_HINT);
+      const name = this.nameOf(id);
+      if (why === "bound") throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${name}" this session uses is not connected`, "Open that Chrome profile (TabAgent reconnects on its own), or start a new session to use another profile.");
+      if (why === "default") throw new TabAgentError("NO_EXTENSION", `The default Chrome profile "${name}" is not connected`, "Open it, pass profile=<name> to tabs (the browsers tool lists them), or change the default with `tabagent profiles default`.");
+      throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${name}" is not connected`, "Open that Chrome profile, or choose a connected one (the browsers tool lists them).");
+    }
+    if (!bound) {
+      this.bindings.set(sid, c.browserId);
+      this.wants.delete(sid);
+    }
+    return c;
+  }
+
+  /** MP11: the kill switch goes to every connected browser. */
+  private async killAll(meta: SessionMeta, params: Record<string, unknown>): Promise<OutputResponse> {
+    if (!this.extensionConnected && !(await this.waitForExtension(this.opts.extWaitMs ?? 3000))) {
+      throw new TabAgentError("NO_EXTENSION", "The TabAgent Chrome extension is not connected", PAIRING_HINT);
+    }
+    const all = await Promise.all(this.liveConns().map((c) => this.send(meta, "session.kill_all", { ...params }, c)));
+    const ok = all.filter((r) => r.ok);
+    if (!ok.length) return all[0];
+    const paused = ok.every((r) => (r.result as { alreadyPaused?: boolean } | undefined)?.alreadyPaused === true);
+    return { ...ok[0], result: { ...(ok[0].result as object), alreadyPaused: paused } };
   }
   get pairCode() {
     return this.pairing.current();
@@ -549,7 +766,7 @@ export class Daemon {
     this.approvals.stop();
     await this.handoff.stop();
     for (const { transport } of this.mcpSessions.values()) await transport.close().catch(() => {});
-    this.ext?.ws.terminate();
+    for (const c of this.conns.values()) c.ws.terminate();
     for (const c of this.wss.clients) c.terminate();
     const closed = new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
     // Drop lingering sockets (a dropped inbox stream can leave one half-open) so close() does not wait on them.
@@ -580,7 +797,8 @@ export class Daemon {
         return;
       }
       if (authed) {
-        if (this.ext?.ws === ws) this.ext.lastSeen = this.now();
+        const c = this.connOf(ws);
+        if (c) c.lastSeen = this.now();
         this.onExtMessage(ws, raw);
         return;
       }
@@ -589,13 +807,9 @@ export class Daemon {
     });
     ws.on("close", () => {
       clearTimeout(helloTimer);
-      if (this.ext?.ws === ws) {
-        this.ext = null;
-        this.log("Extension disconnected");
-        this.approvals.onExtGone();
-        this.agents.onExtGone();
-      }
-      this.failPending(ws, "The TabAgent extension disconnected");
+      const c = this.connOf(ws);
+      if (c) this.dropConn(c, "disconnected");
+      this.failPending(ws, c && this.conns.size ? `The Chrome profile "${c.name}" disconnected` : "The TabAgent extension disconnected");
       this.handoff.onSocketClosed(ws);
     });
     ws.on("error", () => {});
@@ -616,22 +830,23 @@ export class Daemon {
       this.log(`Refused extension ${extId}: ${hint}`);
       return false;
     }
-    if (this.extensionConnected && this.ext!.id !== extId) {
+    // MP6: a legacy extension (no browserId) keeps v1's rule against another legacy extension id.
+    const otherLegacy = hello.browserId ? undefined : this.liveConns().find((c) => c.legacy && c.id !== extId);
+    if (otherLegacy) {
       this.refuse(
         ws,
         "UNAUTHORIZED",
-        `Another TabAgent extension (${this.ext!.id}) is already connected to this bridge; v1 allows one connection.`,
+        `Another TabAgent extension (${otherLegacy.id}) is already connected to this bridge; v1 allows one connection.`,
         "Disable the other TabAgent extension or close that Chrome profile, then reconnect.",
       );
       return false;
     }
     const known = this.cfg.extensionIds.includes(extId);
     if (hello.secret && hello.secret === this.cfg.secret && known) {
-      this.attachExt(ws, extId, hello.extensionVersion, hello.features);
+      if (this.refuseDuplicate(ws, hello)) return false;
+      const c = this.attachExt(ws, extId, hello);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, features: BRIDGE_FEATURES });
-      this.sendRecordingConfig();
-      this.sendSessionNames();
-      this.sendGmailConfig();
+      this.afterWelcome(c);
       return true;
     }
     if (hello.pairCode) {
@@ -646,14 +861,13 @@ export class Daemon {
         this.refuse(ws, "UNAUTHORIZED", msg, "Run `tabagent pair` for a new code.");
         return false;
       }
+      if (this.refuseDuplicate(ws, hello)) return false;
       if (!known) this.cfg.extensionIds.push(extId);
       saveConfig(this.cfg);
-      this.attachExt(ws, extId, hello.extensionVersion, hello.features);
+      const c = this.attachExt(ws, extId, hello);
       this.sendTo(ws, { type: "welcome", protocolVersion: PROTOCOL_VERSION, bridgeVersion: BRIDGE_VERSION, secret: this.cfg.secret, features: BRIDGE_FEATURES });
-      this.sendRecordingConfig();
-      this.sendSessionNames();
-      this.sendGmailConfig();
-      this.log(`Paired with extension ${extId}`);
+      this.afterWelcome(c);
+      this.log(`Paired with extension ${extId}${hello.browserId ? ` (Chrome profile "${c.name}")` : ""}`);
       return true;
     }
     if (hello.secret && hello.secret === this.cfg.secret) {
@@ -666,20 +880,116 @@ export class Daemon {
     return false;
   }
 
-  private attachExt(ws: WebSocket, id: string, version: string, features: string[] = []) {
-    const old = this.ext;
-    this.ext = { ws, id, version, features: new Set(features), lastSeen: this.now() };
-    this.log(`Extension connected (v${version})`);
+  /**
+   * MP7: refuse a hello that takes over a healthy connection of the same browserId for the third time in a
+   * minute (a copied profile). An ordinary reload does not count: the old worker's socket is closed or silent.
+   */
+  private refuseDuplicate(ws: WebSocket, hello: Hello): boolean {
+    if (!hello.browserId) return false;
+    const old = this.conns.get(hello.browserId);
+    const t = this.now();
+    if (!this.live(old) || t - old.lastSeen > HEALTHY_MS) return false;
+    const recent = (this.takeovers.get(hello.browserId) ?? []).filter((x) => t - x < DUPLICATE_WINDOW_MS);
+    if (recent.length + 1 >= DUPLICATE_TAKEOVERS) {
+      this.takeovers.set(hello.browserId, recent);
+      this.audit.event("browser.duplicate", { browserId: hello.browserId, browserName: hello.browserName ?? null }, { caller: "bridge" });
+      this.refuse(
+        ws,
+        "UNAUTHORIZED",
+        `Two Chrome profiles report the same TabAgent browser id (${shortBrowserId(hello.browserId)}), probably a copied profile.`,
+        "In the newer profile, open the TabAgent side panel and use Reset profile id, then reconnect.",
+      );
+      return true;
+    }
+    recent.push(t);
+    this.takeovers.set(hello.browserId, recent);
+    return false;
+  }
+
+  private attachExt(ws: WebSocket, extId: string, hello: Hello): ExtConn {
+    const legacy = !hello.browserId;
+    const browserId = hello.browserId ?? LEGACY_BROWSER_PREFIX + extId;
+    const old = this.conns.get(browserId);
+    const now = this.now();
+    const name = legacy ? LEGACY_BROWSER_NAME : (hello.browserName ?? this.cfg.browsers?.find((b) => b.id === browserId)?.name ?? `Profile ${shortBrowserId(browserId)}`);
+    const c: ExtConn = {
+      ws,
+      id: extId,
+      browserId,
+      legacy,
+      name,
+      tabCount: hello.tabCount ?? null,
+      version: hello.extensionVersion,
+      features: new Set(hello.features ?? []),
+      lastSeen: now,
+      connectedAt: old ? old.connectedAt : now,
+      send: (m) => this.sendTo(ws, m),
+    };
+    this.conns.set(browserId, c);
+    this.log(legacy ? `Extension connected (v${c.version})` : `Extension connected (v${c.version}, Chrome profile "${name}")`);
+    this.rememberBrowser(c);
+    this.audit.event("browser.connected", { browserId, browserName: name, version: c.version }, { caller: "bridge" });
     if (old && old.ws !== ws) {
-      // Same ID reconnecting (D4): the newest socket wins and the old one is closed at once. Its
-      // read-only in-flight commands move to the new socket; the rest fail fast rather than wait 45s.
+      // Same browser reconnecting (D4, per browser since MP2): the newest socket wins and the old one is
+      // closed at once. Its read-only in-flight commands move to the new socket; the rest fail fast.
       this.handOver(old.ws, ws);
+      this.agents.onExtGone(old.send);
       old.ws.close(4002, "replaced by a newer connection");
       const t = setTimeout(() => old.ws.readyState !== 3 && old.ws.terminate(), REPLACED_CLOSE_GRACE_MS);
       t.unref?.();
     }
-    for (const w of this.extWaiters) w();
-    this.extWaiters.clear();
+    for (const w of [...this.extWaiters]) w();
+    return c;
+  }
+
+  /** Per-browser state the extension needs right after its welcome, then everyone's browser list. */
+  private afterWelcome(c: ExtConn) {
+    this.sendRecordingConfig(c);
+    this.sendSessionNames(c);
+    this.sendGmailConfig(c);
+    this.pushBrowsers();
+  }
+
+  /** A browser's current connection closed or went silent: only its own state ends (MP12). */
+  private dropConn(c: ExtConn, why: "disconnected" | "silent") {
+    if (this.conns.get(c.browserId) !== c) return;
+    this.conns.delete(c.browserId);
+    this.log(c.legacy ? "Extension disconnected" : `Extension disconnected (Chrome profile "${c.name}")`);
+    this.audit.event("browser.disconnected", { browserId: c.browserId, browserName: c.name, reason: why }, { caller: "bridge" });
+    this.approvals.onExtGone(c.browserId);
+    this.agents.onExtGone(c.send);
+    this.pushBrowsers();
+  }
+
+  /** MP8/MP10/MP5: name, tab count and "Make default" from a browser's side panel. */
+  private onBrowserMessage(c: ExtConn, msg: unknown): boolean {
+    const u = BrowserUpdateSchema.safeParse(msg);
+    if (u.success) {
+      let changed = false;
+      if (u.data.tabCount !== undefined && u.data.tabCount !== c.tabCount) {
+        c.tabCount = u.data.tabCount;
+        changed = true;
+      }
+      if (!c.legacy && u.data.browserName && u.data.browserName !== c.name) {
+        c.name = u.data.browserName;
+        this.rememberBrowser(c);
+        changed = true;
+      }
+      if (changed) this.pushBrowsers();
+      return true;
+    }
+    const d = BrowsersSetDefaultSchema.safeParse(msg);
+    if (d.success) {
+      let ok = true;
+      try {
+        this.setDefaultBrowser(d.data.browserId);
+      } catch {
+        ok = false;
+      }
+      c.send({ type: "browsers.defaultSet", id: d.data.id, ok });
+      return true;
+    }
+    return false;
   }
 
   /** Move retry-safe in-flight commands from a replaced socket to its successor; fail the others now. */
@@ -713,41 +1023,45 @@ export class Daemon {
 
   /** D11: close a socket silent for 45s and fail its in-flight commands with NO_EXTENSION. */
   checkSilent(now = this.now()) {
-    const e = this.ext;
-    if (!e || now - e.lastSeen <= TIMEOUTS.silentSocket) return;
-    this.log("Extension silent for 45s; closing the socket");
-    this.ext = null;
-    this.failPending(e.ws, "The TabAgent extension stopped responding (no ping for 45s)");
-    this.handoff.onSocketClosed(e.ws);
-    this.approvals.onExtGone();
-    e.ws.terminate();
+    // Multi-profile: every browser has its own clock; a silent one never takes the others down.
+    for (const e of [...this.conns.values()]) {
+      if (now - e.lastSeen <= TIMEOUTS.silentSocket) continue;
+      this.log(e.legacy ? "Extension silent for 45s; closing the socket" : `Chrome profile "${e.name}" silent for 45s; closing its socket`);
+      this.dropConn(e, "silent");
+      this.failPending(e.ws, "The TabAgent extension stopped responding (no ping for 45s)");
+      this.handoff.onSocketClosed(e.ws);
+      e.ws.terminate();
+    }
   }
 
   private onExtMessage(ws: WebSocket, msg: any) {
     if (this.auth.bridge.onExtMessage(msg, ws, (m) => this.sendTo(ws, m as unknown as BridgeToExt))) return;
     if (this.captcha.onExtMessage(msg, ws, (m) => this.sendTo(ws, m as unknown as BridgeToExt))) return;
     if (this.handoff.onExtMessage(msg, ws)) return;
-    // #108: prompt mirror and answers only from the current paired extension socket.
-    if (this.approvals.onExtMessage(msg, this.ext?.ws === ws, (m) => this.sendTo(ws, m as BridgeToExt))) return;
-    // AD2/AD14: agents.* only on the current paired extension socket.
-    if (this.ext?.ws === ws && this.agents.onExtMessage(msg, (m) => this.sendTo(ws, m))) return;
-    if (this.ext?.ws === ws && this.onTasksMessage(ws, msg)) return;
+    // Multi-profile: "the paired extension socket" is now any browser's current socket (MP12).
+    const c = this.connOf(ws);
+    // #108: prompt mirror and answers only from a current paired socket, kept per browser.
+    if (this.approvals.onExtMessage(msg, c ? c.browserId : false, (m) => this.sendTo(ws, m as BridgeToExt))) return;
+    // AD2/AD14: agents.* only on a current paired extension socket.
+    if (c && this.agents.onExtMessage(msg, c.send, c.browserId)) return;
+    if (c && this.onBrowserMessage(c, msg)) return;
+    if (c && this.onTasksMessage(ws, msg)) return;
     // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
-    if (this.ext?.ws === ws && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
-    if (this.ext?.ws === ws && this.onRecordingMessage(msg)) return;
-    if (this.ext?.ws === ws && this.onGmailSet(msg)) return;
+    if (c && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
+    if (c && this.onRecordingMessage(ws, msg)) return;
+    if (c && this.onGmailSet(msg)) return;
     // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
     // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
-    if (this.ext?.ws === ws && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
-    if (this.ext?.ws === ws && onRecordingReadMessage(msg, { store: this.recordings, nameOf: (s) => this.sessionNames.forSession(s), send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
+    if (c && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
+    if (c && onRecordingReadMessage(msg, { store: this.recordings, nameOf: (s) => this.sessionNames.forSession(s), send: (m) => this.sendTo(ws, m as BridgeToExt), audited: (event, data, session) => this.audit.event(event, data, { caller: "extension", ...(session ? { session } : {}) }) })) return;
     switch (msg?.type) {
       case "ping":
         this.sendTo(ws, { type: "pong" });
         return;
       case "result":
-        return this.onResult(msg);
+        return this.onResult(ws, msg);
       case "event":
-        this.audit.event(String(msg.event), msg.data && typeof msg.data === "object" ? msg.data : undefined, { caller: "extension" });
+        this.audit.event(String(msg.event), msg.data && typeof msg.data === "object" ? msg.data : undefined, { caller: "extension", ...(c ? { browser: { id: c.browserId, name: c.name } } : {}) });
         // The user ended a session from the side panel: its open task ends with it.
         if (msg.event === "session.ended" && typeof msg.data?.sessionId === "string") this.tasks.sessionEnded(msg.data.sessionId);
         this.log(`extension event: ${msg.event}`);
@@ -774,13 +1088,14 @@ export class Daemon {
     }
   }
 
-  private onResult(raw: any) {
+  private onResult(ws: WebSocket, raw: any) {
     const p = this.pending.get(String(raw?.id));
-    if (!p) return;
+    // A result counts only from the socket the command went to: no cross-talk between browsers (D3).
+    if (!p || p.ws !== ws) return;
     this.pending.delete(raw.id);
     clearTimeout(p.timer);
     this.handoff.commandEnded(raw.id);
-    const who = { caller: p.meta.label, session: p.meta.id };
+    const who = this.whoFor(p.meta, p.browserId);
     const env = ResultEnvelopeSchema.safeParse(raw);
     if (env.success) this.audit.record({ ...env.data.audit, durationMs: env.data.audit.durationMs ?? Math.max(0, this.now() - p.startedAt) }, who);
     else {
@@ -805,18 +1120,22 @@ export class Daemon {
     p.resolve(out);
   }
 
-  waitForExtension(ms: number): Promise<boolean> {
-    if (this.extensionConnected) return Promise.resolve(true);
+  /** Wait for a browser (by id), or for any browser, to connect. */
+  waitForExtension(ms: number, browserId?: string): Promise<boolean> {
+    const ready = () => (browserId ? this.live(this.conns.get(browserId)) : this.extensionConnected);
+    if (ready()) return Promise.resolve(true);
     return new Promise((resolve) => {
-      const done = () => {
+      const check = () => {
+        if (!ready()) return;
         clearTimeout(t);
+        this.extWaiters.delete(check);
         resolve(true);
       };
       const t = setTimeout(() => {
-        this.extWaiters.delete(done);
+        this.extWaiters.delete(check);
         resolve(false);
       }, ms);
-      this.extWaiters.add(done);
+      this.extWaiters.add(check);
     });
   }
 
@@ -825,27 +1144,24 @@ export class Daemon {
   // -------------------------------------------------------------------------
   /** Run one tool call; never throws. The response is NOT yet wrapped. */
   async dispatchRaw(meta: SessionMeta, toolName: string, rawParams: unknown): Promise<OutputResponse> {
-    const who = { caller: meta.label, session: meta.id };
     const tool = getTool(toolName);
     const started = this.now();
     try {
       if (!tool) throw new TabAgentError("BAD_REQUEST", `Unknown tool "${toolName}"`, "GET /v1/tools lists tools.");
       const params = validateParams(tool, rawParams);
       if (tool.handledBy === "bridge") return this.bridgeTool(meta, tool.name, params);
-      // Never route to a socket already past the silence limit: drop it now and wait for the reconnect.
-      this.checkSilent();
-      if (!this.extensionConnected && !(await this.waitForExtension(this.opts.extWaitMs ?? 3000))) {
-        throw new TabAgentError("NO_EXTENSION", "The TabAgent Chrome extension is not connected", PAIRING_HINT);
-      }
+      if (tool.name === "session.kill_all") return await this.killAll(meta, params);
+      // D2: the session's own browser (bound on its first routed call); never another one.
+      const conn = await this.route(meta, tool.name, params);
       // Legacy extensions can't ask for path validation after approval; validate up front for them only.
-      if (tool.name === "act.upload" && !this.ext!.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
-      const resp = await this.send(meta, tool.name, params);
+      if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
+      const resp = await this.send(meta, tool.name, params, conn);
       if (resp.ok && tool.name === "session.end") this.tasks.sessionEnded(meta.id);
       if (resp.ok) return this.afterResult(meta, tool.name, resp);
       return resp;
     } catch (e) {
       const err = toTabAgentError(e);
-      this.audit.minimal(tool?.name ?? String(toolName).slice(0, 64), err.code === "PERMISSION_DENIED" ? "denied" : "error", who, err.code, undefined, this.now() - started);
+      this.audit.minimal(tool?.name ?? String(toolName).slice(0, 64), err.code === "PERMISSION_DENIED" ? "denied" : "error", this.whoFor(meta), err.code, undefined, this.now() - started);
       return { ok: false, error: err.toJSON() };
     }
   }
@@ -870,7 +1186,7 @@ export class Daemon {
         return { ...resp, result: { id, mime: br.mime ?? rest.mime, ...content } };
       } catch (e) {
         const err = toTabAgentError(e);
-        this.audit.minimal(tool, "error", { caller: meta.label, session: meta.id }, err.code, "bridge file read");
+        this.audit.minimal(tool, "error", this.whoFor(meta), err.code, "bridge file read");
         return { ok: false, error: err.toJSON() };
       }
     }
@@ -885,17 +1201,17 @@ export class Daemon {
     return TIMEOUTS.prompt + Math.min(t, TIMEOUTS.max) + 15_000 + extra + (meta ? captchaExtraTimeout(tool, meta) : 0);
   }
 
-  private send(meta: SessionMeta, tool: string, params: Record<string, unknown>): Promise<OutputResponse> {
+  private send(meta: SessionMeta, tool: string, params: Record<string, unknown>, conn: ExtConn): Promise<OutputResponse> {
     const id = randomUUID();
     const ms = this.commandTimeoutMs(tool, params, meta);
-    const ws = this.ext!.ws;
+    const ws = conn.ws;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         this.handoff.commandEnded(id);
         resolve({ ok: false, error: { code: "TIMEOUT", message: `${tool} did not finish in ${Math.round(ms / 1000)}s` } });
       }, ms);
-      this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now() });
+      this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now(), browserId: conn.browserId });
       this.sendTo(ws, { type: "command", id, session: meta, tool, params });
     });
   }
@@ -904,7 +1220,10 @@ export class Daemon {
     this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
-    if (this.extensionConnected) this.sendTo(this.ext!.ws, { type: "session.closed", sessionId });
+    this.bindings.delete(sessionId);
+    this.wants.delete(sessionId);
+    // Session ids are unique, so a browser that never saw this one ignores it.
+    this.sendToBrowsers({ type: "session.closed", sessionId });
   }
 
   gcRestSessions(now = this.now()) {
@@ -942,6 +1261,9 @@ export class Daemon {
       this.cfg.tokens = raw.tokens ?? [];
       if (Array.isArray(raw.uploadDirs)) this.cfg.uploadDirs = raw.uploadDirs;
       this.cfg.taskIdleMin = raw.taskIdleMin;
+      // MP5: a default set by another process (an older CLI writing config.json directly).
+      if (typeof raw.defaultBrowser === "string") this.cfg.defaultBrowser = raw.defaultBrowser;
+      else delete this.cfg.defaultBrowser;
       this.cfg.replay = raw.replay && typeof raw.replay === "object" ? raw.replay : undefined;
       const mode = recordModeOf(this.cfg);
       const motion = motionModeOf(this.cfg);
@@ -1039,7 +1361,26 @@ export class Daemon {
         pairCode: who.kind === "secret" ? this.pairCode : undefined,
         mcpSessions: this.mcpSessions.size,
         restSessions: this.restSessions.size,
+        browsers: this.browserList(),
+        defaultBrowser: this.cfg.defaultBrowser ?? null,
       });
+    }
+    if (path === "/v1/browsers" && req.method === "GET") {
+      return this.sendJson(res, 200, { ok: true, browsers: this.browserList(), defaultBrowser: this.cfg.defaultBrowser ?? null });
+    }
+    if (path === "/v1/browsers/default" && req.method === "POST") {
+      if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can set the default Chrome profile", 403);
+      let body: any;
+      try {
+        body = (await this.readBody(req)) ?? {};
+        const want = body.browser;
+        if (want !== null && typeof want !== "string") throw new TabAgentError("BAD_REQUEST", "Expected {browser: <name or id> | null}");
+        const id = this.setDefaultBrowser(want);
+        return this.sendJson(res, 200, { ok: true, defaultBrowser: id, browsers: this.browserList() });
+      } catch (e) {
+        const er = toTabAgentError(e);
+        return this.err(res, er.code, er.message);
+      }
     }
     if (path === "/v1/pair" && req.method === "POST") {
       if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can create pairing codes", 403);
@@ -1177,6 +1518,9 @@ export class Daemon {
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
     this.noteRun(s.meta.id, req.headers);
+    // MP3: the Chrome profile this session asked for; read only until it is bound.
+    const browser = String(req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
+    if (browser && !this.bindings.has(s.meta.id)) this.wants.set(s.meta.id, browser);
     return s.meta;
   }
 
@@ -1196,6 +1540,9 @@ export class Daemon {
         return this.sendJson(res, 400, { jsonrpc: "2.0", error: { code: -32602, message: (e as Error).message }, id: null });
       }
       const meta: SessionMeta = { id: `mcp-${randomUUID().slice(0, 8)}`, label: who.kind === "token" ? who.name : "local", ...principalMeta(who) };
+      // MP3: /mcp?browser=<name> (or the header) picks the Chrome profile for this whole MCP session.
+      const browser = String(url.searchParams.get("browser") ?? req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
+      if (browser) this.wants.set(meta.id, browser);
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
