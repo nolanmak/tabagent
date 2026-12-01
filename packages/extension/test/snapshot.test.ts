@@ -151,6 +151,16 @@ describe("render: frames (#19)", () => {
     expect(r.text).toContain("denied by site policy");
     expect(r.refs).toEqual([]);
   });
+
+  it("inaccessible frames have no owner or content refs in full mode", () => {
+    const [main, child, blocked] = frames();
+    const r = render([main, child, { ...blocked, denied: undefined, inaccessible: true }], { mode: "full", refs: source() });
+    expect(r.text.split("\n").find((line) => line.includes('iframe "Blocked"'))?.trim()).toBe(
+      '- iframe "Blocked" (content hidden: frame is inaccessible to the debugger)',
+    );
+    expect(r.text).not.toContain("Secret button");
+    expect(r.text).toMatch(/button "Inner button" \[ref=e\d+\]/);
+  });
 });
 
 describe("render: smart collapse (#20)", () => {

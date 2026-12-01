@@ -197,7 +197,7 @@ const NEXT_FRAME = "new Promise((r) => { const t = setTimeout(r, 500); requestAn
 export class CdpDriver implements Driver {
   kind = "cdp" as const;
   tabId: number;
-  private frameCache: { at: number; frames: FrameInfo[]; allowed: FrameInfo[] } | null = null;
+  private frameCache: { at: number; frames: FrameInfo[]; allowed: FrameInfo[]; denied: Map<string, string> } | null = null;
   private offs: (() => void)[] = [];
 
   constructor(
@@ -217,7 +217,7 @@ export class CdpDriver implements Driver {
 
   private loaderOf = (frameKey: string) => this.tab.loaders.get(frameKey) ?? "";
 
-  private async frames(fresh = false): Promise<{ frames: FrameInfo[]; allowed: FrameInfo[] }> {
+  private async frames(fresh = false): Promise<{ frames: FrameInfo[]; allowed: FrameInfo[]; denied: Map<string, string> }> {
     if (!fresh && this.frameCache && this.clock.now() - this.frameCache.at < 300) return this.frameCache;
     const frames = await this.tab.frames();
     // main frame first
@@ -225,14 +225,13 @@ export class CdpDriver implements Driver {
     frames.sort((a, b) => (a.key === mk ? -1 : b.key === mk ? 1 : 0));
     const denied = new Map<string, string>();
     for (const f of frames) {
-      if (!f.parentKey) continue;
+      if (!f.parentKey || f.inaccessible) continue;
       const d = await deniedOrigin(f.url);
       if (d) denied.set(f.key, d);
     }
-    const blocked = (f: FrameInfo): boolean => denied.has(f.key) || (!!f.parentKey && frames.some((p) => p.key === f.parentKey && blocked(p)));
+    const blocked = (f: FrameInfo): boolean => !!f.inaccessible || denied.has(f.key) || (!!f.parentKey && frames.some((p) => p.key === f.parentKey && blocked(p)));
     const allowed = frames.filter((f) => !blocked(f));
-    this.frameCache = { at: this.clock.now(), frames, allowed };
-    (this.frameCache as unknown as { denied: Map<string, string> }).denied = denied;
+    this.frameCache = { at: this.clock.now(), frames, allowed, denied };
     return this.frameCache;
   }
 
@@ -255,16 +254,16 @@ export class CdpDriver implements Driver {
     await this.tab.ensure();
     this.tab.assertNoDialog();
     await this.wake();
-    const { frames } = await this.frames(true);
-    const denied = (this.frameCache as unknown as { denied: Map<string, string> }).denied;
+    const { frames, allowed, denied } = await this.frames(true);
     const trees: FrameTree[] = [];
     let total = 0;
     for (const f of frames) {
-      if (denied.has(f.key)) {
-        trees.push({ key: f.key, nodes: [], ownerBackendNodeId: f.ownerBackendNodeId, ownerFrameKey: f.parentKey, denied: denied.get(f.key) });
+      const owner = { ownerBackendNodeId: f.ownerBackendNodeId, ownerFrameKey: f.parentKey };
+      if (f.inaccessible || denied.has(f.key)) {
+        trees.push({ key: f.key, nodes: [], ...owner, denied: denied.get(f.key), inaccessible: f.inaccessible });
         continue;
       }
-      if (f.parentKey && !this.frameCache!.allowed.includes(f)) continue;
+      if (f.parentKey && !allowed.includes(f)) continue;
       try {
         const r = await this.tab.send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree", { frameId: f.frameId }, f.sessionId);
         let sensitive: number[] = [];
@@ -275,9 +274,10 @@ export class CdpDriver implements Driver {
         }
         total += r.nodes.length;
         if (maskHooks.length) for (const n of r.nodes) if (n.backendDOMNodeId != null && maskedByHook(this.tabId, n.backendDOMNodeId, f.key)) sensitive.push(n.backendDOMNodeId);
-        trees.push({ key: f.key, nodes: r.nodes, ownerBackendNodeId: f.ownerBackendNodeId, ownerFrameKey: f.parentKey, sensitive });
+        trees.push({ key: f.key, nodes: r.nodes, ...owner, sensitive, incomplete: f.incomplete });
       } catch (e) {
         if (!f.parentKey) throw taErr("INTERNAL", `Could not read the accessibility tree: ${(e as Error).message}`);
+        trees.push({ key: f.key, nodes: [], ...owner, inaccessible: true });
       }
     }
     let root: { frameKey: string; backendNodeId: number } | undefined;
@@ -633,7 +633,7 @@ export class CdpDriver implements Driver {
     const { frames, allowed } = await this.frames(true);
     const isAllowed = (k: string | undefined) => !!k && allowed.some((f) => f.key === k);
     const boxes: { x: number; y: number; w: number; h: number }[] = [];
-    let failed = false;
+    let failed = frames.some((f) => f.incomplete);
     let viewport = { w: 0, h: 0 };
     const coverWhole = async (f: FrameInfo): Promise<boolean> => {
       if (!f.parentKey || f.ownerBackendNodeId == null) return false;
