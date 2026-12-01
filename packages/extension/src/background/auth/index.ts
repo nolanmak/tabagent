@@ -7,7 +7,7 @@ import { detachTab, peekCdpTab } from "../cdp";
 import * as driverMod from "../driver";
 import { disposeDrivers, driverFor, type Driver } from "../driver";
 import { onKilled, registerHandlers } from "../handlerRegistry";
-import { requireSensitive } from "../permissions";
+import { prompts, requireSensitive } from "../permissions";
 import { AUTH_DENY_HOSTS, isDenylisted, isHardDenied, isVaultDenied } from "../policy";
 import { endHandoff, inHandoff, listHandoffs, markPrivateTab, startHandoff, unmarkPrivateTab } from "../sessions";
 import { getSettings } from "../settings";
@@ -392,7 +392,7 @@ async function handoff(c: Ctx) {
         chrome.notifications
           ?.create(`tabagent-handoff-${info.tabId}`, { type: "basic", iconUrl: chrome.runtime.getURL("icons/128.png"), title: `${info.sessionLabel} needs you in a tab`, message: `Finish the step on ${new URL(info.origin || "https://x").host}, then click Done in the TabAgent side panel.`, priority: 2 })
           .catch?.(() => {});
-        chrome.action.setBadgeText({ text: "!" }).catch(() => {});
+        if (!prompts.size) chrome.action.setBadgeText({ text: "!" }).catch(() => {});
         banner(info.tabId, info.sessionLabel, isRemote);
       },
       clearNotice(id) {

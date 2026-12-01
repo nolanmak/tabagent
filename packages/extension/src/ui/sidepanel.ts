@@ -72,9 +72,22 @@ function promptHtml(p: any) {
 }
 
 function renderPrompts() {
-  $("promptsBox").hidden = !state.prompts.length;
-  $("prompts").innerHTML = state.prompts.map(promptHtml).join("");
-  $("promptsCount").textContent = state.prompts.length > 1 ? String(state.prompts.length) : "";
+  const prompts: PromptView[] = state.prompts;
+  const list = $("prompts");
+  const previousIds = new Set(Array.from(list.children, (item) => (item as HTMLElement).dataset.promptId));
+  const newest = prompts.filter((p) => !previousIds.has(p.promptId)).at(-1);
+  $("promptsBox").hidden = !prompts.length;
+  list.innerHTML = prompts.map(promptHtml).join("");
+  $("promptsCount").textContent = prompts.length > 1 ? String(prompts.length) : "";
+  if (!newest) return;
+
+  const header = document.querySelector<HTMLElement>(".topbar")!;
+  const item = list.children[prompts.indexOf(newest)] as HTMLElement;
+  item.style.scrollMarginTop = `${header.offsetHeight + 8}px`;
+  item.scrollIntoView({ block: "start", behavior: "instant" });
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    header.animate([{ backgroundColor: "var(--warn-soft)" }, {}], { duration: 650, easing: "ease-out" });
+  }
 }
 
 function renderStopped() {
@@ -905,7 +918,6 @@ function renderSites() {
 function render() {
   if (!state) return;
   renderStatus();
-  renderPrompts();
   renderStopped();
   renderHandoffs();
   renderSessions();
@@ -915,6 +927,7 @@ function render() {
   renderTasks();
   renderRecordings();
   renderSettings();
+  renderPrompts();
 }
 
 async function refresh() {
@@ -934,10 +947,10 @@ chrome.runtime.onMessage.addListener((m: any) => {
       break;
     case "prompts":
       state.prompts = promptReducer(state.prompts as PromptView[], { type: "replace", prompts: m.prompts });
-      renderPrompts();
       // #189: a session waiting on an approval is pinned at the top.
       renderSessions();
       if (agentsVisible()) renderAgentList();
+      renderPrompts();
       break;
     case "sessions":
       state.sessions = m.sessions;

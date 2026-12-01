@@ -252,7 +252,8 @@ describe("phone link lifecycle", () => {
     const c = await boot();
     const s = await claimed(c);
     c.ext.close();
-    await until(() => !c.d.extensionConnected);
+    // The socket can stop being live before the close handler clears its mirrored prompts.
+    await until(() => !c.d.extensionConnected && c.d.approvals.prompts.size === 0);
     expect(c.d.approvals.links.size).toBe(1);
     const list = await http(s.port, "GET", `${s.path}/prompts`, { headers: s.h });
     expect(list.json.prompts).toEqual([]);

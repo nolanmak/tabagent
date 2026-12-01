@@ -76,6 +76,42 @@ async function setOutside(h: Harness, on: boolean): Promise<Page> {
   return panel;
 }
 
+test("new approvals scroll into view from the bottom of the panel and update the toolbar count", async ({ h }) => {
+  const panel = await h.openPanel();
+  await panel.setViewportSize({ width: 320, height: 500 });
+  await expect(panel.locator("#status")).toHaveClass(/\bconnected\b/);
+  await Harness.openSection(panel, "settings");
+
+  const scrollToBottom = async () => {
+    const scrollTop = await panel.evaluate(() => {
+      const scroller = document.scrollingElement!;
+      scroller.scrollTop = scroller.scrollHeight;
+      return scroller.scrollTop;
+    });
+    expect(scrollTop).toBeGreaterThan(0);
+  };
+  const badgeText = () => h.sw.evaluate(() => chrome.action.getBadgeText({}));
+  const denyButton = (id: string) => panel.locator(`li[data-prompt-id="${id}"] button[data-a="deny"]`);
+
+  await scrollToBottom();
+  const first = await raisePrompt(h, "scrolled-first");
+  await expect(denyButton(first.prompt.promptId)).toBeInViewport({ ratio: 1 });
+  await expect.poll(badgeText).toBe("1");
+
+  await scrollToBottom();
+  const second = await raisePrompt(h, "scrolled-second");
+  await expect(denyButton(second.prompt.promptId)).toBeInViewport({ ratio: 1 });
+  await expect.poll(badgeText).toBe("2");
+
+  await denyButton(second.prompt.promptId).click();
+  expect((await second.call).text).toContain("PERMISSION_DENIED");
+  await expect.poll(badgeText).toBe("1");
+  await denyButton(first.prompt.promptId).click();
+  expect((await first.call).text).toContain("PERMISSION_DENIED");
+  await expect.poll(badgeText).toBe("");
+  await panel.close();
+});
+
 test("off by default: the bridge sees no prompts and refuses outside answers without asking for presence", async ({ h }) => {
   const { prompt, call } = await raisePrompt(h, "off-agent");
   const list = await bridgeApi(h, "/v1/approvals");
