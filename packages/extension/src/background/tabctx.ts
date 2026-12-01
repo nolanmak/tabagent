@@ -43,6 +43,7 @@ export async function titleOf(tabId: number) {
 }
 
 const locks = new Map<number, Promise<unknown>>();
+export const tabCommandPending = (tabId: number) => locks.has(tabId);
 /** Serialise commands per tab, in arrival order (D9). */
 export async function withTabLock<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
   const prev = locks.get(tabId) ?? Promise.resolve();

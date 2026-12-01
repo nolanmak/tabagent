@@ -809,6 +809,8 @@ function renderSettings() {
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
   // #188: shown for as long as Gmail is open to agents, with a Turn off button.
+  $("liveEnabledRow").hidden = !state.live?.supported;
+  ($("liveEnabled") as HTMLInputElement).checked = !!state.live?.enabled;
   ($("allowGmail") as HTMLInputElement).checked = !!s.allowGmail;
   $("gmailBanner").hidden = !s.allowGmail;
   renderYoloExpiry();
@@ -969,6 +971,7 @@ chrome.runtime.onMessage.addListener((m: any) => {
       if (!m.ok) profileNote("Could not change the default profile.");
       break;
     case "status":
+    case "live.config":
     case "paused":
     case "settings":
       refresh();
@@ -1171,6 +1174,11 @@ const sites = () => structuredClone(state.settings.sites ?? {}) as Record<string
 for (const id of ["onSessionEnd", "beforeUnload"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLSelectElement).value }));
 for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outsideApprovals", "recordSessions", "recordMotion"]) $(id).addEventListener("change", (e) => patch({ [id]: (e.target as HTMLInputElement).checked }));
 // #188: only the panel (and the bridge CLI) opens Gmail to agents; the worker writes it through to the bridge.
+$("liveEnabled").addEventListener("change", async (e) => {
+  const enabled = (e.target as HTMLInputElement).checked;
+  const r = await send({ type: "ui.live", enabled });
+  if (!r?.ok) void refresh();
+});
 const setGmail = (allow: boolean) => send({ type: "ui.gmail", allow }).then(refresh);
 $("allowGmail").addEventListener("change", (e) => setGmail((e.target as HTMLInputElement).checked));
 $("gmailOff").addEventListener("click", () => setGmail(false));

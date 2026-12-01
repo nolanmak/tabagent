@@ -217,9 +217,9 @@ export class CdpDriver implements Driver {
 
   private loaderOf = (frameKey: string) => this.tab.loaders.get(frameKey) ?? "";
 
-  private async frames(fresh = false): Promise<{ frames: FrameInfo[]; allowed: FrameInfo[] }> {
+  private async frames(fresh = false, strict = false): Promise<{ frames: FrameInfo[]; allowed: FrameInfo[] }> {
     if (!fresh && this.frameCache && this.clock.now() - this.frameCache.at < 300) return this.frameCache;
-    const frames = await this.tab.frames();
+    const frames = await this.tab.frames(strict);
     // main frame first
     const mk = this.tab.mainKey();
     frames.sort((a, b) => (a.key === mk ? -1 : b.key === mk ? 1 : 0));
@@ -627,10 +627,12 @@ export class CdpDriver implements Driver {
    * whose read fails. `failed` when some frame could be neither read nor covered: the caller then stores a
    * placeholder instead of the picture. `extraMain` are main-frame nodes TabAgent filled for sign-in (DA2).
    */
-  async recordingMasks(extraMain: number[] = []): Promise<{ boxes: { x: number; y: number; w: number; h: number }[]; viewport: { w: number; h: number }; failed: boolean }> {
+  async recordingMasks(extraMain: number[] = [], blockFrame?: (url: string) => boolean): Promise<{ boxes: { x: number; y: number; w: number; h: number }[]; viewport: { w: number; h: number }; failed: boolean; documents?: string }> {
     await this.tab.ensure();
     this.tab.assertNoDialog();
-    const { frames, allowed } = await this.frames(true);
+    const { frames, allowed: accessible } = await this.frames(true, !!blockFrame);
+    const forbidden = new Set(frames.filter((f) => f.parentKey && blockFrame?.(f.url)).map((f) => f.key));
+    const allowed = accessible.filter((f) => !forbidden.has(f.key) && !ancestry(frames, f.key).some((key) => forbidden.has(key)));
     const isAllowed = (k: string | undefined) => !!k && allowed.some((f) => f.key === k);
     const boxes: { x: number; y: number; w: number; h: number }[] = [];
     let failed = false;
@@ -705,7 +707,8 @@ export class CdpDriver implements Driver {
       }
     }
     if (!viewport.w || !viewport.h) failed = true;
-    return { boxes, viewport, failed };
+    const documents = blockFrame ? JSON.stringify(frames.map((f) => [f.key, f.url, f.loaderId]).sort()) : undefined;
+    return { boxes, viewport, failed, documents };
   }
 
   /**

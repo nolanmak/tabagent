@@ -36,6 +36,7 @@ export interface SessionView extends SessionSummary {
   viewTabId?: number;
   /** #171: this session is being recorded (red dot, and the toggle shows pressed). */
   recording?: boolean;
+  viewers?: number;
   /** #189: the stable key a rename is stored under. */
   nameKey: string;
   /** #189: the name the user gave it, when renamed. Shown instead of `label`. */
@@ -61,11 +62,11 @@ export function sessionTabs(s: { tabIds: number[]; active?: number }, titles: Re
   return ordered.map((tabId) => ({ tabId, title: titles[tabId]?.trim() || `Tab ${tabId}`, active: tabId === active }));
 }
 
-export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false, extra: { names?: Record<string, string>; running?: boolean } = {}): SessionView {
+export function sessionView(s: SessionSummary, titles: Record<number, string | undefined>, recording = false, extra: { names?: Record<string, string>; running?: boolean; viewers?: number } = {}): SessionView {
   const tabList = sessionTabs(s, titles);
   const nameKey = sessionNameKey(s);
   const name = extra.names?.[nameKey];
-  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording, nameKey, ...(name ? { name } : {}), ...(extra.running ? { running: true } : {}) };
+  return { ...s, tabList, viewTabId: tabList[0]?.tabId, recording, nameKey, ...(extra.viewers ? { viewers: extra.viewers } : {}), ...(name ? { name } : {}), ...(extra.running ? { running: true } : {}) };
 }
 
 /** #189: options for one row: the activity line's clock, and the rename editor's value when this row is being renamed. */
@@ -85,7 +86,7 @@ export function sessionRowHtml(s: SessionView, replayable = false, o: SessionRow
   const shown = sessionName(s);
   const rec = s.recording ? `<span class="rec-dot" role="img" aria-label="Recording" title="Recording this session"></span>` : "";
   const active = o.now != null ? activeText(o.activeAt ?? s.lastUsed, o.now) : "";
-  const meta = [`${n} tab${n === 1 ? "" : "s"}`, s.cap, ...(s.name && s.name !== s.label ? [s.label] : []), ...(active ? [active] : [])].map(esc).join(" · ");
+  const meta = [`${n} tab${n === 1 ? "" : "s"}`, s.cap, ...(s.viewers ? [`Live: ${s.viewers} viewers`] : []), ...(s.name && s.name !== s.label ? [s.label] : []), ...(active ? [active] : [])].map(esc).join(" · ");
   const summary = `<span class="dot g-${esc(s.color)}" aria-hidden="true"></span><span class="session-text"><b class="session-label" data-rename-name="${esc(s.nameKey)}" title="${esc(shown)}">${esc(shown)}</b>${rec} <span class="muted small session-meta">${meta}</span>${profileTagHtml(o.profile)}</span>`;
   const recBtn = `<button type="button" class="ghost sm rec-toggle${s.recording ? " on" : ""}" data-record="${esc(s.id)}" aria-pressed="${s.recording ? "true" : "false"}" title="${s.recording ? "Stop recording this session" : "Record this session (masked steps, kept on this computer)"}" aria-label="${s.recording ? "Stop recording" : "Record"} session ${esc(shown)}">${s.recording ? "Recording" : "Record"}</button>`;
   const replay = s.recording || replayable ? `<a class="rec-replay" href="${esc(replayHref({ sessionId: s.id }))}" target="_blank" rel="noopener" data-replay-session="${esc(s.id)}" title="Open the replay of this session's newest recording" aria-label="Replay session ${esc(shown)}">Replay</a>` : "";

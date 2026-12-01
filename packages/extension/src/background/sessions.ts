@@ -17,6 +17,7 @@ export interface Session {
   /** Tabs adopted with tabs attach: ungrouped and left open on session end. */
   attached: number[];
   active?: number;
+  lastActedTab?: number;
   groupId?: number;
   color: GroupColor;
   index: number;
@@ -99,15 +100,17 @@ export async function sessionsView(): Promise<SessionView[]> {
     }),
   );
   const names = namesOf();
-  return list.map((s) => sessionView(s, titles, recordingOf(s.id), { names, running: runningOf(s.id) }));
+  return list.map((s) => sessionView(s, titles, recordingOf(s.id), { names, running: runningOf(s.id), viewers: viewersOf(s.id) }));
 }
 
 /** #189: the user's session names (from the bridge) and whether a session has a command running (index.ts owns both). */
 let namesOf: () => Record<string, string> = () => ({});
 let runningOf: (sessionId: string) => boolean = () => false;
-export function setSessionViewLookups(o: { names?: () => Record<string, string>; running?: (sessionId: string) => boolean }) {
+let viewersOf: (sessionId: string) => number = () => 0;
+export function setSessionViewLookups(o: { viewers?: (id: string) => number; names?: () => Record<string, string>; running?: (sessionId: string) => boolean }) {
   if (o.names) namesOf = o.names;
   if (o.running) runningOf = o.running;
+  if (o.viewers) viewersOf = o.viewers;
 }
 
 /** #189: activity reorders the panel's lists; re-send the view at most this often while a session is busy. */
@@ -197,6 +200,19 @@ export async function getSession(meta: SessionMeta): Promise<Session> {
 
 export function sessionById(id: string) {
   return sessions.get(id);
+}
+
+export function liveSessionTab(id: string): number | undefined {
+  const tab = sessions.get(id)?.lastActedTab;
+  return tab != null && owner.get(tab) === id && !privateTabs.has(tab) ? tab : undefined;
+}
+
+export function noteLiveSessionTab(id: string, tab: number) {
+  const s = sessions.get(id);
+  if (s && owner.get(tab) === id && s.lastActedTab !== tab) {
+    s.lastActedTab = tab;
+    void chrome.storage.session.set({ sessions: [...sessions.values()], nextIndex }).catch(() => {});
+  }
 }
 
 export function ownerOf(tabId: number) {

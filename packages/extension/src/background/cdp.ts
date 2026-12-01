@@ -123,7 +123,7 @@ export class CdpTab {
   attachSeq = 0;
   userDetached = false;
   attaching: Promise<void> | null = null;
-  children = new Map<string, { targetId: string; url: string }>(); // sessionId -> target
+  children = new Map<string, { targetId: string; url: string; type?: string }>(); // sessionId -> target
   contexts = new Map<string, number>(); // frameKey -> isolated contextId
   network = new Map<string, NetEntry>();
   consoleLog: ConsoleEntry[] = [];
@@ -249,7 +249,7 @@ export class CdpTab {
     switch (method) {
       case "Target.attachedToTarget": {
         const sid = p.sessionId as string;
-        this.children.set(sid, { targetId: p.targetInfo.targetId, url: p.targetInfo.url });
+        this.children.set(sid, { targetId: p.targetInfo.targetId, url: p.targetInfo.url, type: p.targetInfo.type });
         // The frame's document request was handed to the new process; stop waiting on it here.
         for (const [k] of this.inflight) if (this.network.get(k)?.frameId === p.targetInfo.targetId) this.inflight.delete(k);
         if (p.targetInfo.type === "iframe" || p.targetInfo.type === "page") this.enableDomains(sid).catch(() => {});
@@ -405,7 +405,7 @@ export class CdpTab {
   // ---------------------------------------------------------------------
   // Frames + isolated worlds
   // ---------------------------------------------------------------------
-  async frames(): Promise<FrameInfo[]> {
+  async frames(strict = false): Promise<FrameInfo[]> {
     await this.ensure();
     const out: FrameInfo[] = [];
     const childByTarget = new Map<string, string>();
@@ -426,7 +426,8 @@ export class CdpTab {
         let childTree: any;
         try {
           childTree = (await this.send<any>("Page.getFrameTree", {}, childSid)).frameTree;
-        } catch {
+        } catch (error) {
+          if (strict) throw error;
           return;
         }
         key = `${childSid}|${fid}`;
@@ -488,12 +489,16 @@ export class CdpTab {
             /* owner not in this frame */
           }
         }
+        if (!parentKey && strict && c.type === "iframe") throw new Error("Could not locate iframe owner");
         const key = `${childSid}|${c.targetId}`;
         out.push({ key, sessionId: childSid, frameId: c.targetId, parentKey: parentKey ?? out[0].key, url: childTree.frame.url, ownerBackendNodeId: owner, loaderId: childTree.frame.loaderId });
         seen.add(c.targetId);
         for (const ch of childTree.childFrames ?? []) await visit(childSid, ch, key);
         progress = true;
       }
+    }
+    if (strict && [...this.children.values()].some((c) => c.type === "iframe" && !seen.has(c.targetId))) {
+      throw new Error("Could not inspect every frame");
     }
     for (const f of out) if (f.loaderId) this.loaders.set(f.key, f.loaderId);
     return out;

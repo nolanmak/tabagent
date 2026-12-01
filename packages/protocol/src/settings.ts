@@ -41,6 +41,10 @@ const GMAIL_HINT = 'Gmail is opened to agents only by the user: "Allow agents in
 const MODE_HINT = "Request policy.mode_change: turning it off applies at once; turning it on needs the user's approval in the TabAgent side panel.";
 /** Settings that exist but are not preferences, and where an agent should go instead. */
 const PROTECTED: Record<string, { code: "PERMISSION_DENIED"; hint: string }> = {
+  "live.enabled": { code: "PERMISSION_DENIED", hint: "Use tabagent config live.enabled, live.fps or live.allowGmail." },
+  "live.fps": { code: "PERMISSION_DENIED", hint: "Use tabagent config live.enabled, live.fps or live.allowGmail." },
+  "live.allowGmail": { code: "PERMISSION_DENIED", hint: "Use tabagent config live.enabled, live.fps or live.allowGmail." },
+  "liveEnabled": { code: "PERMISSION_DENIED", hint: "Use tabagent config live.enabled, live.fps or live.allowGmail." },
   yolo: { code: "PERMISSION_DENIED", hint: MODE_HINT },
   devAllowSensitive: { code: "PERMISSION_DENIED", hint: MODE_HINT },
   yoloExpiresAt: { code: "PERMISSION_DENIED", hint: MODE_HINT },

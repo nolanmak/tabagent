@@ -2,7 +2,7 @@
 // pages are never recorded, the per-tab frame rate cap, and how mask boxes map onto the captured image.
 // Plain data in, plain data out; recorder.ts and recordCapture.ts do the effects.
 import { RECORDING_LIMITS, type NotRecordedReason, type RecordMode } from "@tabagent/protocol";
-import { isDenylisted, isHardDenied, isVaultDenied } from "../background/policy";
+import { isDenylisted, isHardDenied, isVaultDenied, type VaultOpts } from "../background/policy";
 
 export type RecordSource = "session" | "setting" | "config";
 
@@ -22,9 +22,9 @@ export function recordingWanted(i: { override?: boolean; global: boolean; bridge
  * RD3: pages that are never recorded get a placeholder frame instead: the hard-denied pages (browser and
  * extension pages, the Web Store), the vault and mailbox hosts, and the user's denylist.
  */
-export function notRecordedReason(url: string, denylist: string[]): NotRecordedReason | null {
+export function notRecordedReason(url: string, denylist: string[], vault?: VaultOpts): NotRecordedReason | null {
   if (isHardDenied(url)) return "hard-denied";
-  if (isVaultDenied(url)) return "vault";
+  if (isVaultDenied(url, vault)) return "vault";
   if (isDenylisted(url, denylist)) return "denylisted";
   return null;
 }

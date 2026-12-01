@@ -83,6 +83,9 @@ import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
 import { idleCloseMsOf, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, retentionOf } from "./recordings";
+import { LIVE_FEATURE, LiveSetSchema } from "@tabagent/protocol";
+import { LiveStreams } from "./live";
+import { liveConfigOf, saveLiveConfig } from "./liveConfig";
 import { gmailAllowOf, saveGmailAllow } from "./gmail";
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
@@ -175,7 +178,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -262,12 +265,44 @@ export class Daemon {
   private conns = new Map<string, ExtConn>();
   /** D2: the browser each session is bound to, for its lifetime. */
   private bindings = new Map<string, string>();
+  private liveSessions = new Map<string, { meta: SessionMeta; owner: string; lastActedAt: number | null; runOrder: number; actOrder: number }>();
+  private liveOrder = 0;
+  private liveStreams = new LiveStreams({
+    now: () => this.now(),
+    config: () => liveConfigOf(this.cfg),
+    sessions: () => [...this.liveSessions.values()].map(({ meta, owner, lastActedAt, runOrder, actOrder }) => ({
+      sessionId: meta.id, label: meta.label, rename: this.sessionNames.forSession(meta),
+      ...this.runIdFor(meta.id), owner, lastActedAt, runOrder, actOrder,
+    })),
+    connection: (id) => {
+      const bound = this.bindings.get(id);
+      const c = bound === undefined ? undefined : this.conns.get(bound);
+      return this.live(c) ? c : undefined;
+    },
+    authorize: (header) => authenticate(this.cfg, bearerOf(header)),
+    audit: (event, data) => this.audit.event(event, data, { caller: String(data.viewer), session: String(data.sessionId) }),
+  });
+
+  private registerLiveSession(meta: SessionMeta, owner: string) {
+    if (!this.liveSessions.has(meta.id)) this.liveSessions.set(meta.id, { meta, owner, lastActedAt: null, runOrder: 0, actOrder: 0 });
+  }
+
+  private applyLiveConfig(value: Config["live"]) {
+    const before = liveConfigOf(this.cfg);
+    this.cfg.live = value;
+    const next = liveConfigOf(this.cfg);
+    if (before.enabled === next.enabled && before.fps === next.fps && before.allowGmail === next.allowGmail) return;
+    if (before.allowGmail !== next.allowGmail) this.liveStreams.clearPendingFrames();
+    for (const c of this.liveConns()) if (c.features.has(LIVE_FEATURE)) c.send(next);
+    this.liveStreams.refresh();
+  }
+
   /** MP3: a browser a session asked for (x-tabagent-browser, ?browser=) before its first routed call. */
   private wants = new Map<string, string>();
   /** MP7: recent takeovers of a healthy connection, per browserId. */
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
-  private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta }>();
+  private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta; owner: string }>();
   private restSessions = new Map<string, RestSession>();
   private extWaiters = new Set<() => void>();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -428,7 +463,10 @@ export class Daemon {
   private noteRun(sessionId: string, headers: IncomingMessage["headers"]) {
     const r = runTagFromHeaders(headers);
     if (!r.ok || !r.tag) return;
+    const previous = this.runs.get(sessionId);
     this.runs.set(sessionId, r.tag);
+    const live = this.liveSessions.get(sessionId);
+    if (live && (!live.runOrder || previous?.runId !== r.tag.runId)) live.runOrder = ++this.liveOrder;
     this.closeOtherRuns(sessionId, r.tag.runId);
   }
 
@@ -947,6 +985,8 @@ export class Daemon {
     this.sendRecordingConfig(c);
     this.sendSessionNames(c);
     this.sendGmailConfig(c);
+    if (c.features.has(LIVE_FEATURE)) c.send(liveConfigOf(this.cfg));
+    this.liveStreams.refresh();
     this.pushBrowsers();
   }
 
@@ -954,6 +994,7 @@ export class Daemon {
   private dropConn(c: ExtConn, why: "disconnected" | "silent") {
     if (this.conns.get(c.browserId) !== c) return;
     this.conns.delete(c.browserId);
+    this.liveStreams.refresh();
     this.log(c.legacy ? "Extension disconnected" : `Extension disconnected (Chrome profile "${c.name}")`);
     this.audit.event("browser.disconnected", { browserId: c.browserId, browserName: c.name, reason: why }, { caller: "bridge" });
     this.approvals.onExtGone(c.browserId);
@@ -1050,6 +1091,17 @@ export class Daemon {
     if (c && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (c && this.onRecordingMessage(ws, msg)) return;
     if (c && this.onGmailSet(msg)) return;
+    if (c?.features.has(LIVE_FEATURE) && typeof msg?.type === "string" && msg.type.startsWith("live.")) {
+      const set = LiveSetSchema.safeParse(msg);
+      if (set.success) {
+        try { this.applyLiveConfig(saveLiveConfig({ enabled: set.data.enabled })); }
+        catch { this.log("Could not save live view setting"); }
+        c.send(liveConfigOf(this.cfg));
+      } else {
+        this.liveStreams.receive(c, msg);
+      }
+      return;
+    }
     // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
     // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
     if (c && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
@@ -1063,7 +1115,13 @@ export class Daemon {
       case "event":
         this.audit.event(String(msg.event), msg.data && typeof msg.data === "object" ? msg.data : undefined, { caller: "extension", ...(c ? { browser: { id: c.browserId, name: c.name } } : {}) });
         // The user ended a session from the side panel: its open task ends with it.
-        if (msg.event === "session.ended" && typeof msg.data?.sessionId === "string") this.tasks.sessionEnded(msg.data.sessionId);
+        if (msg.event === "session.ended" && typeof msg.data?.sessionId === "string") {
+          this.tasks.sessionEnded(msg.data.sessionId);
+          if (c && this.bindings.get(msg.data.sessionId) === c.browserId) {
+            this.liveSessions.delete(msg.data.sessionId);
+            this.liveStreams.refresh();
+          }
+        }
         this.log(`extension event: ${msg.event}`);
         return;
       case "files.resolve":
@@ -1156,7 +1214,11 @@ export class Daemon {
       // Legacy extensions can't ask for path validation after approval; validate up front for them only.
       if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
       const resp = await this.send(meta, tool.name, params, conn);
-      if (resp.ok && tool.name === "session.end") this.tasks.sessionEnded(meta.id);
+      if (resp.ok && tool.name === "session.end") {
+        this.tasks.sessionEnded(meta.id);
+        this.liveSessions.delete(meta.id);
+        this.liveStreams.refresh();
+      }
       if (resp.ok) return this.afterResult(meta, tool.name, resp);
       return resp;
     } catch (e) {
@@ -1212,12 +1274,20 @@ export class Daemon {
         resolve({ ok: false, error: { code: "TIMEOUT", message: `${tool} did not finish in ${Math.round(ms / 1000)}s` } });
       }, ms);
       this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now(), browserId: conn.browserId });
+      const live = this.liveSessions.get(meta.id);
+      if (live) {
+        live.lastActedAt = this.now();
+        live.actOrder = ++this.liveOrder;
+        this.liveStreams.refresh();
+      }
       this.sendTo(ws, { type: "command", id, session: meta, tool, params });
     });
   }
 
   endSession(sessionId: string) {
     this.runs.delete(sessionId);
+    this.liveSessions.delete(sessionId);
+    this.liveStreams.refresh();
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
     this.bindings.delete(sessionId);
@@ -1259,6 +1329,7 @@ export class Daemon {
       this.cfgMtime = m;
       const raw = JSON.parse(readFileSync(configPath(), "utf8"));
       this.cfg.tokens = raw.tokens ?? [];
+      this.applyLiveConfig(raw.live);
       if (Array.isArray(raw.uploadDirs)) this.cfg.uploadDirs = raw.uploadDirs;
       this.cfg.taskIdleMin = raw.taskIdleMin;
       // MP5: a default set by another process (an older CLI writing config.json directly).
@@ -1332,6 +1403,14 @@ export class Daemon {
 
     const who = this.principal(req);
     if (!who) return this.err(res, "UNAUTHORIZED", "Missing or invalid bearer token", 401);
+
+    if (path === "/v1/live" && req.method === "GET") {
+      return this.liveStreams.open(req, res, who, url.searchParams, (code, message, status, hint) =>
+        this.sendJson(res, status, { ok: false, error: { code, message, ...(hint ? { hint } : {}) } }));
+    }
+    if (path === "/v1/live/sessions" && req.method === "GET") {
+      return this.sendJson(res, 200, this.liveStreams.list(who));
+    }
 
     if (path.startsWith("/v1/admin/")) return this.auth.onAdmin(req, res, who.kind === "secret", path, () => this.readBody(req));
     // RD12: a malformed run id is refused, not dropped: the caller expects to find its recordings by it.
@@ -1517,6 +1596,7 @@ export class Daemon {
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    this.registerLiveSession(s.meta, who.name);
     this.noteRun(s.meta.id, req.headers);
     // MP3: the Chrome profile this session asked for; read only until it is bound.
     const browser = String(req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
@@ -1527,6 +1607,7 @@ export class Daemon {
   private async onMcp(req: IncomingMessage, res: ServerResponse, who: Principal, url: URL) {
     const sid = req.headers["mcp-session-id"] as string | undefined;
     let entry = sid ? this.mcpSessions.get(sid) : undefined;
+    if (entry && entry.owner !== who.name) return this.err(res, "PERMISSION_DENIED", "This token does not own the MCP session", 403);
     let body: unknown;
     if (req.method === "POST") body = await this.readBody(req);
     if (!entry) {
@@ -1546,7 +1627,9 @@ export class Daemon {
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
-          this.mcpSessions.set(id, { transport, meta });
+          this.mcpSessions.set(id, { transport, meta, owner: who.name });
+          this.registerLiveSession(meta, who.name);
+          this.noteRun(meta.id, req.headers);
         },
       });
       transport.onclose = () => {
@@ -1562,8 +1645,9 @@ export class Daemon {
         },
       });
       await server.connect(transport);
-      entry = { transport, meta };
+      entry = { transport, meta, owner: who.name };
     }
+    if (sid) this.registerLiveSession(entry.meta, who.name);
     this.noteRun(entry.meta.id, req.headers);
     await entry.transport.handleRequest(req, res, body);
   }

@@ -14,6 +14,7 @@ export interface TokenRec {
   created: string;
   /** #61: act.click / form.submit solve a blocking CAPTCHA on their own. Default off. */
   autoCaptcha?: boolean;
+  viewer?: boolean;
 }
 
 export interface Config {
@@ -30,6 +31,7 @@ export interface Config {
   replay?: ReplayConfig;
   /** #188 "Allow agents in Gmail": `tabagent config gmail.allow on|off` or the panel toggle. Unset = off for a fresh install. */
   gmail?: { allow?: boolean };
+  live?: { enabled?: boolean; fps?: number; allowGmail?: boolean };
   /** Multi-profile MP8: Chrome profiles seen, so offline ones can be listed and named (docs/specs/multi-profile.md). */
   browsers?: KnownBrowser[];
   /** Multi-profile MP5: the owner's default browserId for sessions that name no profile. */
