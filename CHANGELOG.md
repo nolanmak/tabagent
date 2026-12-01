@@ -15,6 +15,9 @@ the same version (see [docs/release.md](docs/release.md)).
 - A client watches its own sessions; everyone's needs your CLI token or `tabagent token create <name> --viewer`.
 - Frames are masked like recordings and taken only while someone watches; denylisted, password, account,
   mail and browser pages show a placeholder. Nothing is stored. A watched session's row shows "Live: N viewers".
+- `tabagent watch` (#219) draws the agent's tab in your terminal: kitty graphics in Ghostty, kitty and WezTerm,
+  inline images in iTerm2, a text view elsewhere. `--session`, `--run` or (default) the active session;
+  `--list`, `--format`, `--fps`, `--once`. Keys: `q` quit, `p` pause, `s` save the frame.
 
 ### Agents in Gmail (opt-in, #188)
 
