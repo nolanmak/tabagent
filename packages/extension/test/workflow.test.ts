@@ -1,8 +1,44 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type LocatorCandidate } from "../src/pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, buildRecipe, classifyDraftStep, finalizeDraft, publicDraft, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type LocatorCandidate } from "../src/pure/workflow";
 
 describe("workflow capture (#68, #69)", () => {
+  it("keeps unclassified input private and requires an explicit review decision", () => {
+    const target = { role: "textbox", name: " Search  reports " };
+    const agent = agentCaptureEvent("act.fill", { ref: "e1", value: "widgets" }, "https://portal.example/reports", target)!;
+    const manual = { kind: "input" as const, url: "https://portal.example/reports", target: { ...target, value: "widgets" } };
+    const draft = buildRecipe("id", "Report", "agent", [agent], 0);
+    expect(draft.steps).toEqual(buildRecipe("id", "Report", "manual", [manual], 0).steps);
+    expect(JSON.stringify(publicDraft(draft))).not.toContain("widgets");
+    expect(() => finalizeDraft(draft)).toThrow(/classify/i);
+    const reviewed = finalizeDraft(classifyDraftStep(draft, 0, "parameter"));
+    expect(reviewed.inputs).toEqual([{ kind: "parameter", placeholder: "{{SEARCH_REPORTS}}" }]);
+    expect(JSON.stringify(reviewed)).not.toContain("widgets");
+  });
+
+  it("forces risky controls to omit even when their visible label looks safe", () => {
+    for (const autocomplete of ["current-password", "cc-number", "one-time-code", "username"]) {
+      const draft = buildRecipe("id", "Report", "manual", [
+        { kind: "input", target: { name: "Search", risk: autocomplete, value: "private-value" } },
+      ], 0);
+      expect(draft.steps[0].value).toEqual({ kind: "omit" });
+      expect(() => classifyDraftStep(draft, 0, "fixed")).toThrow();
+      expect(JSON.stringify(finalizeDraft(draft))).not.toContain("private-value");
+    }
+  });
+
+  it("rejects unknown steps and strips URL credentials, query and fragment at capture", () => {
+    expect(() => finalizeDraft({ version: 1, status: "draft", steps: [{ kind: "eval" }] } as any)).toThrow(/unknown/i);
+    expect(normalizeCaptureEvent({ kind: "navigate", url: "https://user:pass@portal.example/report?token=private#secret" }).url)
+      .toBe("https://portal.example/report");
+  });
+
+  it("rejects a fixed literal on a sensitive target even with the review flag removed", () => {
+    const draft = buildRecipe("id", "Report", "agent", [], 0);
+    draft.steps.push({ kind: "input", locator: { name: "Card number" }, value: { kind: "fixed", value: "fixture value" } });
+    expect(() => finalizeDraft(draft)).toThrow(/sensitive literal/i);
+  });
+
   it("redacts secrets and retains a semantic locator instead of a raw DOM snapshot", () => {
     const step = normalizeCaptureEvent({
       kind: "input",

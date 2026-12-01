@@ -1,19 +1,27 @@
 // Extension-owned capture state and local recipe store. Recipes are drafts until the user reviews
 // them; no credentials, cookies, raw DOM, or sensitive input values are persisted.
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, captureAssertion, captureUrl, classifyDraftStep, finalizeDraft, markForReview, normalizeCaptureEvent, publicDraft, type InputValue, type WorkflowStep, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
 import { driverFor } from "./driver";
 import { setCheckState } from "./handlers/check";
-import { downloadAfter, downloadsFromTabSince } from "./downloads";
+import { downloadAfter, downloadsFromTabSince, getDownload } from "./downloads";
 import { requireSite } from "./permissions";
 import { cronMatches, parseCron } from "../pure/cron";
 import { getSession, resolveTab } from "./sessions";
 import { pollUntil, urlMatcher } from "./wait";
 
 type CaptureSource = "agent" | "manual";
-type ActiveCapture = { source: CaptureSource; name: string; events: CaptureEvent[]; startedAt: number; sessionId?: string };
+type WorkflowCaptureEvent = { action: string; captureId: string; tabId: number; source: CaptureSource; sessionId?: string };
+type ActiveCapture = { id: string; source: CaptureSource; name: string; steps: WorkflowStep[]; downloadIds: Set<number>; startedAt: number; sessionId?: string };
+const drafts = new Map<string, { recipe: WorkflowRecipe; tabId: number; source: CaptureSource; sessionId?: string }>();
+const captureListeners = new Set<(event: WorkflowCaptureEvent) => void>();
+export function onWorkflowCapture(fn: (event: WorkflowCaptureEvent) => void) { captureListeners.add(fn); }
+function captureEvent(action: string, tabId: number, capture: Pick<ActiveCapture, "id" | "source" | "sessionId">) {
+  for (const fn of captureListeners) fn({ action, tabId, captureId: capture.id, source: capture.source, sessionId: capture.sessionId });
+}
 const active = new Map<number, ActiveCapture>();
 let recipes: WorkflowRecipe[] | null = null;
+let reviewWrites: Promise<unknown> = Promise.resolve();
 export type WorkflowRun = { id: string; recipeId: string; startedAt: number; endedAt?: number; state: RunState; step?: number; reason?: string; reasonCode?: WorkflowRunReason; dedupeKey?: string; repairs: { id: string; step: number; from: Locator; to: Locator; decision?: "accept" | "reject" }[] };
 let runs: WorkflowRun[] | null = null;
 export type WorkflowSchedule = { id: string; recipeId: string; tabId: number; meta: any; inputs: Record<string, string>; cron: string; timeZone: string; enabled: boolean; lastMinute?: number };
@@ -34,101 +42,156 @@ async function saveSchedules() { await chrome.storage.local.set({ workflowSchedu
 async function loadRuns() { if (!runs) runs = ((await chrome.storage.local.get("workflowRuns")).workflowRuns as WorkflowRun[] | undefined) ?? []; return runs; }
 async function saveRuns() { await chrome.storage.local.set({ workflowRuns: runs ?? [] }); }
 
-function sourceFor(c: ActiveCapture): WorkflowRecipe["source"] {
-  return c.source;
-}
-
 export async function startCapture(tabId: number, source: CaptureSource, name: string, sessionId?: string) {
   if (active.has(tabId)) throw new Error("A workflow capture is already active for this tab");
-  active.set(tabId, { source, name, events: [], startedAt: Date.now(), sessionId });
-  if (source === "manual") await installManualListener(tabId);
-}
-
-export async function stopCapture(tabId: number): Promise<WorkflowRecipe> {
-  const capture = active.get(tabId);
-  if (!capture) throw new Error("No workflow capture is active for this tab");
-  active.delete(tabId);
-  if (capture.source === "manual") await removeManualListener(tabId);
-  // A manual capture does not have a bridge command envelope for downloads.
-  // Resolve only browser-attributed metadata at stop time; filenames, URLs, and bytes
-  // never become raw recipe fields beyond the typed, non-sensitive expectation below.
-  if (capture.source === "manual") {
-    for (const output of downloadsFromTabSince(tabId, capture.startedAt)) {
-      const event = downloadCaptureEvent(output);
-      const existing = event?.download && capture.events.find((candidate) => candidate.kind === "download" && (
-        (candidate.download?.extension && candidate.download.extension === event.download?.extension) ||
-        (candidate.download?.mime && candidate.download.mime === event.download?.mime)
-      ));
-      // If there is exactly one declared direct-download click, it is safe to enrich
-      // that checkpoint with the browser's MIME/size metadata even when Chrome hid
-      // the final filename. Multiple downloads remain separate rather than guessed.
-      const onlyDownload = capture.events.filter((candidate) => candidate.kind === "download").length === 1
-        ? capture.events.find((candidate) => candidate.kind === "download")
-        : undefined;
-      if (event && (existing || onlyDownload)) (existing ?? onlyDownload)!.download = { ...event.download, ...(existing ?? onlyDownload)!.download };
-      else if (event) capture.events.push(event);
-    }
+  if (source === "agent" && !sessionId) throw new Error("Agent capture needs a session");
+  const capture: ActiveCapture = { id: crypto.randomUUID(), source, name, steps: [], downloadIds: new Set(), startedAt: Date.now(), sessionId };
+  active.set(tabId, capture);
+  try {
+    if (source === "manual") await installManualListener(tabId, capture.id);
+    if (active.get(tabId) !== capture) throw new Error("Workflow capture was cancelled");
+    captureEvent("started", tabId, capture);
+    return capture.id;
+  } catch (error) {
+    if (active.get(tabId) === capture) active.delete(tabId);
+    throw error;
   }
-  const recipe = buildRecipe(crypto.randomUUID(), capture.name, sourceFor(capture), capture.events, Date.now());
-  const all = await load();
-  recipes = [...all, recipe];
-  await save();
-  return recipe;
 }
 
-export function recordManual(tabId: number, event: CaptureEvent) {
-  const capture = active.get(tabId);
-  if (capture?.source === "manual") capture.events.push(event);
+export function captureTabFor(id: string, sessionId: string) {
+  return [...active].find(([, capture]) => capture.id === id && capture.sessionId === sessionId)?.[0];
 }
 
-/** Navigation is part of manual capture even though the old document's listeners are gone. */
-export function recordManualNavigation(tabId: number, url: string) {
+export async function stopCapture(tabId: number, id?: string, sessionId?: string): Promise<WorkflowRecipe> {
   const capture = active.get(tabId);
-  if (capture?.source === "manual" && /^https?:/i.test(url)) capture.events.push({ kind: "navigate", url });
-}
-
-/** Kill/tab close discards armed, unsaved capture material. */
-export async function discardCapture(tabId: number) {
-  const capture = active.get(tabId);
-  if (!capture) return false;
+  if (!capture || (id && capture.id !== id) || capture.sessionId !== sessionId) throw new Error("No matching workflow capture is active for this tab");
   active.delete(tabId);
-  if (capture.source === "manual") await removeManualListener(tabId).catch(() => {});
-  return true;
+  // The browser can observe downloads even when there was no downloads.wait command.
+  // Keep only tab-attributed metadata and enrich a matching direct manual checkpoint.
+  for (const output of downloadsFromTabSince(tabId, capture.startedAt)) {
+    if (capture.downloadIds.has(output.id)) continue;
+    const event = downloadCaptureEvent(output);
+    if (!event) continue;
+    const checkpoints = capture.source === "manual" ? capture.steps.filter((step) => step.kind === "download") : [];
+    const matching = checkpoints.find((step) => (step.download?.extension && step.download.extension === event.download?.extension) ||
+      (step.download?.mime && step.download.mime === event.download?.mime));
+    const checkpoint = matching ?? (checkpoints.length === 1 ? checkpoints[0] : undefined);
+    if (checkpoint) checkpoint.download = { ...event.download, ...checkpoint.download };
+    else capture.steps.push(normalizeCaptureEvent(event));
+  }
+  const recipe = {
+    ...buildRecipe(capture.id, capture.name, capture.source, [], Date.now()),
+    steps: capture.steps,
+  };
+  drafts.set(recipe.id, { recipe, tabId, source: capture.source, sessionId });
+  captureEvent("stopped", tabId, capture);
+  if (capture.source === "manual") await removeManualListener(tabId, capture.id).catch(() => {});
+  return publicDraft(recipe);
 }
-export async function discardAllCaptures() { await Promise.all([...active.keys()].map(discardCapture)); }
 
-/** Minimal capture state for the extension UI; events themselves stay private until stopped. */
+export function recordManual(tabId: number, id: string, event: CaptureEvent) {
+  const capture = active.get(tabId);
+  if (capture?.source !== "manual" || capture.id !== id || !event) return;
+  const step = markForReview(normalizeCaptureEvent(event));
+  const previous = capture.steps.at(-1);
+  if (step.kind === "input" && previous?.kind === "input" && step.locator?.selector &&
+      previous.locator?.selector === step.locator.selector && previous.url === step.url) {
+    capture.steps[capture.steps.length - 1] = step;
+  } else capture.steps.push(step);
+}
+
+/** Top-frame document commits include reloads and reinstall the listener on the new document. */
+export function recordManualNavigation(tabId: number, url: string, documentId?: string) {
+  const capture = active.get(tabId);
+  if (capture?.source !== "manual") return;
+  const sanitized = captureUrl(url);
+  if (sanitized) capture.steps.push({ kind: "navigate", url: sanitized });
+  if (documentId && /^https?:/i.test(url)) void installManualListener(tabId, capture.id, documentId).catch(() => {});
+}
+
+/** Kill/tab close discards armed capture and its unsaved review material. */
+export async function discardCapture(tabId: number) {
+  for (const [id, draft] of drafts) if (draft.tabId === tabId) {
+    drafts.delete(id);
+    captureEvent("discarded", tabId, { id, source: draft.source, sessionId: draft.sessionId });
+  }
+  await discardActiveCapture(tabId);
+}
+
+async function discardActiveCapture(tabId: number) {
+  const capture = active.get(tabId);
+  if (!capture) return;
+  active.delete(tabId);
+  captureEvent("discarded", tabId, capture);
+  if (capture.source === "manual") await removeManualListener(tabId, capture.id).catch(() => {});
+}
+export async function discardAllCaptures() {
+  const tabs = new Set([...active.keys(), ...[...drafts.values()].map(({ tabId }) => tabId)]);
+  await Promise.all([...tabs].map(discardCapture));
+}
+export function discardSessionCaptures(sessionId: string) {
+  for (const [tabId, capture] of active) if (capture.sessionId === sessionId) void discardActiveCapture(tabId);
+}
+
 export function listActiveCaptures() {
-  return [...active.entries()].map(([tabId, capture]) => ({ tabId, source: capture.source, name: capture.name, startedAt: capture.startedAt }));
+  return [...active.entries()].map(([tabId, capture]) => ({ id: capture.id, tabId, source: capture.source, name: capture.name, startedAt: capture.startedAt, sessionId: capture.sessionId }));
 }
 
-export async function captureAgentStep(tabId: number | undefined, tool: string, params: Record<string, unknown>, url: string, sessionId: string): Promise<{ tabId: number; event?: CaptureEvent; download?: true } | undefined> {
+type AgentCapture =
+  | { tabId: number; id: string; step: WorkflowStep; navigation?: true }
+  | { downloadCaptures: Map<number, string> };
+
+export async function captureAgentStep(tabId: number | undefined, tool: string, params: Record<string, unknown>, url: string, sessionId: string): Promise<AgentCapture | undefined> {
   if (tool.startsWith("workflow.")) return;
   if (tool === "downloads.wait") {
-    const entry = [...active.entries()].find(([, capture]) => capture.source === "agent" && capture.sessionId === sessionId);
-    return entry ? { tabId: entry[0], download: true } : undefined;
+    const armed = [...active.entries()].filter(([, capture]) => capture.source === "agent" && capture.sessionId === sessionId);
+    return armed.length ? { downloadCaptures: new Map(armed.map(([tab, capture]) => [tab, capture.id])) } : undefined;
   }
   if (tabId == null) return;
   const capture = active.get(tabId);
-  if (!capture || capture.source !== "agent") return;
-  let target: Locator | undefined;
+  if (capture?.source !== "agent" || capture.sessionId !== sessionId) return;
+  if (["nav.goto", "nav.reload", "nav.back", "nav.forward"].includes(tool)) {
+    return { tabId, id: capture.id, navigation: true, step: { kind: "navigate", url: captureUrl(url) } };
+  }
+  let target: CaptureEvent["target"];
   if (typeof params.ref === "string" && tool.startsWith("act.")) {
     const ref = params.ref;
-    const info = (await driverFor(tabId, url).then((d) => d.call("info", [], { ref })).catch(() => null)) as { role?: string; name?: string; label?: string; selector?: string } | null;
-    if (info) target = { role: info.role, name: info.name, label: info.label, selector: info.selector };
+    target = (await driverFor(tabId, url).then((d) => d.call("workflowTarget", [], { ref })).catch(() => null)) as CaptureEvent["target"];
+    if (!target) return;
   }
   const event = agentCaptureEvent(tool, params, url, target);
-  return event ? { tabId, event } : undefined;
+  return event ? { tabId, id: capture.id, step: markForReview(normalizeCaptureEvent(event)) } : undefined;
 }
 
 export function recordAgent(captured: unknown, result?: unknown) {
-  const item = captured as { tabId?: number; event?: CaptureEvent; download?: boolean } | undefined;
-  const capture = item?.tabId == null ? undefined : active.get(item.tabId);
-  if (!capture || capture.source !== "agent") return;
-  if (item?.event) capture.events.push(item.event);
-  if (item?.download) {
+  const item = captured as AgentCapture | undefined;
+  if (!item) return;
+  if ("downloadCaptures" in item) {
+    const id = (result as { id?: number } | undefined)?.id;
+    const download = id != null ? getDownload(id) : undefined;
+    if (download?.tabId == null) return;
+    const capture = active.get(download.tabId);
+    if (!capture || id == null || capture.id !== item.downloadCaptures.get(download.tabId) || download.createdAt < capture.startedAt || capture.downloadIds.has(id)) return;
     const event = downloadCaptureEvent(result);
-    if (event) capture.events.push(event);
+    if (event) {
+      capture.steps.push(normalizeCaptureEvent(event));
+      capture.downloadIds.add(id);
+    }
+    return;
+  }
+  const capture = active.get(item.tabId);
+  if (capture?.source !== "agent" || capture.id !== item.id) return;
+  const envelope = result as { url?: string; selected?: string[]; __side?: { navigation?: { url: string } } } | undefined;
+  let step = item.step;
+  if (item.navigation && envelope?.url) step = { kind: "navigate", url: captureUrl(envelope.url) };
+  if (step.kind === "select" && step.options?.length && Array.isArray(envelope?.selected)) {
+    const { options } = normalizeCaptureEvent({ kind: "select", target: step.locator, values: envelope.selected });
+    step = { ...step, options };
+  }
+  capture.steps.push(step);
+  const nextUrl = captureUrl(envelope?.__side?.navigation?.url);
+  if (!item.navigation && nextUrl && nextUrl !== item.step.url) {
+    capture.steps.push({ kind: "assertion", assertion: captureAssertion(nextUrl) });
   }
 }
 
@@ -136,29 +199,54 @@ function downloadCaptureEvent(result: unknown): CaptureEvent | undefined {
   const output = result as { filename?: unknown; mime?: unknown; bytes?: unknown } | undefined;
   const filename = typeof output?.filename === "string" ? output.filename : "";
   const extension = filename.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase();
-  const mime = typeof output?.mime === "string" ? output.mime.slice(0, 120) : undefined;
+  const mime = typeof output?.mime === "string" && /^[a-z0-9!#$&^_.+-]{1,60}\/[a-z0-9!#$&^_.+-]{1,60}$/i.test(output.mime) ? output.mime : undefined;
   const bytes = typeof output?.bytes === "number" && Number.isFinite(output.bytes) && output.bytes >= 0 ? output.bytes : undefined;
   return extension || mime ? { kind: "download", download: { ...(extension ? { extension } : {}), ...(mime ? { mime } : {}), ...(bytes != null ? { bytes } : {}) } } : undefined;
 }
 
-export async function listWorkflows() {
-  return (await load()).map((r) => ({ ...r, steps: [...r.steps] }));
+export async function listWorkflows(forPanel = false) {
+  const all = await load();
+  return [
+    ...all.map((recipe) => forPanel ? recipe : publicDraft(recipe)),
+    ...[...drafts.values()].map(({ recipe }) => forPanel ? { ...recipe, pendingCapture: true } : publicDraft(recipe)),
+  ];
 }
 
-export async function reviewWorkflow(id: string, approve: boolean, dedupeKey?: string, urlIncludes?: string) {
+export async function cancelWorkflowDraft(id: string) {
+  if (drafts.delete(id)) return;
   const all = await load();
-  const recipe = all.find((r) => r.id === id);
-  if (!recipe) throw new Error(`No workflow recipe "${id}"`);
-  if (approve) {
-    recipe.status = "reviewed";
+  const index = all.findIndex((recipe) => recipe.id === id && recipe.status === "draft");
+  if (index < 0) throw new Error("Workflow draft not found");
+  all.splice(index, 1);
+  await save();
+}
+
+export function classifyWorkflowStep(id: string, index: number, kind: InputValue["kind"]) {
+  const draft = drafts.get(id);
+  if (!draft) throw new Error("Workflow draft not found");
+  draft.recipe = classifyDraftStep(draft.recipe, index, kind);
+}
+
+export function reviewWorkflow(id: string, dedupeKey?: string, urlIncludes?: string) {
+  const write = reviewWrites.then(async () => {
+    const all = await load();
+    const draft = drafts.get(id);
+    const legacy = all.find((entry) => entry.id === id && entry.status === "draft");
+    const candidate = draft?.recipe ?? legacy;
+    if (!candidate) throw new Error(`No workflow draft "${id}"`);
+    const recipe = finalizeDraft(candidate);
     const key = dedupeKey?.trim().slice(0, 200);
     if (key) recipe.dedupeKey = key;
-    else delete recipe.dedupeKey;
-    const expectedUrl = urlIncludes?.trim().slice(0, 500);
-    recipe.assertions = expectedUrl ? [{ kind: "url_includes", value: expectedUrl }] : [];
-  }
-  await save();
-  return recipe;
+    recipe.assertions = (urlIncludes ?? "").slice(0, 500).split("\n")
+      .map((value) => value.trim()).filter(Boolean).map(captureAssertion);
+    const next = legacy ? all.map((entry) => entry === legacy ? recipe : entry) : [...all, recipe];
+    await chrome.storage.local.set({ workflows: next });
+    recipes = next;
+    drafts.delete(id);
+    return recipe;
+  });
+  reviewWrites = write.catch(() => {});
+  return write;
 }
 
 export type WorkflowEditEvent = AppliedDraftEdit & { recipeId: string; source: "agent" | "panel"; sessionId?: string };
@@ -176,11 +264,16 @@ export function onWorkflowEdit(fn: (e: WorkflowEditEvent) => void) {
  */
 async function editDraft(id: string, ops: (recipe: WorkflowRecipe) => DraftEditOp[], source: WorkflowEditEvent["source"], opts: { sharedParameters?: boolean; sessionId?: string } = {}) {
   const all = await load();
+  const draft = drafts.get(id);
   const at = all.findIndex((entry) => entry.id === id);
-  if (at < 0) throw new TabAgentError("NOT_FOUND", `No workflow recipe "${id}"`, "workflow.list shows the stored recipes and their ids.");
-  const { recipe, applied } = applyDraftEdits(all[at], ops(all[at]), opts);
-  all[at] = recipe;
-  await save();
+  if ((!draft && at < 0) || (draft && source === "agent" && (!opts.sessionId || draft.sessionId !== opts.sessionId))) throw new TabAgentError("NOT_FOUND", `No workflow recipe "${id}"`, "workflow.list shows the stored recipes and their ids.");
+  const current = draft?.recipe ?? all[at];
+  const { recipe, applied } = applyDraftEdits(current, ops(current), opts);
+  if (draft) draft.recipe = recipe;
+  else {
+    all[at] = recipe;
+    await save();
+  }
   for (const edit of applied) for (const fn of editListeners) fn({ ...edit, recipeId: id, source, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
   return { recipe, applied };
 }
@@ -273,7 +366,7 @@ async function findRef(tabId: number, url: string, locator: Locator): Promise<{ 
 
 /** Execute a reviewed, low-risk recipe in an already-owned tab. Every navigated origin is re-authorized. */
 export async function runWorkflow(recipeId: string, tabId: number, meta: any, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
-  const recipe = (await load()).find((r) => r.id === recipeId);
+  const recipe = drafts.get(recipeId)?.recipe ?? (await load()).find((r) => r.id === recipeId);
   if (!recipe) throw new Error(`No workflow recipe "${recipeId}"`);
   const priorRuns = await loadRuns();
   const resolvedDedupeKey = resolveDedupeKey(recipe.dedupeKey, inputs);
@@ -295,6 +388,10 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
       if (blocked) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: ${blocked}`, reasonCode: replayBlockCode(step) ?? "SENSITIVE_ACTION" });
       const tab = await chrome.tabs.get(tabId);
       const url = tab.pendingUrl || tab.url || "";
+      if (step.kind === "assertion") {
+        if (!assertionsPass([step.assertion!], url)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: expected URL did not match`, reasonCode: "ASSERTION_FAILED" });
+        continue;
+      }
       if (step.kind === "navigate") {
         await requireSite(meta, step.url!, "act", "workflow.run", `replay workflow navigation to ${step.url}`);
         await (await driverFor(tabId, step.url!)).navigate(step.url!, "load", 30_000);
@@ -352,58 +449,28 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
   }
 }
 
-async function installManualListener(tabId: number) {
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    func: () => {
-      const key = "__tabagentWorkflowCapture";
-      if ((window as any)[key]) return;
-      const target = (el: Element) => {
-        const html = el as HTMLElement;
-        const control = el as HTMLInputElement;
-        const label = control.labels?.[0]?.textContent?.trim();
-        const name = el.getAttribute("aria-label") || label || el.getAttribute("name") || html.innerText?.trim().slice(0, 120) || undefined;
-        const role = el.getAttribute("role") || (el.matches("button") ? "button" : el.matches("a") ? "link" : el.matches("input,textarea") ? "textbox" : undefined);
-        const id = el.id ? `#${CSS.escape(el.id)}` : el.getAttribute("data-testid") ? `[data-testid=${JSON.stringify(el.getAttribute("data-testid"))}]` : undefined;
-        return { role, name, label, selector: id, value: control.value };
-      };
-      const send = (event: unknown) => chrome.runtime.sendMessage({ type: "workflow.manual_event", event });
-      const click = (e: Event) => {
-        if (!(e.target instanceof Element)) return;
-        send({ kind: "click", url: location.href, target: target(e.target) });
-        // Direct download anchors expose an extension without retaining their href or name.
-        // Response-triggered downloads are additionally collected from chrome.downloads at stop.
-        const anchor = e.target.closest("a[download]") as HTMLAnchorElement | null;
-        const candidate = anchor?.getAttribute("download") || anchor?.pathname || "";
-        const extension = candidate.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase();
-        if (extension) send({ kind: "download", download: { extension } });
-      };
-      const change = (e: Event) => {
-        if (!(e.target instanceof Element)) return;
-        if (e.target instanceof HTMLSelectElement) {
-          const values = Array.from(e.target.selectedOptions).map((option) => option.value || option.textContent || "").filter(Boolean);
-          send({ kind: "select", url: location.href, target: target(e.target), values });
-        } else send({ kind: "input", url: location.href, target: target(e.target) });
-      };
-      const keydown = (e: KeyboardEvent) => ["Enter", "Escape", "Tab"].includes(e.key) && send({ kind: "press", url: location.href, key: e.key });
-      document.addEventListener("click", click, true);
-      document.addEventListener("change", change, true);
-      document.addEventListener("keydown", keydown, true);
-      (window as any)[key] = { click, change, keydown };
-    },
+async function installManualListener(tabId: number, captureId: string, documentId?: string) {
+  const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
+  const [probe] = await chrome.scripting.executeScript({
+    target,
+    func: () => !!(globalThis as unknown as { __ta?: unknown }).__ta,
   });
+  if (!probe?.documentId || active.get(tabId)?.id !== captureId) return;
+  const documentTarget = { tabId, documentIds: [probe.documentId] };
+  if (!probe.result) await chrome.scripting.executeScript({ target: documentTarget, files: ["pagelib.js"] });
+  if (active.get(tabId)?.id !== captureId) return;
+  await chrome.scripting.executeScript({
+    target: documentTarget,
+    args: [captureId],
+    func: (id) => (globalThis as unknown as { __ta: import("../pagelib").PageLib }).__ta.workflowManualStart(null, id),
+  });
+  if (active.get(tabId)?.id !== captureId) await removeManualListener(tabId, captureId);
 }
 
-async function removeManualListener(tabId: number) {
+async function removeManualListener(tabId: number, captureId: string) {
   await chrome.scripting.executeScript({
-    target: { tabId },
-    func: () => {
-      const saved = (window as any).__tabagentWorkflowCapture;
-      if (!saved) return;
-      document.removeEventListener("click", saved.click, true);
-      document.removeEventListener("change", saved.change, true);
-      document.removeEventListener("keydown", saved.keydown, true);
-      delete (window as any).__tabagentWorkflowCapture;
-    },
+    target: { tabId, frameIds: [0] },
+    args: [captureId],
+    func: (id) => (globalThis as unknown as { __ta?: import("../pagelib").PageLib }).__ta?.workflowManualStop(null, id),
   });
 }

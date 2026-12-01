@@ -42,7 +42,7 @@ import { recordingWanted } from "../pure/recording";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
-import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
+import { cancelWorkflowDraft, captureAgentStep, classifyWorkflowStep, discardAllCaptures, discardCapture, discardSessionCaptures, listActiveCaptures, listWorkflows, onWorkflowCapture, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
 const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE];
@@ -134,6 +134,11 @@ function flushQueuedEvents() {
 }
 // #107: each applied draft edit (agent or side panel) is one audit event.
 onWorkflowEdit((e) => sendEvent("workflow.edit", e));
+onWorkflowCapture((event) => {
+  sendEventQueued("workflow.capture", event);
+  broadcast({ type: "workflow.capture" });
+  void refreshBadge();
+});
 
 function onBridgeMessage(msg: any) {
   if (onAgentsBridgeMessage(msg)) return;
@@ -461,7 +466,10 @@ async function setSessionRecording(sessionId: string, on: boolean) {
   recordingChanged();
 }
 
-onSessionEnd((id) => void sessionRecordingEnded(id));
+onSessionEnd((id) => {
+  discardSessionCaptures(id);
+  void sessionRecordingEnded(id);
+});
 
 /** A session ended: close its recording and forget its toggle. */
 async function sessionRecordingEnded(sessionId: string) {
@@ -509,7 +517,8 @@ let lastBadge = "";
 async function refreshBadge() {
   const yolo = await getSettings().then((s) => !!s.yolo, () => false);
   const recording = listSessions().some((s) => recordingFor(s.id).on);
-  const st = badgeState({ connected: bridge.connected(), paused: await isPaused().catch(() => false), pendingPrompts: prompts.size, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
+  const capturing = listActiveCaptures().length > 0;
+  const st = badgeState({ connected: bridge.connected(), paused: await isPaused().catch(() => false), pendingPrompts: prompts.size, inflight: router?.inflightCount?.() ?? 0, yolo, recording, capturing });
   if (st === lastBadge) return;
   lastBadge = st;
   const b = BADGE[st];
@@ -718,8 +727,11 @@ chrome.commands.onCommand.addListener((c) => {
   if (c === "kill-switch") void kill();
 });
 chrome.tabs.onRemoved.addListener((tabId) => void discardCapture(tabId));
-chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.status === "loading" && change.url) recordManualNavigation(tabId, change.url);
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, documentId }) => {
+  if (frameId === 0) recordManualNavigation(tabId, url, documentId);
+});
+chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url }) => {
+  if (frameId === 0) recordManualNavigation(tabId, url);
 });
 
 // ---------------------------------------------------------------------------
@@ -741,7 +753,7 @@ function stoppedTabs() {
 async function uiState() {
   const s = await getSettings();
   const workflowTabs = (await chrome.tabs.query({})).filter((tab) => tab.id != null && /^https?:/i.test(tab.pendingUrl || tab.url || "")).map((tab) => ({ id: tab.id!, title: tab.title || tab.url || `Tab ${tab.id}`, url: tab.pendingUrl || tab.url || "" }));
-  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil(), profile: await profileState() };
+  return { status: bridge.status(), error: bridge.lastError(), paired: !!s.secret, settings: publicSettings(s), sessions: await sessionsView(), prompts: pendingPrompts(), feed: feedAll(), workflows: await listWorkflows(true), activeCaptures: listActiveCaptures(), workflowTabs, stoppedTabs: stoppedTabs(), handoffs: listHandoffs(), agentsSupported: agentsSupported(FEATURES, bridge.bridgeFeatures()), tasksSupported: tasksSupported(FEATURES, bridge.bridgeFeatures()), recording: { supported: bridge.bridgeFeatures().includes(RECORDING_FEATURE), bridge: recordBridge, read: recordingsReadSupported(bridge.bridgeFeatures()), motion: motionSupported(bridge.bridgeFeatures()), motionBridge }, version: VERSION, extensionId: chrome.runtime.id, authRestartLockedUntil: authTaint.restartLockedUntil(), profile: await profileState() };
 }
 
 /** Multi-profile: the panel's Profile row (MP8) and, with several connected, the names it shows (D5). */
@@ -775,12 +787,12 @@ chrome.tabs.onCreated.addListener(tabCountChanged);
 chrome.tabs.onRemoved.addListener(tabCountChanged);
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  const manualEvent = msg?.type === "workflow.manual_event" && sender.id === chrome.runtime.id && sender.tab?.id != null;
+  const manualEvent = msg?.type === "workflow.manual_event" && sender.id === chrome.runtime.id && sender.tab?.id != null && sender.frameId === 0;
   // Resume (and every other ui.* message) is reachable only from our own extension pages (#106).
   if (!manualEvent && !isPanelSender(sender, chrome.runtime.id, chrome.runtime.getURL(""))) return false;
   (async () => {
     if (manualEvent) {
-      recordManual(sender.tab!.id!, msg.event);
+      recordManual(sender.tab!.id!, msg.captureId, msg.event);
       return { ok: true };
     }
     switch (msg?.type) {
@@ -938,10 +950,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { workflows: await listWorkflows() };
       case "ui.workflow.review":
       {
-        const workflow = await reviewWorkflow(String(msg.id), msg.approve === true, typeof msg.dedupeKey === "string" ? msg.dedupeKey : undefined, typeof msg.urlIncludes === "string" ? msg.urlIncludes : undefined);
-        sendEvent("workflow.review", { recipeId: workflow.id, status: workflow.status, decision: msg.approve === true ? "approved" : "draft" });
+        if (msg.approve !== true) throw new Error("Explicit approval is required to save a recipe");
+        const workflow = await reviewWorkflow(String(msg.id), typeof msg.dedupeKey === "string" ? msg.dedupeKey : undefined, typeof msg.urlIncludes === "string" ? msg.urlIncludes : undefined);
+        sendEventQueued("workflow.review", { recipeId: workflow.id, status: workflow.status, decision: "approved" });
         return { workflow };
       }
+      case "ui.workflow.cancel":
+        await cancelWorkflowDraft(String(msg.id));
+        sendEventQueued("workflow.review", { recipeId: String(msg.id), decision: "cancelled" });
+        return { ok: true };
+      case "ui.workflow.classify_step":
+        classifyWorkflowStep(String(msg.id), Number(msg.index), msg.kind);
+        return { ok: true };
       case "ui.workflow.remove_step":
         return { workflow: await removeWorkflowStep(String(msg.id), Number(msg.index)) };
       case "ui.workflow.parameterize_step":
@@ -950,16 +970,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const tabId = Number(msg.tabId);
         const tab = Number.isInteger(tabId) ? await chrome.tabs.get(tabId).catch(() => undefined) : undefined;
         if (!tab?.id || !/^https?:/i.test(tab.pendingUrl || tab.url || "")) throw new Error("Select a normal web tab before starting manual capture");
-        await startCapture(tab.id, "manual", "Manual browser task");
-        sendEvent("workflow.capture", { action: "started", source: "manual", tabId: tab.id });
-        return { capture: { tabId: tab.id, source: "manual" } };
+        if (await isPaused()) throw new Error("Resume TabAgent before starting a capture");
+        const captureId = await startCapture(tab.id, "manual", "Manual browser task");
+        return { capture: { captureId, tabId: tab.id, source: "manual" } };
       }
       case "ui.workflow.manual_stop": {
-        const capture = listActiveCaptures().find((entry) => entry.source === "manual");
-        if (!capture) throw new Error("No manual capture is active");
-        const recipe = await stopCapture(capture.tabId);
-        sendEvent("workflow.capture", { action: "stopped", source: "manual", tabId: capture.tabId, recipeId: recipe.id, steps: recipe.steps.length });
-        return { recipe };
+        const capture = listActiveCaptures().find((entry) => entry.source === "manual" && entry.id === msg.captureId);
+        if (!capture) throw new Error("No matching manual capture is active");
+        return { recipe: await stopCapture(capture.tabId, capture.id, capture.sessionId) };
       }
     }
     return { error: "unknown message" };

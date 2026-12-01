@@ -298,7 +298,7 @@ function renderSections() {
     sessions: state.sessions ?? [],
     feed: state.feed ?? [],
     workflows: state.workflows ?? [],
-    capturing: (state.activeCaptures ?? []).some((c: any) => c.source === "manual"),
+    capturing: (state.activeCaptures ?? []).length > 0,
   });
   for (const id of SECTIONS) {
     const box = $(`${id}Box`) as HTMLDetailsElement;
@@ -756,10 +756,12 @@ async function sendToSelectedAgent(forceSpawn = false) {
 
 function renderWorkflows() {
   const list: any[] = state.workflows ?? [];
-  const manual = (state.activeCaptures ?? []).find((capture: any) => capture.source === "manual");
+  const captures: any[] = state.activeCaptures ?? [];
+  const manual = captures.find((capture) => capture.source === "manual");
   $("manualCaptureStart").hidden = !!manual;
   $("manualCaptureStop").hidden = !manual;
-  $("manualCaptureState").textContent = manual ? `Recording tab ${manual.tabId}` : "";
+  $("manualCaptureStop").dataset.captureId = manual?.id ?? "";
+  $("manualCaptureState").textContent = captures.map((capture) => `Recording tab ${capture.tabId} (${capture.source})`).join(", ");
   const tabSelect = $("manualCaptureTab") as HTMLSelectElement;
   tabSelect.disabled = !!manual;
   const previous = tabSelect.value;
@@ -770,11 +772,21 @@ function renderWorkflows() {
       const steps = (w.steps ?? []).map((step: any, index: number) => {
         const detail = workflowStepDetail(step);
         const parameter = w.status === "draft" && step.kind === "input" && step.value?.kind === "fixed" ? ` <button class="ghost" data-parameterize-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Make step ${index + 1} a parameter">Make parameter</button>` : "";
-        const placeholder = step.value?.kind === "parameter" ? ` (${step.value.placeholder})` : "";
-        return `<li><span class="step-text">${esc(step.kind)}: ${esc(detail)}${esc(placeholder)}</span>${w.status === "draft" ? `<button class="ghost" data-delete-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Remove step ${index + 1}">Remove</button>${parameter}` : ""}</li>`;
+        const classify = (kind: string, label: string) => ` <button class="ghost" data-classify-workflow-step="${esc(w.id)}" data-step-index="${index}" data-kind="${kind}">${label}</button>`;
+        const value = step.value;
+        const classification = value?.kind === "fixed" && step.reviewRequired ? ` (classify “${value.value}”)`
+          : value?.kind === "fixed" ? " (fixed)"
+          : value?.kind === "omit" ? " (omitted)"
+          : value?.placeholder ? ` (${value.kind === "secret-ref" ? "secret " : ""}${value.placeholder})` : "";
+        const choices = !w.pendingCapture || !value ? "" : [
+          step.reviewRequired ? classify("fixed", "Keep fixed") : "",
+          value.kind !== "secret-ref" ? classify("secret-ref", "Use secret reference") : "",
+          value.kind !== "omit" ? classify("omit", "Omit value") : "",
+        ].join("");
+        return `<li><span class="step-text">${esc(step.kind)}: ${esc(detail)}${esc(classification)}</span>${w.status === "draft" ? `<button class="ghost" data-delete-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Remove step ${index + 1}">Remove</button>${parameter}${choices}` : ""}</li>`;
       }).join("");
       const tag = w.status === "draft" ? "warn" : w.status === "reviewed" ? "ok" : "";
-      return `<li class="recipe"><div class="recipe-head"><b>${esc(w.name)}</b> <span class="tag ${tag}">${esc(w.status)}</span></div><div class="recipe-meta">${Number(w.steps?.length ?? 0)} steps · ${esc(w.source)}</div><div class="recipe-rules">${esc((w.stopRules ?? []).join("; "))}</div>${w.dedupeKey ? `<div class="recipe-rules">Duplicate key: ${esc(w.dedupeKey)}</div>` : ""}<ol class="workflow-steps">${steps}</ol>${w.status === "draft" ? `<div class="recipe-review"><input data-dedupe-key="${esc(w.id)}" maxlength="200" placeholder="Optional duplicate key" aria-label="Duplicate key for ${esc(w.name)}"/><input data-url-assertion="${esc(w.id)}" maxlength="500" placeholder="Optional final URL must contain" aria-label="Expected final URL for ${esc(w.name)}"/><button class="primary" data-review-workflow="${esc(w.id)}">Review & approve</button></div>` : ""}</li>`;
+      return `<li class="recipe"><div class="recipe-head"><b>${esc(w.name)}</b> <span class="tag ${tag}">${esc(w.status)}</span></div><div class="recipe-meta">${Number(w.steps?.length ?? 0)} steps · ${esc(w.source)}</div><div class="recipe-rules">${esc((w.stopRules ?? []).join("; "))}</div>${w.dedupeKey ? `<div class="recipe-rules">Duplicate key: ${esc(w.dedupeKey)}</div>` : ""}<ol class="workflow-steps">${steps}</ol>${w.status === "draft" ? `<div class="recipe-review"><input data-dedupe-key="${esc(w.id)}" maxlength="200" placeholder="Optional duplicate key" aria-label="Duplicate key for ${esc(w.name)}"/><textarea data-url-assertion="${esc(w.id)}" rows="2" maxlength="500" placeholder="Expected final URL substrings, one per line" aria-label="Expected final URL for ${esc(w.name)}"></textarea><button class="primary" data-review-workflow="${esc(w.id)}">Save recipe</button><button class="ghost" data-cancel-workflow="${esc(w.id)}">Cancel draft</button></div>` : ""}</li>`;
     })
     .join("") || `<li class="empty">No captured recipes yet.</li>`;
   renderSections();
@@ -967,6 +979,7 @@ chrome.runtime.onMessage.addListener((m: any) => {
     case "browsers.defaultSet":
       if (!m.ok) profileNote("Could not change the default profile.");
       break;
+    case "workflow.capture":
     case "status":
     case "paused":
     case "settings":
@@ -1145,25 +1158,43 @@ document.addEventListener("visibilitychange", () => {
   void refreshAgents();
   void refreshActiveTab();
 });
+async function workflowAction(message: unknown) {
+  const result = await send(message);
+  if (result?.error) {
+    $("workflowError").textContent = result.error;
+    return;
+  }
+  $("workflowError").textContent = "";
+  await refresh();
+}
+
 $("workflows").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("button");
+  if (b?.dataset.cancelWorkflow) {
+    void workflowAction({ type: "ui.workflow.cancel", id: b.dataset.cancelWorkflow });
+    return;
+  }
+  if (b?.dataset.classifyWorkflowStep) {
+    void workflowAction({ type: "ui.workflow.classify_step", id: b.dataset.classifyWorkflowStep, index: Number(b.dataset.stepIndex), kind: b.dataset.kind });
+    return;
+  }
   if (b?.dataset.deleteWorkflowStep) {
-    send({ type: "ui.workflow.remove_step", id: b.dataset.deleteWorkflowStep, index: Number(b.dataset.stepIndex) }).then(refresh);
+    void workflowAction({ type: "ui.workflow.remove_step", id: b.dataset.deleteWorkflowStep, index: Number(b.dataset.stepIndex) });
     return;
   }
   if (b?.dataset.parameterizeWorkflowStep) {
-    send({ type: "ui.workflow.parameterize_step", id: b.dataset.parameterizeWorkflowStep, index: Number(b.dataset.stepIndex) }).then(refresh);
+    void workflowAction({ type: "ui.workflow.parameterize_step", id: b.dataset.parameterizeWorkflowStep, index: Number(b.dataset.stepIndex) });
     return;
   }
   if (b?.dataset.reviewWorkflow) {
     const id = b.dataset.reviewWorkflow;
     const key = document.querySelector<HTMLInputElement>(`input[data-dedupe-key="${CSS.escape(id)}"]`)?.value;
-    const urlIncludes = document.querySelector<HTMLInputElement>(`input[data-url-assertion="${CSS.escape(id)}"]`)?.value;
-    send({ type: "ui.workflow.review", id, approve: true, dedupeKey: key, urlIncludes }).then(refresh);
+    const urlIncludes = document.querySelector<HTMLTextAreaElement>(`textarea[data-url-assertion="${CSS.escape(id)}"]`)?.value;
+    void workflowAction({ type: "ui.workflow.review", id, approve: true, dedupeKey: key, urlIncludes });
   }
 });
-$("manualCaptureStart").addEventListener("click", () => send({ type: "ui.workflow.manual_start", tabId: Number(($("manualCaptureTab") as HTMLSelectElement).value) }).then(refresh));
-$("manualCaptureStop").addEventListener("click", () => send({ type: "ui.workflow.manual_stop" }).then(refresh));
+$("manualCaptureStart").addEventListener("click", () => void workflowAction({ type: "ui.workflow.manual_start", tabId: Number(($("manualCaptureTab") as HTMLSelectElement).value) }));
+$("manualCaptureStop").addEventListener("click", () => void workflowAction({ type: "ui.workflow.manual_stop", captureId: $("manualCaptureStop").dataset.captureId }));
 
 const patch = (p: unknown) => send({ type: "ui.settings", patch: p }).then(refresh);
 const sites = () => structuredClone(state.settings.sites ?? {}) as Record<string, any>;

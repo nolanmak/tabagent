@@ -1,14 +1,15 @@
-import { editDraftWorkflow, listWorkflowRuns, listWorkflows, reviewRepair, runWorkflow, scheduleWorkflow, startCapture, stopCapture, unscheduleWorkflow } from "../workflows";
+import { captureTabFor, editDraftWorkflow, listWorkflowRuns, listWorkflows, reviewRepair, runWorkflow, scheduleWorkflow, startCapture, stopCapture, unscheduleWorkflow } from "../workflows";
 
 export const workflowHandlers = {
   "workflow.capture_start": async ({ tabId, p, meta }: any) => {
     if (tabId == null) throw new Error("Workflow capture needs a tab");
-    await startCapture(tabId, p.source, p.name, meta.id);
-    return { started: true, tabId, source: p.source };
+    const captureId = await startCapture(tabId, p.source, p.name ?? "Captured workflow", meta.id);
+    return { started: true, captureId, tabId, source: p.source };
   },
-  "workflow.capture_stop": async ({ tabId }: any) => {
-    if (tabId == null) throw new Error("Workflow capture needs a tab");
-    return { recipe: await stopCapture(tabId) };
+  "workflow.capture_stop": async ({ tabId, p, meta }: any) => {
+    const target = p.captureId ? captureTabFor(p.captureId, meta.id) : tabId;
+    if (target == null || (tabId != null && target !== tabId)) throw new Error("No matching workflow capture is active");
+    return { recipe: await stopCapture(target, p.captureId, meta.id) };
   },
   "workflow.list": async () => ({ workflows: await listWorkflows() }),
   "workflow.run": async ({ tabId, p, meta }: any) => {
