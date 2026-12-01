@@ -2,7 +2,7 @@
 // the listener binds 127.0.0.1 in tests but advertises a tailnet IP, so the Host check and links match
 // production. The link is handed out only after a presence check (CLI) or a click in the side panel.
 import { createServer, request, type RequestListener, type Server } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MirroredPrompt } from "@tabagent/protocol";
 import { configCommand } from "../src/commands";
 import type { Daemon } from "../src/daemon";
@@ -251,8 +251,12 @@ describe("phone link lifecycle", () => {
   it("outlives an extension reconnect but answers fail while no extension is connected", async () => {
     const c = await boot();
     const s = await claimed(c);
+    const onExtGone = vi.spyOn(c.d.approvals, "onExtGone");
     c.ext.close();
-    await until(() => !c.d.extensionConnected);
+    // A closing socket is already reported offline before its close handler runs.
+    await until(() => onExtGone.mock.calls.length > 0);
+    onExtGone.mockRestore();
+    expect(c.d.extensionConnected).toBe(false);
     expect(c.d.approvals.links.size).toBe(1);
     const list = await http(s.port, "GET", `${s.path}/prompts`, { headers: s.h });
     expect(list.json.prompts).toEqual([]);
