@@ -4,6 +4,7 @@ import { TabAgentError } from "@tabagent/protocol";
 import { onCdpEvent, setDialogSender, tabState } from "./capture";
 import { taErr } from "./errors";
 import { isNoElement } from "../pagelib/noElement";
+import type { CdpNode } from "../pagelib/recordMask";
 
 declare const PAGELIB_SRC: string;
 
@@ -50,7 +51,24 @@ export interface FrameInfo {
   ownerBackendNodeId?: number;
   /** Current document's loaderId (D22 ref staleness). */
   loaderId?: string;
+  inaccessible?: boolean;
+  incomplete?: boolean;
 }
+
+type FrameNode = {
+  frame: { id: string; url: string; loaderId?: string; unreachableUrl?: string };
+  childFrames?: FrameNode[];
+  ownerBackendNodeId?: number;
+  inaccessible?: boolean;
+  incomplete?: boolean;
+};
+
+type FrameDocumentNode = Omit<CdpNode, "children" | "shadowRoots" | "contentDocument"> & {
+  documentURL?: string;
+  children?: FrameDocumentNode[];
+  shadowRoots?: FrameDocumentNode[];
+  contentDocument?: FrameDocumentNode;
+};
 
 type Waiter = { pred: (method: string, params: any, sessionId?: string) => boolean; resolve: (v: any) => void };
 
@@ -141,6 +159,7 @@ export class CdpTab {
   dragData: unknown = null;
   /** frameKey -> current loaderId */
   loaders = new Map<string, string>();
+  private defaultContexts = new Map<number, string>();
   private detachHandlers = new Set<(reason: string) => void>();
   private navHandlers = new Set<(url: string) => void>();
 
@@ -202,11 +221,13 @@ export class CdpTab {
     this.attachSeq++;
     this.contexts.clear();
     this.children.clear();
+    this.defaultContexts.clear();
+    this.mainFrameId = null;
     await this.enableDomains(undefined);
-    const tree = await this.send<any>("Page.getFrameTree", {});
-    this.mainFrameId = tree.frameTree.frame.id;
-    this.url = tree.frameTree.frame.url;
-    this.loaders.set(`|${this.mainFrameId}`, tree.frameTree.frame.loaderId);
+    const { frame } = await this.frameTree();
+    this.mainFrameId = frame.id;
+    this.url = frame.url;
+    if (frame.loaderId) this.loaders.set(this.mainKey(), frame.loaderId);
   }
 
   private async enableDomains(sessionId?: string) {
@@ -284,9 +305,16 @@ export class CdpTab {
         if (this.lifecycle.length > 100) this.lifecycle.splice(0, 50);
         break;
       case "Runtime.executionContextsCleared":
+        if (!sessionId) this.defaultContexts.clear();
         for (const k of [...this.contexts.keys()]) if (k.startsWith(`${sessionId ?? ""}|`)) this.contexts.delete(k);
         break;
+      case "Runtime.executionContextCreated":
+        if (!sessionId && p.context.auxData?.isDefault && p.context.auxData.frameId) {
+          this.defaultContexts.set(p.context.id, p.context.auxData.frameId);
+        }
+        break;
       case "Runtime.executionContextDestroyed":
+        if (!sessionId) this.defaultContexts.delete(p.executionContextId);
         for (const [k, v] of this.contexts) if (v === p.executionContextId && k.startsWith(`${sessionId ?? ""}|`)) this.contexts.delete(k);
         break;
       case "Runtime.consoleAPICalled":
@@ -405,50 +433,93 @@ export class CdpTab {
   // ---------------------------------------------------------------------
   // Frames + isolated worlds
   // ---------------------------------------------------------------------
+  private async frameTree(sessionId?: string, targetId?: string): Promise<FrameNode> {
+    try {
+      return (await this.send<{ frameTree: FrameNode }>("Page.getFrameTree", {}, sessionId)).frameTree;
+    } catch (e) {
+      if (!(e instanceof Error) || !e.message.includes("Cannot access a chrome-extension:// URL of different extension")) throw e;
+      // Chrome rejects the entire tree when it encounters a restricted descendant.
+      // Rebuild the inventory from frame owners and their available document metadata.
+      try {
+        const document = await this.send<{ root: FrameDocumentNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId)
+          .catch(() => undefined);
+        const root = document?.root;
+        const childIds = new Set<string>();
+        const childTargets = new Map([...this.children.values()].map((child) => [child.targetId, child.url]));
+        const owners = (node: FrameDocumentNode): FrameNode[] => {
+          if (node.nodeType === 1 && (node.frameId || node.localName === "iframe" || node.localName === "frame")) {
+            const id = node.frameId ?? `owner:${node.backendNodeId}`;
+            childIds.add(id);
+            const attributes = node.attributes ?? [];
+            const src = attributes.findIndex((attr, index) => index % 2 === 0 && attr === "src");
+            const restricted = src >= 0 && /^chrome-extension:/i.test(attributes[src + 1]?.trim() ?? "");
+            const doc = node.contentDocument;
+            const url = doc?.documentURL ?? childTargets.get(id) ?? "";
+            const inaccessible = restricted || /^chrome-extension:/i.test(url) || (!doc && !childTargets.has(id));
+            return [{
+              frame: { id, url, loaderId: this.frameLoader(id, sessionId) },
+              ownerBackendNodeId: node.backendNodeId,
+              inaccessible,
+              childFrames: doc && !inaccessible ? owners(doc) : [],
+            }];
+          }
+          return [...(node.children ?? []), ...(node.shadowRoots ?? [])].flatMap(owners);
+        };
+        const childFrames = root ? owners(root) : [];
+        const id = targetId ?? this.mainFrameId ?? root?.frameId ??
+          [...this.defaultContexts.values()].find((fid) => !childIds.has(fid));
+        if (!id) throw e;
+        if (!root && sessionId) throw e;
+        const url = root?.documentURL ?? (await chrome.tabs.get(this.tabId)).url ?? this.url;
+        return { frame: { id, url, loaderId: this.frameLoader(id, sessionId) }, childFrames, incomplete: !root };
+      } finally {
+        // Drop deep DOM bindings so subsequent page mutations do not flood the debugger.
+        await this.send("DOM.getDocument", { depth: 0 }, sessionId).catch(() => {});
+      }
+    }
+  }
+
+  private frameLoader(frameId: string, sessionId?: string): string | undefined {
+    return this.loaders.get(`${sessionId ?? ""}|${frameId}`) ??
+      [...this.lifecycle].reverse().find((event) => event.frameId === frameId && event.sessionId === sessionId && event.loaderId)?.loaderId;
+  }
+
   async frames(): Promise<FrameInfo[]> {
     await this.ensure();
     const out: FrameInfo[] = [];
     const childByTarget = new Map<string, string>();
     for (const [sid, c] of this.children) childByTarget.set(c.targetId, sid);
-    const visit = async (sessionId: string | undefined, node: any, parentKey?: string, isRootOfSession = false) => {
-      const fid = node.frame.id as string;
-      let sid = sessionId;
+    const inaccessibleFrame = (node: FrameNode) => node.inaccessible ||
+      /^chrome-extension:/i.test(node.frame.url) || /^chrome-extension:/i.test(node.frame.unreachableUrl ?? "");
+    const visit = async (sid: string | undefined, node: FrameNode, parentKey?: string) => {
+      const fid = node.frame.id;
+      const inaccessible = !!parentKey && inaccessibleFrame(node);
       let key: string;
-      if (!isRootOfSession && childByTarget.has(fid)) {
+      if (parentKey && !inaccessible && childByTarget.has(fid)) {
         // Out-of-process iframe: owned by a child session.
         const childSid = childByTarget.get(fid)!;
-        let owner: number | undefined;
+        const owner = node.ownerBackendNodeId ?? await this.frameOwner(fid, sid);
+        key = `${childSid}|${fid}`;
+        let childTree: FrameNode;
         try {
-          owner = (await this.send<any>("DOM.getFrameOwner", { frameId: fid }, sessionId)).backendNodeId;
+          childTree = await this.frameTree(childSid, fid);
         } catch {
-          /* ignore */
-        }
-        let childTree: any;
-        try {
-          childTree = (await this.send<any>("Page.getFrameTree", {}, childSid)).frameTree;
-        } catch {
+          out.push({ key, sessionId: childSid, frameId: fid, parentKey, url: node.frame.url, ownerBackendNodeId: owner, inaccessible: true });
           return;
         }
-        key = `${childSid}|${fid}`;
-        out.push({ key, sessionId: childSid, frameId: fid, parentKey, url: childTree.frame.url, ownerBackendNodeId: owner, loaderId: childTree.frame.loaderId });
-        for (const ch of childTree.childFrames ?? []) await visit(childSid, ch, key);
+        const inaccessible = inaccessibleFrame(childTree);
+        out.push({ key, sessionId: childSid, frameId: fid, parentKey, url: childTree.frame.url, ownerBackendNodeId: owner, loaderId: childTree.frame.loaderId, inaccessible, incomplete: childTree.incomplete });
+        if (!inaccessible) for (const ch of childTree.childFrames ?? []) await visit(childSid, ch, key);
         return;
       }
       key = `${sid ?? ""}|${fid}`;
-      let owner: number | undefined;
-      if (parentKey) {
-        try {
-          owner = (await this.send<any>("DOM.getFrameOwner", { frameId: fid }, sid)).backendNodeId;
-        } catch {
-          /* ignore */
-        }
-      }
-      out.push({ key, sessionId: sid, frameId: fid, parentKey, url: node.frame.url, ownerBackendNodeId: owner, loaderId: node.frame.loaderId });
-      for (const ch of node.childFrames ?? []) await visit(sid, ch, key);
+      const owner = parentKey ? node.ownerBackendNodeId ?? await this.frameOwner(fid, sid) : undefined;
+      out.push({ key, sessionId: sid, frameId: fid, parentKey, url: node.frame.url, ownerBackendNodeId: owner, loaderId: node.frame.loaderId, inaccessible, incomplete: node.incomplete });
+      if (!inaccessible) for (const ch of node.childFrames ?? []) await visit(sid, ch, key);
     };
-    const tree = (await this.send<any>("Page.getFrameTree", {})).frameTree;
+    const tree = await this.frameTree();
     this.mainFrameId = tree.frame.id;
-    await visit(undefined, tree, undefined, true);
+    await visit(undefined, tree);
     // Out-of-process iframes are not listed in the parent's frame tree: add each
     // child session, locating its owner <iframe> and the frame that contains it.
     const seen = new Set(out.map((f) => f.frameId));
@@ -457,28 +528,20 @@ export class CdpTab {
       progress = false;
       for (const [childSid, c] of this.children) {
         if (seen.has(c.targetId)) continue;
-        let childTree: any;
-        try {
-          childTree = (await this.send<any>("Page.getFrameTree", {}, childSid)).frameTree;
-        } catch {
-          continue;
-        }
         // owner lives in some already-known session
         const sessions = [undefined, ...new Set(out.map((f) => f.sessionId).filter(Boolean))] as (string | undefined)[];
         let owner: number | undefined;
         let ownerSid: string | undefined;
         for (const sid of sessions) {
-          try {
-            owner = (await this.send<any>("DOM.getFrameOwner", { frameId: c.targetId }, sid)).backendNodeId;
+          owner = await this.frameOwner(c.targetId, sid);
+          if (owner != null) {
             ownerSid = sid;
             break;
-          } catch {
-            /* not in this session */
           }
         }
         if (owner == null) continue;
         let parentKey: string | undefined;
-        for (const f of out.filter((x) => x.sessionId === ownerSid)) {
+        for (const f of out.filter((x) => x.sessionId === ownerSid && !x.inaccessible)) {
           try {
             const ctx = await this.isolatedContext(f.key);
             await this.send("DOM.resolveNode", { backendNodeId: owner, executionContextId: ctx }, ownerSid);
@@ -489,14 +552,26 @@ export class CdpTab {
           }
         }
         const key = `${childSid}|${c.targetId}`;
-        out.push({ key, sessionId: childSid, frameId: c.targetId, parentKey: parentKey ?? out[0].key, url: childTree.frame.url, ownerBackendNodeId: owner, loaderId: childTree.frame.loaderId });
         seen.add(c.targetId);
-        for (const ch of childTree.childFrames ?? []) await visit(childSid, ch, key);
+        let childTree: FrameNode;
+        try {
+          childTree = await this.frameTree(childSid, c.targetId);
+        } catch {
+          out.push({ key, sessionId: childSid, frameId: c.targetId, parentKey: parentKey ?? out[0].key, url: c.url, ownerBackendNodeId: owner, inaccessible: true });
+          continue;
+        }
+        const inaccessible = inaccessibleFrame(childTree);
+        out.push({ key, sessionId: childSid, frameId: c.targetId, parentKey: parentKey ?? out[0].key, url: childTree.frame.url, ownerBackendNodeId: owner, loaderId: childTree.frame.loaderId, inaccessible, incomplete: childTree.incomplete });
+        if (!inaccessible) for (const ch of childTree.childFrames ?? []) await visit(childSid, ch, key);
         progress = true;
       }
     }
     for (const f of out) if (f.loaderId) this.loaders.set(f.key, f.loaderId);
     return out;
+  }
+
+  private async frameOwner(frameId: string, sessionId?: string): Promise<number | undefined> {
+    return (await this.send<{ backendNodeId: number }>("DOM.getFrameOwner", { frameId }, sessionId).catch(() => undefined))?.backendNodeId;
   }
 
   mainKey(): string {

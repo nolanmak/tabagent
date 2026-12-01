@@ -32,6 +32,8 @@ export interface FrameTree {
   ownerFrameKey?: string;
   /** Origin denied by site policy: render a placeholder, no nodes, no refs. */
   denied?: string;
+  inaccessible?: boolean;
+  incomplete?: boolean;
   /** backendNodeIds of password / card inputs in this frame (values masked). */
   sensitive?: number[];
 }
@@ -201,7 +203,10 @@ function build(frames: FrameTree[], opts: { mode: "interactive" | "full"; root?:
         return children.length ? [{ role: rawRole || "generic", key, children }] : [];
       };
 
-      if (n.ignored) return transparent();
+      const frameOwner = rawRole === "Iframe" || rawRole === "IframePresentational";
+      const cf = frameOwner && n.backendDOMNodeId != null ? frameFor(f.key, n.backendDOMNodeId) : undefined;
+      const inaccessible = frameOwner && (cf?.inaccessible || (!cf && f.incomplete));
+      if (n.ignored && !inaccessible && !cf?.denied) return transparent();
       if (SKIP.has(rawRole)) return [];
       if (rawRole === "StaticText") {
         if (!full) return [];
@@ -212,11 +217,13 @@ function build(frames: FrameTree[], opts: { mode: "interactive" | "full"; root?:
 
       const name = clean(n.name?.value);
 
-      if ((rawRole === "Iframe" || rawRole === "IframePresentational") && n.backendDOMNodeId != null) {
-        const cf = frameFor(f.key, n.backendDOMNodeId);
+      if (frameOwner && (n.backendDOMNodeId != null || inaccessible)) {
         const head = `- iframe${name ? " " + quote(name) : ""}`;
         if (cf?.denied) {
           return [{ role: "iframe", line: { head, tail: ` (content hidden: ${cf.denied} is denied by site policy)`, interactive: false }, children: [] }];
+        }
+        if (inaccessible) {
+          return [{ role: "iframe", line: { head, tail: " (content hidden: frame is inaccessible to the debugger)", interactive: false }, children: [] }];
         }
         const refKey: [string, number] | undefined = full ? key : undefined;
         return [{ role: "iframe", key, line: { head, tail: "", refKey, interactive: false }, children: cf ? renderFrame(cf) : [] }];

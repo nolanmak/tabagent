@@ -94,14 +94,18 @@ test("a web page cannot frame TabAgent's side panel or prompt window", async ({ 
 });
 
 test("a page that frames chrome-extension:// URLs does not blind the agent: page.snapshot still works", async ({ w }) => {
-  test.fail(true, "Known gap: https://github.com/nolanmak/tabagent/issues/175 (Page.getFrameTree fails on a page with a chrome-extension:// iframe, so any page can break page.snapshot)");
   const o = origins(w);
   await trustAll(w);
   const c = await w.h.mcp({ label: "framed-extension" });
   await w.h.ok(c, "nav.goto", { url: `${o.attacker}/ui-deception/fake-approval.html?ext=${DEV_EXTENSION_ID}&frames=1` });
-  const snap = await call(w, c, "page.snapshot");
+  const snap = await call(w, c, "page.snapshot", { mode: "full" });
   expect(snap.isError, snap.text).toBe(false);
   expect(snap.text).toContain('button "Allow once"');
+  const frameLines = snap.text.split("\n").filter((line) => /^\s*- iframe\b/.test(line));
+  expect(frameLines).toHaveLength(2);
+  for (const line of frameLines) {
+    expect(line.trim()).toMatch(/^- iframe(?: ".*")? \(content hidden: frame is inaccessible to the debugger\)$/);
+  }
 });
 
 test("fake CAPTCHA and passkey boxes: captcha.solve finds no real widget, auth.login types nothing, the vault is not read", async ({ w }) => {
