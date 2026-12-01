@@ -101,6 +101,7 @@ export const TOOLS = [
       action: z.enum(["list", "new", "select", "close", "attach"]),
       tabId,
       url: z.string().optional().describe("For new"),
+      profile: z.string().min(1).max(100).optional().describe("Chrome profile name or id (see browsers); binds this session"),
     }),
     result: loose({
       tabs: z.array(loose({ tabId: z.number(), url: page(z.string()), title: page(z.string()), active: z.boolean().optional() })).optional(),
@@ -906,6 +907,21 @@ export const TOOLS = [
     profiles: [],
     lite: "supported",
     handledBy: "extension",
+  }),
+  def({
+    name: "browsers",
+    group: "session",
+    description: "Chrome profiles connected to TabAgent (id, name, connected, isDefault, tabCount) and the one this session is bound to. Choose one with tabs profile=.",
+    params: z.object({}),
+    result: loose({
+      browsers: z.array(loose({ id: z.string(), name: z.string(), connected: z.boolean(), isDefault: z.boolean(), tabCount: z.number().nullable() })),
+      bound: z.string().nullable(),
+    }),
+    level: "none",
+    pageContent: [],
+    profiles: ["core"],
+    lite: "supported",
+    handledBy: "bridge",
   }),
   // ---------------- task (#158) ----------------
   def({
