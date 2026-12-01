@@ -5,6 +5,17 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Live view outside the browser (opt-in, #218)
+
+- Watch an agent's tab from outside the side panel: `GET /v1/live` streams masked frames, steps and status as
+  server-sent events for one session (`session=`), a run (`run=`, waits for it) or whatever acted last
+  (`follow=active`); `GET /v1/live/sessions` lists what you may watch. See [docs/live-view.md](docs/live-view.md).
+- Off by default: `tabagent config live.enabled on` or Settings → "Allow live view outside the browser";
+  `live.fps` (1-5, default 2) and `live.allowGmail`. Agents cannot turn it on.
+- A client watches its own sessions; everyone's needs your CLI token or `tabagent token create <name> --viewer`.
+- Frames are masked like recordings and taken only while someone watches; denylisted, password, account,
+  mail and browser pages show a placeholder. Nothing is stored. A watched session's row shows "Live: N viewers".
+
 ### Agents in Gmail (opt-in, #188)
 
 - "Allow agents in Gmail" in the side panel's Settings, or `tabagent config gmail.allow on|off`: agents

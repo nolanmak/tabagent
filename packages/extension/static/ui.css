@@ -407,6 +407,8 @@ button.session-tab.active { color: var(--fg); font-weight: 500; }
 .rec-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--danger); vertical-align: middle; animation: rec-pulse 1.6s ease-in-out infinite; }
 @keyframes rec-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+/* #218: "Live: N viewers" on a session row while someone watches it outside the browser. */
+.live-viewers { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 600; color: var(--danger); border: 1px solid currentColor; vertical-align: middle; }
 button.rec-toggle { flex: none; }
 button.rec-toggle.on { color: var(--danger-text); }
 button.rec-toggle.on:hover { color: var(--danger-text); background: var(--danger-soft); }

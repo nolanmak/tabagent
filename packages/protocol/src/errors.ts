@@ -18,6 +18,8 @@ export const ERROR_CODES = [
   "DIALOG_OPEN",
   "TOO_LARGE",
   "CAPTCHA_UNSOLVED",
+  /** #218: too many live viewers (HTTP 429). */
+  "RATE_LIMITED",
   "INTERNAL",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

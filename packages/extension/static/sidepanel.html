@@ -170,6 +170,11 @@
     <p class="section-note">Off: agents cannot open mail.google.com. On: agents can read your mail and write, reply and send, and every send (Send, Ctrl/Cmd+Enter, Schedule send) asks you here first. Saved passwords, your Google account and password managers stay blocked either way. Also <code>tabagent config gmail.allow on|off</code>. Agents cannot turn this on.</p>
     <label class="switch-row warnish"><input type="checkbox" id="allowGmail" /> <span><strong>Allow agents in Gmail</strong></span></label>
   </div>
+  <div class="settings-group" id="liveGroup" hidden>
+    <h3>Live view</h3>
+    <p class="section-note">Off: nothing outside this browser can watch an agent's tab. On: your own terminal (<code>tabagent watch</code>), tokens made with <code>tabagent token create &lt;name&gt; --viewer</code>, and each agent for its own sessions can watch agent tabs live through the bridge on this computer, masked like recordings (passwords, cards, codes and filled fields covered; denylisted sites, password and mail pages shown as a placeholder). Pictures are taken only while someone watches and are never stored. Also <code>tabagent config live.enabled on|off</code>. Agents cannot turn this on.</p>
+    <label class="switch-row"><input type="checkbox" id="liveEnabled" /> <span>Allow live view outside the browser</span></label>
+  </div>
   <div class="settings-group" id="recordingGroup" hidden>
     <h3>Recording</h3>
     <p class="section-note">A recording keeps one picture per agent action, with passwords, card numbers, codes and sign-in fields covered before the picture leaves the tab. Denylisted sites and password or mail pages are never recorded. Recordings stay on this computer (<code>~/.tabagent/recordings</code>, 14 days or 2 GB). Each session also has its own Record button.</p>

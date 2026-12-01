@@ -216,12 +216,50 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 - **Live view is different.** The chat page's live view (#164) streams a screencast to the chat page only:
   its frames never go to the bridge, storage, logs or the audit, and it is not masked because nothing is
   kept. Recording is a separate path with its own consent, and its pictures are masked because they are
-  kept.
+  kept. Live view outside the browser (#218, below) leaves the extension, so it is masked like recordings.
 
 **What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
 (an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
 `data-tabagent-mask`; the same goes for text in motion recordings. Canvas and video content is not inspected. A field that a script moves away and back between the two box reads around a capture can show unmasked in that frame. Use the denylist for sites
 you never want in a recording.
+
+### Live view outside the browser (opt-in, #218)
+
+The bridge can stream an agent's tab to viewers outside the browser (a terminal, the Jarvis dashboard, a
+Discord status) at `GET /v1/live` (docs/live-view.md, docs/specs/live-view.md). Unlike the chat page's
+screencast (#164), these frames leave the extension, so they follow the recording rules.
+
+- **Off by default, never turned on by an agent.** `tabagent config live.enabled on` or Settings → "Allow
+  live view outside the browser" (which writes the bridge config over the paired socket, like Gmail's
+  toggle). `settings.change` refuses `live`, `liveEnabled`, `live.enabled`, `live.fps` and `live.allowGmail`, so
+  no agent can turn it on or raise the rate (1-5 fps, default 2). While off, `/v1/live` answers 403 with a hint.
+- **Who may watch what (S5).** A client may watch its own sessions. Other clients' sessions, and
+  `follow=active` across them, need a viewer-capable token: the bridge secret (your CLI), or a token made with
+  `tabagent token create <name> --viewer`. Agent tokens are not viewer-capable. Tokens are read from the
+  `Authorization` header only, never the query string; the routes keep the Host and Origin checks of the
+  rest of `/v1` and send no CORS headers, so a web page can't read a stream. Viewers are limited to 4 per
+  session and 8 in total (429).
+- **No unmasked frame, ever (S1).** The extension captures only while someone watches (nothing runs with no
+  viewer), with the recorder's capture: the same fields are covered before the picture is encoded. After each
+  capture the tab's URL is checked again, and a page that became denylisted, a vault or mail page, or a
+  browser page is replaced by a grey placeholder. If masks can't be read, the viewer gets a status with no
+  image. There is no fallback to an unmasked screencast. A command running in the session or an open dialog
+  skips that capture.
+- **What never goes live (S4).** Denylisted sites, password-manager hosts, Google passwords and account pages,
+  browser pages and the Chrome Web Store show a placeholder with the origin only. Gmail is a placeholder unless
+  both "Allow agents in Gmail" and `live.allowGmail` are on; that check runs in the extension at capture time.
+- **Captions (S2) and steps (S3).** Frames carry the origin, a path without query or fragment (id- or
+  token-like segments and segments over 24 characters become `…`, at most 80 characters) and a title of at most
+  80 characters; placeholder pages carry neither. Steps carry the tool name, the action kind (`click`, `type`,
+  …), the outcome and the error code: never parameters, refs, typed text or labels. The bridge re-applies the
+  caption rules to what it relays.
+- **Nothing kept.** Frames are never audited, logged or written to disk; each viewer holds at most the
+  newest unsent frame. The audit log has `live.view.started` / `live.view.stopped` (`viewer`, `client`,
+  `sessionId`, `runId`) and `live.toggled`. The side panel shows "Live: N viewers" on a watched session's row.
+- **Accepted risks.** Anyone holding the bridge secret or a viewer token can watch every agent tab while live
+  view is on; treat a viewer token like the secret. An agent with shell access as you can run
+  `tabagent config live.enabled on`. Text a page prints as ordinary text (not in a field) is shown, as in
+  recordings.
 
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)
 
@@ -402,7 +440,7 @@ field from an allowlist: it never returns the pairing secret, bridge tokens or s
 token, and each call is in the audit log. Anything else is refused with a pointer: YOLO and
 `devAllowSensitive` go through `policy.mode_change` (#109), and the denylist and sites through the
 other approval-gated policy tools above. Session recording is refused with a pointer to the side panel
-(#171), and so is "Allow agents in Gmail" (`allowGmail`, #188). `settings.get` reports `allowGmail`
+(#171), and so is "Allow agents in Gmail" (`allowGmail`, #188) and live view outside the browser (#218). `settings.get` reports `allowGmail`
 read-only, and `vaultDenyHosts` as it applies right now.
 
 ### Never reachable
