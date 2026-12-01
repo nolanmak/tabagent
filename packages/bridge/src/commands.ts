@@ -500,6 +500,11 @@ Usage:
   tabagent recordings [list] [--session S] [--run R] [--json] | show <id> [--json] | delete <id> | prune [--dry-run]
                                        Session recordings (masked steps; turned on in the side panel).
                                        list --json prints one JSON array (docs/recording-format.md)
+  tabagent watch [--session <id> | --run <id>] [--format kitty|iterm|text] [--fps n] [--once]
+                                       Watch an agent's tab live in this terminal (default: the active session).
+                                       Kitty graphics in Ghostty, kitty and WezTerm; inline images in iTerm2; else text.
+                                       Keys: q quit, p pause, s save the frame. Needs \`tabagent config live.enabled on\`
+  tabagent watch --list [--json]       Sessions you can watch
   tabagent settings show [--json]      Denylist, site policies, YOLO and preferences (never secrets)
   tabagent kill                        Stop every agent now (resume only from the side panel)
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
