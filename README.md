@@ -100,6 +100,24 @@ server's environment (`claude mcp add browser -e TABAGENT_CHANNEL_NAME=browser -
 Channels are an undocumented Claude Code surface and may be dropped by org policy, third-party
 providers or a future release.
 
+### Watch an agent live in your terminal
+
+`tabagent watch` shows the agent's tab in a terminal pane a few times a second, masked like recordings,
+with the latest step underneath. Live view is off by default: turn it on with
+`tabagent config live.enabled on` (and `tabagent config live.fps 1..5`, default 2).
+
+```bash
+tabagent watch                    # follow whichever session acted last
+tabagent watch --list             # sessions you can watch
+tabagent watch --session <id>     # or --run <id>
+tabagent watch --once --format kitty > frame.kitty   # one frame's escape sequence, then exit
+```
+
+Ghostty, kitty and WezTerm get images through the kitty graphics protocol; iTerm2 gets inline
+images; any other terminal (or tmux) gets a text view with the page and the steps. `--format
+kitty|iterm|text` overrides the detection. Keys: `q` quits, `p` pauses, `s` saves the current frame
+to `./tabagent-frame-<time>.png`. Details: [docs/specs/live-view.md](docs/specs/live-view.md) (LV7).
+
 ## Docs
 
 - [Tool reference](docs/tools.md) (generated from the registry)

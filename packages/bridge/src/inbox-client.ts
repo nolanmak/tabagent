@@ -14,8 +14,8 @@ export interface SseEvent {
   data: string;
 }
 
-/** Incremental `text/event-stream` parser: feed it chunks, it calls `onEvent` per complete event. */
-export function createSseParser(onEvent: (e: SseEvent) => void): (chunk: string) => void {
+/** Incremental `text/event-stream` parser: feed it chunks, it calls `onEvent` per complete event and `onComment` per `:` line. */
+export function createSseParser(onEvent: (e: SseEvent) => void, onComment?: (text: string) => void): (chunk: string) => void {
   let buf = "";
   let event = "";
   let data: string[] = [];
@@ -29,7 +29,7 @@ export function createSseParser(onEvent: (e: SseEvent) => void): (chunk: string)
         if (data.length) onEvent({ event: event || "message", data: data.join("\n") });
         event = "";
         data = [];
-      } else if (line.startsWith(":")) continue;
+      } else if (line.startsWith(":")) onComment?.(line.slice(1));
       else {
         const c = line.indexOf(":");
         const field = c < 0 ? line : line.slice(0, c);

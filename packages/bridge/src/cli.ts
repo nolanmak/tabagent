@@ -1,6 +1,6 @@
-// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | settings | kill | approve | skill | config | setup | <tool>
+// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | watch | settings | kill | approve | skill | config | setup | <tool>
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync, watchFile } from "node:fs";
+import { existsSync, readFileSync, statSync, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -20,6 +20,7 @@ import { recordingsS3Command } from "./recordings/s3-cli";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
+import { watchCommand } from "./watch/command";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
@@ -265,6 +266,31 @@ async function bridgeCall(f: Flags): Promise<ToolCall> {
   return (tool, params) => restCall({ port: cfg.port, token: process.env.TABAGENT_TOKEN ?? cfg.secret }, tool, params);
 }
 
+/** LV7: `tabagent watch`, with the CLI's own token (viewer-capable, LV5). */
+async function cmdWatch(pos: string[], f: Flags) {
+  const cfg = portOf(f);
+  if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
+  const code = await watchCommand(pos, f, {
+    port: cfg.port,
+    token: process.env.TABAGENT_TOKEN ?? cfg.secret,
+    env: process.env,
+    cwd: process.cwd(),
+    stdout: process.stdout,
+    stderr: process.stderr,
+    stdin: process.stdin,
+    writeFile: (p, bytes) => writeFileSync(p, bytes, { mode: 0o600 }),
+    onSignal: (cb) => {
+      const sigs = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+      for (const s of sigs) process.on(s, cb);
+      return () => {
+        for (const s of sigs) process.off(s, cb);
+      };
+    },
+  });
+  // The kitty/iTerm2 payload can be megabytes: let stdout drain before exiting.
+  process.stdout.write("", () => process.exit(code));
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 const { f, rest: pos } = parseFlags(rest);
 switch (cmd) {
@@ -320,6 +346,9 @@ switch (cmd) {
     print(await approveCommand(pos, f, { platform: process.platform, api: (path, method, body) => api(cfg.port, cfg.secret, path, method, body) }));
     break;
   }
+  case "watch":
+    await cmdWatch(pos, f);
+    break;
   case "skill":
     print(skillCommand(pos, f, skillSource()));
     break;

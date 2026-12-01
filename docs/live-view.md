@@ -4,6 +4,9 @@ Watch what an agent does in its Chrome tab from outside the side panel: a termin
 bridge serves masked frames, steps and status as server-sent events on `GET /v1/live`. Design and decisions:
 [specs/live-view.md](specs/live-view.md). Security: [SECURITY.md](SECURITY.md#live-view-outside-the-browser-opt-in-218).
 
+In a terminal, `tabagent watch` is the client: it uses your CLI token and picks kitty graphics (Ghostty, kitty,
+WezTerm), iTerm2 inline images or a text view. See the [README](../README.md#watch-an-agent-live-in-your-terminal).
+
 ## Turn it on
 
 Off by default. Only you can turn it on; agents can't (`settings.change` refuses every live key).
