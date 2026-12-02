@@ -50,8 +50,10 @@ describe("browsers messages", () => {
 });
 
 describe("browserDisplayName (D1 order)", () => {
-  it("email, else label, else Profile <short id>", () => {
-    expect(browserDisplayName({ email: "a@b.com", label: "Work", browserId: ID })).toBe("a@b.com");
+  it("label, else email, else Profile <short id>", () => {
+    // A label the user typed wins over the account email (#227: the email is now asked for at pairing).
+    expect(browserDisplayName({ email: "a@b.com", label: "Work", browserId: ID })).toBe("Work");
+    expect(browserDisplayName({ email: "a@b.com", label: "  ", browserId: ID })).toBe("a@b.com");
     expect(browserDisplayName({ email: "", label: " Work ", browserId: ID })).toBe("Work");
     expect(browserDisplayName({ browserId: ID })).toBe("Profile 0b7c1f4e");
   });

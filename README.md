@@ -69,8 +69,10 @@ profile's side panel. `tabagent status` and `tabagent profiles` list them. Agent
 profile for its whole life, and sessions in different profiles run side by side. Without a choice they
 use the default: `tabagent profiles default <name>` (or "Make default" in the side panel), else the first
 connected profile. `tabagent mcp --browser <name>` (or `TABAGENT_BROWSER`) pins a whole MCP session to
-one profile. Profiles are named by the label you type in the side panel, or by the profile's Google
-account email if you click "Use my Chrome account email". Details: [docs/specs/multi-profile.md](docs/specs/multi-profile.md).
+one profile. When you click Pair, Chrome asks once whether TabAgent may read the profile's Google account
+email; allow it and the profile is named by that email (pairing works either way). A label you type in the
+side panel's Settings wins over the email; with neither, the name is `Profile <short id>`. Profiles paired
+before this get a one-time "Name this profile by its Google account email?" prompt. Details: [docs/specs/multi-profile.md](docs/specs/multi-profile.md).
 
 The default `core` profile keeps the tool list small (16 tools). Add more with
 `npx -y @nolmak/tabagent mcp --profile forms,data` (`forms`, `data`, `dev`, `full`, `auth`). Sign-in tools live in `auth`. Shell-only agents can
