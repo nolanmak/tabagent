@@ -80,6 +80,19 @@ to whom.
   a legacy socket from a different extension ID is refused exactly as today while another legacy socket is
   connected. Legacy and new browsers can be connected together. A legacy extension gets no new message types
   (they are behind the `browsers` feature, MP9).
+- **MP6a. Legacy profile upgraded in place (#239).** A profile connected as the legacy browser that reloads with
+  a newer build comes back under its real `browserId` (and its email as the name), so the legacy entry never
+  returns. A session still bound to a disconnected legacy browser is moved, at its next routed call, to:
+  1. the one non-legacy browser that connected after the legacy one dropped and is still connected, else
+  2. the owner's default (MP5), when it is a connected non-legacy browser.
+  Otherwise it stays bound and the call fails with `NO_EXTENSION` naming the connected profiles, with the hint
+  "Run `tabagent profiles default <name>` with the right one (this session moves there on its next call), or
+  reconnect the TabAgent MCP server to start a new session." A legacy browser that reconnects (still the old
+  build) keeps its sessions. The move is audited as `browser.rebind` `{from, to, toName, sessions, why: "only" |
+  "default"}`. This is the one exception to D2: the browser a session was bound to is gone for good.
+  A legacy entry that has been disconnected for more than 10 minutes (`LEGACY_STALE_MS`), with no session bound
+  to it and not the default, is left out of `tabagent profiles`, `/v1/status`, the `browsers` tool and
+  `browsers.list`. It stays in config.json and in the audit log.
 - **MP7. Duplicate browserId.** Copying a Chrome profile directory copies its `browserId`. When a hello with the
   id of a connection that was healthy (open, pinged within the last 25 s) replaces it, the bridge counts a
   takeover; the third takeover of the same id within 60 s is refused with `UNAUTHORIZED` "Two Chrome profiles
@@ -198,7 +211,7 @@ result is matched by command id and socket. A slow or dead browser only holds up
 `Caller` gains `browser?: {id, name}`. Tool records (`record`, `minimal`) of a call that went to, or is bound to,
 a browser, and events an extension sends (prompt, decision, killed, session.ended, ...), get `browserId` and
 `browserName`. Connection events are audited: `browser.connected`, `browser.disconnected`,
-`browser.duplicate` (MP7), `browser.default` (MP5).
+`browser.duplicate` (MP7), `browser.default` (MP5), `browser.rebind` (MP6a).
 
 ## CLI and REST
 
@@ -237,6 +250,7 @@ a browser, and events an extension sends (prompt, decision, killed, session.ende
 | `tabs` with another `profile` after binding | `BAD_REQUEST`; start a new session. |
 | Default set but offline | `NO_EXTENSION` naming it after `extWaitMs` (MP5). |
 | Legacy extension | MP6; it is one more browser named `Chrome`. |
+| Legacy profile reloads with a new build | MP6a: its sessions move to the new entry when that is unambiguous; otherwise `NO_EXTENSION` naming the connected profiles and the fix. The stale `Chrome` entry leaves the list after 10 minutes. |
 | Legacy + new extension in the same profile | Impossible in practice (one extension per profile); they would be two browsers. |
 | Kill switch pressed in one profile | Only that profile's worker pauses (the kill switch is per extension); `session.kill_all` from an agent pauses all (MP11). Auth sessions drop globally (D4). |
 | A prompt answered via `tabagent approve` | Routed to the browser that mirrored it. |
