@@ -1146,7 +1146,9 @@ async function withBrowser(agents: Agent[]): Promise<Agent[]> {
         if (t) tabs[id] = { title: t.title, url: t.pendingUrl || t.url };
       }),
   );
-  return enrichAgents(agents, { sessions, tabs, activity, sentAt }, Date.now());
+  // #237: a session bound to another profile shows that profile's name instead of tabs.
+  const browserNames = Object.fromEntries((browsersList?.browsers ?? []).map((b) => [b.id, b.name]));
+  return enrichAgents(agents, { sessions, tabs, activity, sentAt, selfBrowserId: browsersList?.self, browserNames }, Date.now());
 }
 
 const screencasts = createScreencasts({

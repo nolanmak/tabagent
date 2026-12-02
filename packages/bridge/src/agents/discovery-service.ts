@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import type { Agent, AgentSources } from "@tabagent/protocol";
 import { RolloutFinder } from "./codex-transcript";
 import { CodexRpc, defaultCodexSocket, loadedThreadIds, readThread } from "./codex";
-import { codexThreadToAgent, mergeAgents, parseAgentId, parseClaudeAgents, toAgent, type AgentBase, type LinkOf } from "./discovery";
+import { codexThreadToAgent, joinSessionsByPid, mergeAgents, parseAgentId, parseClaudeAgents, toAgent, type AgentBase, type BrowserOf, type LinkOf, type SessionProcs } from "./discovery";
 import { RemoteControlReader } from "./remote";
 import { pickTitle, TitleReader, transcriptPath } from "./titles";
 
@@ -19,6 +19,10 @@ export interface DiscoveryOpts {
   now?: () => number;
   /** AD4: live inbox link for an agent, applied on every list and resolve (never cached). */
   linkOf?: LinkOf;
+  /** #237: the live MCP stdio sessions with their proxies' pid chains, joined to agents on every read. */
+  sessionProcs?: () => SessionProcs[];
+  /** #237 multi-profile: the browser a session is bound to. */
+  browserOf?: BrowserOf;
   /** #137: Claude transcripts, for session titles; default $TABAGENT_CLAUDE_PROJECTS_DIR, else ~/.claude/projects. */
   claudeProjectsDir?: string;
   /** #151: Claude session records, for Remote Control URLs; default $TABAGENT_CLAUDE_SESSIONS_DIR, else ~/.claude/sessions. */
@@ -54,6 +58,8 @@ export class AgentDiscovery {
   private cache: { at: number; value: SourceLists } | null = null;
   private inflight: Promise<SourceLists> | null = null;
   linkOf: LinkOf;
+  private sessionProcs: () => SessionProcs[];
+  private browserOf?: BrowserOf;
   private titles: TitleReader;
   private remote: RemoteControlReader;
   private rollouts: RolloutFinder;
@@ -66,6 +72,8 @@ export class AgentDiscovery {
     this.cacheMs = o.cacheMs ?? 5_000;
     this.now = o.now ?? Date.now;
     this.linkOf = o.linkOf ?? (() => null);
+    this.sessionProcs = o.sessionProcs ?? (() => []);
+    this.browserOf = o.browserOf;
     this.titles = new TitleReader({ projectsDir: o.claudeProjectsDir });
     this.remote = new RemoteControlReader({ sessionsDir: o.claudeSessionsDir });
     this.rollouts = new RolloutFinder({ codexHome: o.codexHome });
@@ -118,7 +126,8 @@ export class AgentDiscovery {
   }
 
   private linked(l: SourceLists): AgentList {
-    return { agents: mergeAgents(l.lists, this.linkOf), sources: l.sources };
+    const join = joinSessionsByPid(l.lists.flat(), this.sessionProcs());
+    return { agents: mergeAgents(l.lists, this.linkOf, (a) => join.get(a.id), this.browserOf), sources: l.sources };
   }
 
   private async sourcesFresh(): Promise<SourceLists> {
@@ -133,13 +142,14 @@ export class AgentDiscovery {
     if (p.vendor === "claude") {
       const all = await this.claudeAgents().catch(() => [] as AgentBase[]);
       const hit = all.find((a) => a.id === id);
-      return hit ? toAgent(hit, this.linkOf(hit)) : null;
+      return hit ? toAgent(hit, this.linkOf(hit), joinSessionsByPid(all, this.sessionProcs()).get(hit.id), this.browserOf) : null;
     }
     const rpc = await CodexRpc.connect(this.codexSocket, this.codexTimeoutMs).catch(() => null);
     if (!rpc) return null;
     try {
       const a = codexThreadToAgent(await readThread(rpc, p.threadId));
-      return a ? toAgent(a, this.linkOf(a)) : null;
+      // #237: a Codex thread has no pid, so it never joins by ancestry.
+      return a ? toAgent(a, this.linkOf(a), undefined, this.browserOf) : null;
     } catch {
       return null;
     } finally {

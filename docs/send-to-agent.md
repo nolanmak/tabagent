@@ -50,7 +50,11 @@ Clicking a session opens `chat.html` in a new tab (or switches to it if it is al
   shows the tab it is using, live. With several tabs, pick one; click the picture (or **Larger**) for a
   bigger view; collapse the strip to stop it. It is view-only: nothing you do on it reaches the page.
   Side panel rows and the rail show **Working in browser** (with the tab's title) while the session runs
-  a browser command or ran one in the last 10 seconds, and the number of its tabs otherwise.
+  a browser command or ran one in the last 10 seconds, and the number of its tabs otherwise. This also
+  works for a Claude session that uses TabAgent as a plain MCP server (not connected): the bridge finds its
+  TabAgent session by process ancestry. Codex threads have no process id, so they are not matched this way.
+  If the session's tabs are in another Chrome profile, the row says **Open in the \<name\> profile**;
+  that profile's side panel opens them.
 
 The conversation is read from Claude Code's own transcript (`~/.claude/projects/…/<session>.jsonl`) by
 your local TabAgent bridge, only for sessions it lists, and only shown in TabAgent's own extension pages.

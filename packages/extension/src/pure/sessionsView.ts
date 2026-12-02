@@ -81,7 +81,12 @@ export interface SessionRowOpts {
   profile?: string;
 }
 
-/** `replayable` (#172): the session has a recording on disk, so the row links to its replay even after recording stopped. */
+/**
+ * `replayable` (#172): the session has a recording on disk, so the row links to its replay even after recording
+ * stopped. The row's button and each listed tab carry
+ * `data-open-tab` (#237): a click goes through the same ui.focusTab path as the Agents panel's badge (#202), view
+ * only, with its "Tab closed" note. The Sessions list only holds this profile's sessions, so its tabs are always here.
+ */
 export function sessionRowHtml(s: SessionView, replayable = false, o: SessionRowOpts = {}): string {
   const n = s.tabList.length;
   const shown = sessionName(s);
@@ -95,12 +100,12 @@ export function sessionRowHtml(s: SessionView, replayable = false, o: SessionRow
   const head = o.editing !== undefined
     ? `<span class="session-summary editing"><span class="dot g-${esc(s.color)}" aria-hidden="true"></span>${renameInputHtml(s.nameKey, o.editing, s.label)}</span>`
     : s.viewTabId != null
-      ? `<button type="button" class="session-view" data-view-tab="${Number(s.viewTabId)}" title="View this session's tab" aria-label="View tab of session ${esc(shown)}">${summary}</button>`
+      ? `<button type="button" class="session-view" data-open-tab="${Number(s.viewTabId)}" title="View this session's tab" aria-label="View tab of session ${esc(shown)}">${summary}</button>`
       : `<span class="session-summary">${summary}</span>`;
   const tabs =
     n > 1
       ? `<ul class="session-tabs">${s.tabList
-          .map((t) => `<li><button type="button" class="session-tab${t.active ? " active" : ""}" data-view-tab="${Number(t.tabId)}" title="${esc(truncateTitle(t.title, 300))}"${t.active ? ' aria-current="true"' : ""}>${esc(truncateTitle(t.title))}</button></li>`)
+          .map((t) => `<li><button type="button" class="session-tab${t.active ? " active" : ""}" data-open-tab="${Number(t.tabId)}" aria-label="${esc(`Open ${truncateTitle(t.title, 300)} tab`)}" title="${esc(truncateTitle(t.title, 300))}"${t.active ? ' aria-current="true"' : ""}>${esc(truncateTitle(t.title))}</button></li>`)
           .join("")}</ul>`
       : "";
   const pencil = o.editing !== undefined ? "" : renameButtonHtml(s.nameKey, shown);

@@ -25,7 +25,7 @@ test("clicking a session row activates its tab", async ({ h }) => {
   const row = panel.locator("#sessions li.session", { hasText: "viewer" });
   await expect(row).toContainText("1 tab");
   // End is untouched by View: clicking the view button focuses, End stays a separate control.
-  await row.locator(`button.session-view[data-view-tab="${tabId}"]`).click();
+  await row.locator(`button.session-view[data-open-tab="${tabId}"]`).click();
   await expect.poll(() => isActive(h, tabId)).toBe(true);
   await expect.poll(() => h.sw.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id)).toBe(tabId);
   // keyboard: Enter on the focused view button
@@ -47,7 +47,7 @@ test("a two-tab session lists both tabs and each focuses the right one; a collap
   await expect(row).toContainText("2 tabs");
   const items = row.locator(".session-tabs button.session-tab");
   await expect(items).toHaveCount(2);
-  await expect(items.nth(0)).toHaveAttribute("data-view-tab", String(second)); // active first
+  await expect(items.nth(0)).toHaveAttribute("data-open-tab", String(second)); // active first
   await expect(items.nth(0)).toContainText("Article");
   await expect(items.nth(1)).toContainText("Fixtures home");
 
@@ -60,7 +60,7 @@ test("a two-tab session lists both tabs and each focuses the right one; a collap
   const groupId = await h.sw.evaluate(async (id) => (await chrome.tabs.get(id)).groupId, second);
   await activateOther(h, panel);
   await h.sw.evaluate(async (g) => chrome.tabGroups.update(g, { collapsed: true }), groupId);
-  await row.locator(`.session-tabs button[data-view-tab="${second}"]`).click();
+  await row.locator(`.session-tabs button[data-open-tab="${second}"]`).click();
   await expect.poll(() => isActive(h, second)).toBe(true);
   await expect.poll(() => h.sw.evaluate(async (g) => (await chrome.tabGroups.get(g)).collapsed, groupId)).toBe(false);
 
@@ -85,10 +85,10 @@ test("ui.focusTab refuses a tab no session owns, and the panel says so", async (
   // Insert and click in one step: a list redraw between the two would remove the stale row before the click.
   await panel.evaluate((id) => {
     const ul = document.getElementById("sessions")!;
-    ul.insertAdjacentHTML("beforeend", `<li class="session"><div class="session-head"><button class="session-view" data-view-tab="${id}">stale</button></div></li>`);
-    ul.querySelector<HTMLButtonElement>(`button[data-view-tab="${id}"]`)!.click();
+    ul.insertAdjacentHTML("beforeend", `<li class="session"><div class="session-head"><button class="session-view" data-open-tab="${id}">stale</button></div></li>`);
+    ul.querySelector<HTMLButtonElement>(`button[data-open-tab="${id}"]`)!.click();
   }, tabId);
-  await expect(panel.locator("#sessionsNotice")).toContainText("not a TabAgent session tab");
+  await expect(panel.locator("#sessionsNotice")).toContainText("Tab closed");
   await expect(panel.locator("#sessionsNotice")).toBeHidden({ timeout: 8000 });
   await userTab.close();
   await panel.close();

@@ -72,8 +72,10 @@ import {
   shortBrowserId,
   type BrowserInfo,
   type Hello,
+  INBOX_HEADERS,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
+import { parsePidChain } from "./agents/discovery";
 import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
@@ -156,6 +158,8 @@ interface RestSession {
   lastSeen: number;
   /** stdio MCP proxy sessions live until the proxy ends them (D8: one per MCP connection). */
   persistent: boolean;
+  /** #237: the stdio proxy's pid chain (x-tabagent-pids), to join the session to its agent by ancestry. */
+  pids?: number[];
 }
 
 export interface DaemonOpts {
@@ -332,6 +336,9 @@ export class Daemon {
       sendToExt: (m, browserId) => this.sendToBrowsers(m, browserId),
       bindForGrant: (sessionId, browserId) => this.bindForGrant(sessionId, browserId),
       nameOf: (key) => this.sessionNames.get(key),
+      // #237: plain MCP stdio sessions, joined to their agents by process ancestry.
+      sessionProcs: () => [...this.restSessions.values()].flatMap((s) => (s.pids?.length ? [{ sessionId: s.meta.id, pids: s.pids, lastSeen: s.lastSeen }] : [])),
+      browserOf: (sessionId) => this.bindings.get(sessionId),
       ...opts.agents,
     });
     this.reloader = new ExtensionReloader({
@@ -1726,6 +1733,10 @@ export class Daemon {
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    if (proxy) {
+      const pids = parsePidChain(String(req.headers[INBOX_HEADERS.pids] ?? ""));
+      if (pids.length) s.pids = pids;
+    }
     this.liveHub.noteSession(s.meta.id, who.name, s.meta.label);
     this.noteRun(s.meta.id, req.headers);
     // MP3: the Chrome profile this session asked for; read only until it is bound.

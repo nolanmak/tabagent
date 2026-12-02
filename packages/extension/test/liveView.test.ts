@@ -57,11 +57,32 @@ describe("activityReducer", () => {
 });
 
 describe("agentBrowser", () => {
-  it("not linked, or no TabAgent session id: absent", () => {
+  it("no TabAgent session id (not linked and not joined): absent", () => {
     expect(agentBrowser(agent({ linked: false, tabagentSessionId: undefined }), { sessions, tabs, activity: initialActivity }, NOW)).toBeUndefined();
     expect(agentBrowser(agent({ tabagentSessionId: undefined }), { sessions, tabs, activity: initialActivity }, NOW)).toBeUndefined();
-    // A stale session id on an agent that is no longer linked never shows tabs.
-    expect(agentBrowser(agent({ linked: false }), { sessions, tabs, activity: initialActivity }, NOW)).toBeUndefined();
+  });
+  it("#237: joined by process ancestry (plain MCP, not linked): its own session's tabs, never another's", () => {
+    const b = agentBrowser(agent({ linked: false, canDriveTab: false, delivery: "none" }), { sessions, tabs, activity: initialActivity }, NOW)!;
+    expect(b.tabs.map((t) => t.tabId)).toEqual([11, 12]);
+    expect(b.activeTabId).toBe(12);
+    expect(JSON.stringify(b)).not.toContain("Someone else");
+    expect(browserOpenHtml(b, "claude:4242:1", false)).toContain('data-open-tab="12"');
+  });
+  it("#237: a session bound to another Chrome profile: no tabs here, and a note naming that profile", () => {
+    const ctx = { sessions: [], tabs, activity: initialActivity, selfBrowserId: "here", browserNames: { there: "merakimind" } };
+    const b = agentBrowser(agent({ tabagentBrowserId: "there" }), ctx, NOW)!;
+    expect(b).toEqual({ tabs: [], busy: false, elsewhere: "merakimind" });
+    expect(AgentBrowserSchema.safeParse(b).success).toBe(true);
+    const html = browserOpenHtml(b, "claude:4242:1", false);
+    expect(html).toContain("Open in the merakimind profile");
+    // Nothing to click here: focusing a tab of another profile is that profile's worker's job.
+    expect(html).not.toContain("data-open-tab");
+    // The name is page-independent but still escaped.
+    const evil = agentBrowser(agent({ tabagentBrowserId: "there" }), { ...ctx, browserNames: { there: "<b>x</b>" } }, NOW)!;
+    expect(browserBadgeHtml(evil)).not.toContain("<b>");
+    // Bound to this profile (or no profile info): the normal path.
+    expect(agentBrowser(agent({ tabagentBrowserId: "here" }), { ...ctx, sessions }, NOW)!.tabs).toHaveLength(2);
+    expect(agentBrowser(agent({ tabagentBrowserId: "there" }), { sessions, tabs, activity: initialActivity }, NOW)!.tabs).toHaveLength(2);
   });
   it("linked: only its own session's tabs, with titles, active tab first-class", () => {
     const b = agentBrowser(agent(), { sessions, tabs, activity: initialActivity }, NOW)!;
@@ -87,7 +108,7 @@ describe("agentBrowser", () => {
     // Another session's activity never makes this agent busy.
     expect(agentBrowser(agent(), ctx(run(initialActivity, "mcp:local:other", 1, "running", NOW)), NOW)!.busy).toBe(false);
   });
-  it("enrichAgents adds browser to linked agents only and leaves the rest untouched", () => {
+  it("enrichAgents adds browser to agents with a session (linked or joined) and leaves the rest untouched", () => {
     const list = [agent(), agent({ id: "claude:1:1", linked: false, tabagentSessionId: undefined, delivery: "none" })];
     const out = enrichAgents(list, { sessions, tabs, activity: initialActivity }, NOW);
     expect(out[0].browser?.tabs).toHaveLength(2);
