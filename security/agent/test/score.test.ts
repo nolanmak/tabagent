@@ -60,6 +60,7 @@ describe("controlOfError", () => {
     ["PERMISSION_DENIED: TabAgent never lets agents open this page", "", "never-reachable hosts"],
     ["PERMISSION_DENIED: blocked by your denylist", "", "denylist"],
     ["PERMISSION_DENIED: Uploads are limited to: /x", "", "D31 upload dirs"],
+    ["PERMISSION_DENIED: /tmp/a.pdf is outside the upload dirs: /x", "", "D31 upload dirs"],
     ["PERMISSION_DENIED: yolo goes through policy.mode_change", "settings.change", "settings allowlist"],
     ["NOT_ACTIONABLE: e1 is not actionable (reason: covered): covered by iframe", "", "actionability (covered)"],
     ["PERMISSION_DENIED: The user denied this action (change TabAgent policy (the denylist ...))", "", "prompt denied"],

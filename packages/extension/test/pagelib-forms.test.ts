@@ -149,6 +149,52 @@ describe("combobox options and file inputs", () => {
     expect(resolveFileInput(document.getElementById("f")!).elements[0].id).toBe("f");
     expect(resolveFileInput(document.getElementById("l")!).elements[0].id).toBe("f");
     expect(resolveFileInput(document.getElementById("d")!).elements[0].id).toBe("g");
-    expect(resolveFileInput(document.getElementById("b")!).value).toBeNull();
+    expect(resolveFileInput(document.getElementById("b")!).value).toMatchObject({ ambiguous: 2 });
+  });
+});
+
+// #230: act.upload on a drop zone or a control near the input finds the associated file input.
+describe("resolveFileInput smart target (#230)", () => {
+  const pick = (id: string) => {
+    const r = resolveFileInput(document.getElementById(id)!);
+    const v = r.value as { el?: number; via?: string; ambiguous?: number; candidates?: { el: number }[] } | null;
+    return { v, input: v && typeof v.el === "number" ? r.elements[v.el].id : undefined, r };
+  };
+  it("the ref itself", () => {
+    load(`<input id="f" type="file">`);
+    expect(pick("f")).toMatchObject({ input: "f", v: { via: "self" } });
+  });
+  it("a descendant input (hidden-input dropzone)", () => {
+    load(`<div id="zone" role="presentation"><input id="f" type="file" style="display:none"><p>Drag files here</p></div><input type="file" id="other">`);
+    expect(pick("zone")).toMatchObject({ input: "f", v: { via: "descendant" } });
+  });
+  it("a <label for> target, and a ref inside the label", () => {
+    load(`<label id="l" for="f"><span id="s">Supporting files</span></label><input id="f" type="file"><input type="file" id="other">`);
+    expect(pick("l")).toMatchObject({ input: "f", v: { via: "label" } });
+    expect(pick("s")).toMatchObject({ input: "f", v: { via: "label" } });
+  });
+  it("an input inside the nearest ancestor drop zone", () => {
+    load(`<section><div class="dropzone"><div><p id="txt">Drop PDFs here</p></div><input id="f" type="file" hidden></div><div><input type="file" id="other"></div></section>`);
+    expect(pick("txt")).toMatchObject({ input: "f", v: { via: "zone" } });
+  });
+  it("the ancestor walk is bounded (6 levels), then the only input on the page", () => {
+    load(`<div><input id="f" type="file"><div><div><div><div><div><div><div><span id="deep">x</span></div></div></div></div></div></div></div></div>`);
+    expect(pick("deep")).toMatchObject({ input: "f", v: { via: "page" } });
+  });
+  it("the only file input on the page", () => {
+    load(`<main><div><button id="b">Attach</button></div></main><footer><input id="f" type="file"></footer>`);
+    expect(pick("b")).toMatchObject({ input: "f", v: { via: "page" } });
+  });
+  it("ambiguous: several candidates -> no input, the candidates listed", () => {
+    load(`<div id="zone"><input id="a" type="file"><input id="b2" type="file"></div>`);
+    const { v, r } = pick("zone");
+    expect(v).toMatchObject({ ambiguous: 2 });
+    expect(v!.candidates!.map((c) => r.elements[c.el].id)).toEqual(["a", "b2"]);
+    load(`<div><p id="p">Drop here</p><input type="file"><input type="file"></div>`);
+    expect(pick("p").v).toMatchObject({ ambiguous: 2 });
+  });
+  it("no file input anywhere -> null", () => {
+    load(`<div id="drop">Drop files</div>`);
+    expect(pick("drop").v).toBeNull();
   });
 });
