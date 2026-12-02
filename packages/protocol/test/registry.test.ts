@@ -96,6 +96,7 @@ const LEVELS: Record<string, string> = {
   "downloads.list": "none",
   "downloads.wait": "none",
   "downloads.read": "none",
+  "downloads.start": "act",
   "policy.denylist_change": "full",
   "policy.site_change": "full",
   "policy.mode_change": "full",
@@ -163,6 +164,7 @@ describe("D18 static sensitivity", () => {
     ["network.get", {}, "d"],
     ["act.upload", {}, "e"],
     ["downloads.read", {}, "e"],
+    ["downloads.start", {}, "e"],
     ["tabs", { action: "attach" }, "f"],
     ["tabs", { action: "new" }, undefined],
     ["policy.denylist_change", {}, "p"],
@@ -175,7 +177,7 @@ describe("D18 static sensitivity", () => {
   });
   it("no other tool is statically sensitive", () => {
     const statics = tools.filter((t) => t.sensitive || Object.values(t.actions ?? {}).some((a) => a.sensitive)).map((t) => t.name);
-    expect(statics.sort()).toEqual(["act.upload", "cookies.get", "downloads.read", "js.eval", "nav.wait", "network.get", "policy.denylist_change", "policy.mode_change", "policy.site_change", "storage.get", "tabs", "workflow.review_repair"].sort());
+    expect(statics.sort()).toEqual(["act.upload", "cookies.get", "downloads.read", "downloads.start", "js.eval", "nav.wait", "network.get", "policy.denylist_change", "policy.mode_change", "policy.site_change", "storage.get", "tabs", "workflow.review_repair"].sort());
   });
 });
 
@@ -183,7 +185,7 @@ const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot"
 const D29: Record<string, string[]> = {
   core: CORE,
   forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check", "act.upload"],
-  data: [...CORE, "page.text", "page.find", "extract.links", "extract.schema", "extract.paginate", "downloads.list", "downloads.wait", "downloads.read"],
+  data: [...CORE, "page.text", "page.find", "extract.links", "extract.schema", "extract.paginate", "downloads.list", "downloads.wait", "downloads.read", "downloads.start"],
   dev: [...CORE, "js.eval", "console.list", "network.list", "network.get", "network.waitFor", "cookies.get", "storage.get"],
   // DA10: full is everything except the opt-in auth group.
   full: tools.filter((t) => t.group !== "auth").map((t) => t.name),

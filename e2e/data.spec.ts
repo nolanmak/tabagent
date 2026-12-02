@@ -313,3 +313,17 @@ test("downloads.read asks the user", async ({ h }) => {
   expect(`${read.title} ${read.reasons}`).toContain("downloaded file");
   expect(JSON.stringify(payload(read.result as any))).toContain("widget,3");
 });
+
+test("downloads.start with no url saves the PDF the tab shows, after asking (#233)", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp();
+  await h.ok(c, "nav.goto", { url: `${h.A}/doc/report.pdf` });
+  const asked = await h.answerPrompt("once", () => h.ok(c, "downloads.start"));
+  expect(`${asked.title} ${asked.summary}`).toContain("report.pdf");
+  let dl = payload(asked.result as any);
+  if (dl.state !== "complete") dl = payload(await h.ok(c, "downloads.wait", { id: dl.id, timeout: 15000 }));
+  expect(dl).toMatchObject({ state: "complete", url: `${h.A}/doc/report.pdf`, mime: "application/pdf" });
+  // Playwright saves downloads under GUID names in its artifacts folder, so only the path's presence is checked.
+  expect(dl.filename).toBeTruthy();
+  expect(payload(await h.ok(c, "downloads.list")).downloads.map((d: any) => d.id)).toContain(dl.id);
+});
