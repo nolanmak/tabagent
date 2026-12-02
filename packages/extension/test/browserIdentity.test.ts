@@ -37,15 +37,32 @@ describe("browserIdentity", () => {
     expect(await id.browserId()).toBe(b);
   });
 
-  it("name: email, else label, else Profile <short id> (D1)", async () => {
+  it("name: label, else email, else Profile <short id> (D1)", async () => {
     const { d } = deps();
     const id = createBrowserIdentity(d);
     expect((await id.identity()).browserName).toBe("Profile 00000001");
+    const withEmail = createBrowserIdentity({ ...d, email: async () => "me@x.com" });
+    expect((await withEmail.identity()).browserName).toBe("me@x.com");
     await id.setLabel("  Work  ");
     expect((await id.identity()).browserName).toBe("Work");
     expect(await id.label()).toBe("Work");
-    const withEmail = createBrowserIdentity({ ...d, email: async () => "me@x.com" });
+    // The user's label wins over the account email; clearing it brings the email back.
+    expect((await withEmail.identity()).browserName).toBe("Work");
+    await id.setLabel("");
     expect((await withEmail.identity()).browserName).toBe("me@x.com");
+  });
+
+  it("remembers that the email prompt was dismissed (#227)", async () => {
+    const { d, store } = deps();
+    const id = createBrowserIdentity(d);
+    expect(await id.emailPromptDismissed()).toBe(false);
+    await id.dismissEmailPrompt();
+    expect(await id.emailPromptDismissed()).toBe(true);
+    expect(await createBrowserIdentity(d).emailPromptDismissed()).toBe(true);
+    expect(store().emailPromptDismissed).toBe(true);
+    // A profile id reset does not bring the prompt back.
+    await id.reset();
+    expect(await id.emailPromptDismissed()).toBe(true);
   });
 
   it("labels are capped and an empty label clears it", async () => {
