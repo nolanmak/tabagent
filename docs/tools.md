@@ -53,7 +53,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 | [`downloads.list`](#downloadslist) | `downloads_list` | none | — | data | supported | extension |
 | [`downloads.wait`](#downloadswait) | `downloads_wait` | none | — | data | supported | extension |
 | [`downloads.read`](#downloadsread) | `downloads_read` | none | e | data | supported | both |
-| [`downloads.start`](#downloadsstart) | `downloads_start` | act | e | data | supported | extension |
+| [`downloads.start`](#downloadsstart) | `downloads_start` | act | e | core | supported | extension |
 | [`policy.denylist_change`](#policydenylist_change) | `policy_denylist_change` | full | p | full only | supported | extension |
 | [`policy.site_change`](#policysite_change) | `policy_site_change` | full | p | full only | supported | extension |
 | [`policy.mode_change`](#policymode_change) | `policy_mode_change` | full | p | full only | supported | extension |
@@ -618,7 +618,7 @@ MCP name `downloads_read` · level none · profiles data · lite supported · se
 
 Download url, or the tab's document (e.g. an open PDF). Asks unless YOLO.
 
-MCP name `downloads_start` · level act · profiles data · lite supported · sensitive e · handled by extension · page content `filename`, `url`
+MCP name `downloads_start` · level act · profiles core · lite supported · sensitive e · handled by extension · page content `filename`, `url`
 
 | Param | Type | Required | Description |
 |---|---|---|---|

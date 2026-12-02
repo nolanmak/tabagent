@@ -732,7 +732,7 @@ export const TOOLS = [
     level: "act",
     sensitive: "e",
     pageContent: ["filename", "url"],
-    profiles: ["data"],
+    profiles: ["core"],
     lite: "supported",
     handledBy: "extension",
   }),

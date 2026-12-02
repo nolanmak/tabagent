@@ -104,7 +104,7 @@ describe("DA10 profile", () => {
     expect(names(toolsForProfiles("full")).filter((n) => n.startsWith("auth."))).toEqual([]);
     expect(names(toolsForProfiles("auth")).filter((n) => n.startsWith("auth.")).sort()).toEqual(authNames);
     expect(names(toolsForProfiles("full,auth")).length).toBe(tools.length);
-    expect(toolsForProfiles("auth")).toHaveLength(17 + 6 + 1); // core (with task.start/end, #158, browsers and act.upload) + auth + captcha.solve (#61)
+    expect(toolsForProfiles("auth")).toHaveLength(18 + 6 + 1); // core (with task.start/end, #158, browsers, act.upload and downloads.start) + auth + captcha.solve (#61)
   });
   it("group auth, lookup by MCP name", () => {
     for (const n of authNames) {
