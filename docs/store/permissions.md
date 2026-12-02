@@ -97,14 +97,18 @@ a document is replaced, and to keep popups opened by a session tab inside that s
 
 ### `identity`
 
-Optional; never requested at install. When several Chrome profiles are connected to one TabAgent bridge,
-the user can click "Use my Chrome account email" in the side panel so this profile is named by its
-signed-in account instead of a typed label. Only `chrome.identity.getProfileUserInfo` is used; no OAuth
-token is ever requested. "Stop using email" removes the permission again.
+Optional; never requested at install. Chrome asks for it when the user clicks Pair in the side panel
+(pairing goes ahead whether they allow or deny it), from a one-time "Name this profile by its Google
+account email?" prompt (Allow / Not now; never shown again after Not now) for profiles paired earlier, or
+from the "Use my Chrome account email" button in Settings. It lets this profile be named by its signed-in
+account when several Chrome profiles connect to one TabAgent bridge; a label the user types still wins.
+Only `chrome.identity.getProfileUserInfo` is used; no OAuth token is ever requested. "Stop using email"
+removes the permission again.
 
 ### `identity.email`
 
-Optional, requested together with `identity` by the same side-panel click, because
+Optional, requested together with `identity` by the same side-panel click (Pair, Allow or the Settings
+button), because
 `getProfileUserInfo` returns the email only with it. The email is sent to the local bridge as the
 profile's display name and stored in the bridge's config on the same machine; it never leaves it.
 

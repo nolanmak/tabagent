@@ -5,6 +5,17 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Name each Chrome profile by its email at pairing (#227)
+
+- Clicking Pair in the side panel now asks Chrome, in the same click, for the optional `identity` and
+  `identity.email` permissions, so the profile is named by its Google account email with no extra step.
+  Pairing goes ahead whether you allow or deny it.
+- Profiles paired earlier with no email name and no label get a one-time "Name this profile by its Google
+  account email?" prompt (Allow / Not now). Not now is remembered and the prompt never returns. The Settings
+  button "Use my Chrome account email" stays.
+- A label you set in Settings now wins over the account email (it was the other way round); with neither,
+  the name is still `Profile <short id>`.
+
 ### Reload the extension from the CLI (#224)
 
 - `tabagent extension reload [--browser <name>]` asks the connected extension to reload itself from disk and waits

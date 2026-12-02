@@ -21,7 +21,8 @@ import { AUTH_AUTO_WARNING, applyLevel, authBlockedReason } from "../pure/siteLe
 import { promptView } from "../pure/promptView";
 import { feedReducer, promptReducer, summarizeParams, type FeedEntry, type PromptView } from "./reducers";
 import { profileBadge } from "../background/browserIdentity";
-import { connectedText, profileSettingsHtml, profileTagHtml } from "../pure/profileView";
+import { connectedText, emailPromptHtml, profileSettingsHtml, profileTagHtml } from "../pure/profileView";
+import { allowEmailNaming, EMAIL_PERMISSIONS, offerEmailNaming, pairWithEmail, type EmailNamingDeps } from "../pure/emailNaming";
 
 /** Multi-profile D5: this profile's name and the connected count, or null with one profile. */
 const badge = () => (state?.status === "connected" ? profileBadge(state?.profile?.list ?? null) : null);
@@ -43,6 +44,7 @@ function renderStatus() {
   el.className = "conn-status " + st;
   $("agentsProfile").innerHTML = profileTagHtml(badge()?.name);
   $("pairBox").hidden = state.paired && state.status !== "pair-failed";
+  renderEmailPrompt();
   const err = $("pairErr");
   err.hidden = !state.error || (state.status !== "pair-failed" && state.status !== "version-mismatch");
   err.textContent = state.error ?? "";
@@ -835,13 +837,44 @@ function profileNote(text: string) {
   n.hidden = !text;
 }
 
-const EMAIL_PERMISSIONS = { permissions: ["identity", "identity.email"] } as chrome.permissions.Permissions;
+/** #227: the one-time "Name this profile by its Google account email?" prompt. */
+function renderEmailPrompt() {
+  const box = $("emailPrompt");
+  const show = offerEmailNaming(state);
+  if (show && !box.childElementCount) box.innerHTML = emailPromptHtml();
+  box.hidden = !show;
+}
+
+/** #227: the panel side of email naming. requestEmail runs before any await, inside the click. */
+const emailNaming: EmailNamingDeps = {
+  requestEmail: () => chrome.permissions.request(EMAIL_PERMISSIONS),
+  refreshName: async () => {
+    const r = await send({ type: "ui.profile.refresh" });
+    if (r?.profile && state) state.profile = r.profile;
+  },
+  dismissPrompt: async () => {
+    const r = await send({ type: "ui.profile.email_prompt_dismiss" });
+    if (r?.profile && state) state.profile = r.profile;
+  },
+};
+
+$("emailPrompt").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-email-prompt]");
+  if (!b) return;
+  // Allow must reach chrome.permissions.request synchronously: no await before it.
+  const done = b.dataset.emailPrompt === "allow" ? allowEmailNaming(emailNaming) : emailNaming.dismissPrompt();
+  void done.then(() => {
+    if (!state) return;
+    renderEmailPrompt();
+    renderProfile();
+  });
+});
 $("profileBody").addEventListener("submit", async (e) => {
   e.preventDefault();
   const r = await send({ type: "ui.profile.label", label: ($("profileLabel") as HTMLInputElement).value });
   ($("profileLabel") as HTMLInputElement).blur();
   if (r?.profile) state.profile = r.profile;
-  profileNote(state.profile?.emailOn ? "Saved. The account email is used while email naming is on." : "Saved.");
+  profileNote(state.profile?.label ? "Saved. The label is used over the account email." : "Saved.");
   renderProfile();
 });
 $("profileBody").addEventListener("click", async (e) => {
@@ -1036,7 +1069,10 @@ $("pairForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const code = ($("pairCode") as HTMLInputElement).value;
   const port = ($("pairPort") as HTMLInputElement).value;
-  await send({ type: "ui.pair", code, port: port || undefined });
+  // #227: ask for the account email in this click's gesture; pairing goes ahead alongside, whatever the answer.
+  const { paired, named } = pairWithEmail({ ...emailNaming, pair: () => send({ type: "ui.pair", code, port: port || undefined }) });
+  void named.then(() => state && (renderEmailPrompt(), renderProfile()));
+  await paired;
   setTimeout(refresh, 400);
 });
 $("killBtn").addEventListener("click", () => send({ type: "ui.kill" }).then(refresh));

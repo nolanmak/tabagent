@@ -36,7 +36,7 @@ to whom.
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | One bridge, many browsers. Each profile's extension pairs separately with its own single-use pairing code (the existing flow, once per profile). Each connection is a browser with a stable `browserId` and a display `name`: the profile's signed-in email via `chrome.identity.getProfileUserInfo` when available, else a label the user typed in the side panel, else `Profile <first 8 of browserId>`. | One daemon, one port, one config and one audit log stay simple to run; per-profile pairing keeps a profile the user never paired from being driven. A stable id (not the name) lets the bridge survive renames and service-worker restarts. |
+| D1 | One bridge, many browsers. Each profile's extension pairs separately with its own single-use pairing code (the existing flow, once per profile). Each connection is a browser with a stable `browserId` and a display `name`: a label the user typed in the side panel, else the profile's signed-in email via `chrome.identity.getProfileUserInfo` when available, else `Profile <first 8 of browserId>` (#227 put the label first: the email is now asked for at pairing and must not override an explicit label). | One daemon, one port, one config and one audit log stay simple to run; per-profile pairing keeps a profile the user never paired from being driven. A stable id (not the name) lets the bridge survive renames and service-worker restarts. |
 | D2 | Agents choose. A new tool `browsers` lists `id, name, connected, isDefault, tabCount`. `tabs` (any action, typically `new`) and the start of a session accept an optional `profile` (name or id). With no profile, the session uses the default browser: the owner-set default (side panel or `tabagent profiles default <name>`), else the first connected browser. A session is bound to one browser for its lifetime; every call routes to that browser's socket. If the bound browser disconnects, calls fail with a clear error; there is no fallback to another profile. | An agent working in "work" must never silently continue in "personal" (other cookies, other accounts). Binding once and failing loudly is the only safe behavior. |
 | D3 | Tab ids are namespaced per browser: the bridge keys anything tab-scoped by `(browserId, tabId)`. Tool input and output keep plain numeric `tabId`s, which always mean "in this session's browser". | Chrome tab ids are per profile process and collide across profiles. Agents keep the simple numbers they already use. |
 | D4 | Auth, the vault (Bitwarden) and the denylist stay global in v1. Every audit line records `browserId` and `browserName` when the call or event is tied to a browser. | One vault login and one denylist are what the owner runs today; per-profile versions are a later choice. The audit must say which profile acted. |
@@ -89,10 +89,16 @@ to whom.
 - **MP8. Names.** The extension sends its name in hello and in `browser.update` whenever it changes; the bridge
   stores the last name per `browserId` in `config.json` (`browsers: [{id, name, lastSeen}]`, at most 20, oldest
   dropped) so `browsers` and errors can name a disconnected browser. Email naming uses the optional permissions
-  `identity` and `identity.email`, requested from the side panel button "Use my Chrome account email". They
+  `identity` and `identity.email`. The side panel requests them in the Pair click's gesture (#227; pairing goes
+  ahead alongside it whatever the answer; a grant re-sends the name with `browser.update`, and the worker also
+  sends its current name on every connect in case the grant landed after the hello), from a one-time prompt "Name
+  this profile by its Google account email?" (Allow / Not now) shown to a paired profile with neither an email
+  name nor a label, and from the Settings button "Use my Chrome account email". Not now, or a denied Allow or
+  Pair request, is stored as `emailPromptDismissed` in `chrome.storage.local` and the prompt never returns. They
   are *optional* so updating the extension never disables it for a new permission warning; without them
   `getProfileUserInfo` is not called. While the permission is granted and an email is returned, the email is
-  the name (D1 order); "Stop using email" removes the permission and the label (or the default) applies again.
+  the name unless the user set a label (D1 order); "Stop using email" removes the permission and the label (or
+  the default) applies again.
   Labels are trimmed, at most 40 characters.
 - **MP9. Feature flag.** The extension advertises `browsers` in its hello features; the bridge advertises
   `browsers` in its welcome. Only then does the bridge push `browsers.list` and accept `browser.update` and
@@ -271,7 +277,7 @@ Unit (bridge, `packages/bridge/test/multi-profile.test.ts`, real daemon and fake
 Unit (protocol): hello fields, new message schemas, `browsers` tool and `tabs.profile` params.
 
 Unit (extension): `bridgeClient` sends `browserId`/`browserName`/`tabCount` in hello; the pure naming function
-(email > label > short id); the panel shows names only with more than one connected browser.
+(label > email > short id); the panel shows names only with more than one connected browser.
 
 Manual: see the PR's manual test plan (two real profiles).
 

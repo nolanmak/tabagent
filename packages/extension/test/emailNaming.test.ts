@@ -28,44 +28,65 @@ describe("EMAIL_PERMISSIONS", () => {
 });
 
 describe("pairWithEmail (Pair click)", () => {
-  it("asks for the permission synchronously, inside the click's gesture, before pairing", async () => {
+  it("asks for the permission synchronously, inside the click's gesture, and starts pairing alongside", async () => {
     const { d, calls } = deps(true);
-    const done = pairWithEmail(d);
+    const r = pairWithEmail(d);
     // Nothing awaited yet: the request must already be made, or Chrome drops it outside the gesture.
-    expect(calls).toEqual(["request"]);
-    await done;
-    expect(calls[0]).toBe("request");
-    expect(calls).toContain("pair");
+    expect(calls).toEqual(["request", "pair"]);
+    await r.paired;
+    await r.named;
   });
 
   it("granted: pairs, then has the worker re-read the email and send the new name", async () => {
     const { d, calls } = deps(true);
-    expect(await pairWithEmail(d)).toEqual({ granted: true });
+    const r = pairWithEmail(d);
+    await r.paired;
+    expect(await r.named).toBe(true);
     expect(calls).toEqual(["request", "pair", "refresh"]);
   });
 
   it("denied: still pairs, sends no name update, and never asks again", async () => {
     const { d, calls } = deps(false);
-    expect(await pairWithEmail(d)).toEqual({ granted: false });
+    const r = pairWithEmail(d);
+    await r.paired;
+    expect(await r.named).toBe(false);
     expect(calls).toEqual(["request", "pair", "dismiss"]);
+  });
+
+  it("pairing does not wait for the permission dialog", async () => {
+    const { d, calls } = deps(true);
+    d.requestEmail = () => {
+      calls.push("request");
+      return new Promise<boolean>(() => {}); // the user has not answered Chrome's dialog
+    };
+    await pairWithEmail(d).paired;
+    expect(calls).toEqual(["request", "pair"]);
   });
 
   it("a request that throws or rejects never blocks pairing", async () => {
     for (const a of ["throw", "reject"] as const) {
       const { d, calls } = deps(a);
-      expect(await pairWithEmail(d)).toEqual({ granted: false });
+      const r = pairWithEmail(d);
+      await r.paired;
+      expect(await r.named).toBe(false);
       expect(calls).toContain("pair");
       expect(calls).not.toContain("refresh");
     }
   });
 
-  it("a failing name refresh does not fail the pairing", async () => {
+  it("a failing name refresh or a failed pairing never rejects the naming", async () => {
     const { d, calls } = deps(true);
     d.refreshName = async () => {
       calls.push("refresh");
       throw new Error("offline");
     };
-    expect(await pairWithEmail(d)).toEqual({ granted: true });
+    d.pair = async () => {
+      calls.push("pair");
+      throw new Error("bad code");
+    };
+    const r = pairWithEmail(d);
+    await expect(r.paired).rejects.toThrow("bad code");
+    expect(await r.named).toBe(true);
     expect(calls).toEqual(["request", "pair", "refresh"]);
   });
 });

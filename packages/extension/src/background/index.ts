@@ -11,6 +11,7 @@ import { badgeState, BADGE } from "./badge";
 import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { createExtensionReload } from "./extensionReload";
 import { createBrowserIdentity } from "./browserIdentity";
+import { EMAIL_PERMISSIONS } from "../pure/emailNaming";
 import { agentHistory, agentSendRequest, agentsSupported, listAgents, onAgentsBridgeMessage, rewatchAgents, sendToAgent, setAgentsSender, setAgentStatusListener, watchAgent, watchedAgents as watchedAgentsList } from "./bridgeAgents";
 import { onFilesResolved, rejectAllFiles, setFilesSender } from "./bridgeFiles";
 import { labelTask, listTasks, onTasksBridgeMessage, setTasksChangedListener, setTasksSender, tasksSupported } from "./bridgeTasks";
@@ -57,8 +58,7 @@ const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEAT
 // ---------------------------------------------------------------------------
 // Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
 // ---------------------------------------------------------------------------
-/** The optional permissions behind "Use my Chrome account email" (MP8). Never required. */
-const EMAIL_PERMISSIONS: chrome.permissions.Permissions = { permissions: ["identity", "identity.email"] as chrome.runtime.ManifestPermission[] };
+// EMAIL_PERMISSIONS: the optional permissions behind email naming (MP8, #227). Never required.
 async function profileEmail(): Promise<string | null> {
   if (!chrome.identity?.getProfileUserInfo || !(await chrome.permissions.contains(EMAIL_PERMISSIONS).catch(() => false))) return null;
   const info = await chrome.identity.getProfileUserInfo({ accountStatus: "ANY" as chrome.identity.AccountStatus });
@@ -98,6 +98,8 @@ const bridge = createBridgeClient({
     }
     // #92: re-validate the menu's recent agents once the bridge can list them.
     if (status === "connected") void rebuildMenus(currentAgents).catch(() => {});
+    // #227: the email may have been granted (Pair click) after the hello left; send the current name.
+    if (status === "connected") void sendBrowserUpdate().catch(() => {});
     if (status === "connected") flushQueuedEvents();
     if (status === "connected") void syncPrompts();
     // #151: the bridge forgets transcript watches when its socket closes; open chat pages ask again.
@@ -857,6 +859,7 @@ async function profileState() {
     name: await browserIdentity.name(),
     label: await browserIdentity.label(),
     emailOn,
+    emailPromptDismissed: await browserIdentity.emailPromptDismissed(),
     supported: bridge.bridgeFeatures().includes(BROWSERS_FEATURE),
     list: browsersList,
   };
@@ -902,14 +905,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case "ui.reconnect":
         await bridge.reconnect();
         return { ok: true };
-      // Multi-profile (MP5, MP7, MP8). The panel requests or removes the optional email permission itself
-      // (it needs the click); these only store, re-send the name, or reset the id.
+      // Multi-profile (MP5, MP7, MP8, #227). The panel requests or removes the optional email permission itself
+      // (it needs the click, on Pair or the one-time prompt); these only store, re-send the name, or reset the id.
       case "ui.profile.label":
         await browserIdentity.setLabel(String(msg.label ?? ""));
         await sendBrowserUpdate();
         return { ok: true, profile: await profileState() };
       case "ui.profile.refresh":
         await sendBrowserUpdate();
+        return { ok: true, profile: await profileState() };
+      case "ui.profile.email_prompt_dismiss":
+        await browserIdentity.dismissEmailPrompt();
         return { ok: true, profile: await profileState() };
       case "ui.profile.default":
         return { ok: bridge.send({ type: "browsers.setDefault", id: crypto.randomUUID(), browserId: msg.clear ? null : await browserIdentity.browserId() }) };

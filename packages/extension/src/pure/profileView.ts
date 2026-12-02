@@ -17,6 +17,8 @@ export interface ProfileState {
   /** The bridge speaks multi-profile (advertised `browsers`). */
   supported: boolean;
   list: { self: string; browsers: BrowserInfo[] } | null;
+  /** #227: the one-time email prompt was dismissed. */
+  emailPromptDismissed?: boolean;
 }
 
 /** The status pill: "Connected", or "Connected as <name> · N profiles" while several are connected. */
@@ -41,8 +43,15 @@ export function profileSettingsHtml(p: ProfileState): string {
       <button type="submit">Save label</button>
     </form>
     <div class="row">
-      ${p.emailOn ? `<button type="button" data-profile-email="off" title="Use the label again">Stop using email</button>` : `<button type="button" data-profile-email="on" title="Name this profile by its signed-in Google account (asks Chrome for permission)">Use my Chrome account email</button>`}
+      ${p.emailOn ? `<button type="button" data-profile-email="off" title="Stop sending the account email; the label or the default name applies">Stop using email</button>` : `<button type="button" data-profile-email="on" title="Name this profile by its signed-in Google account (asks Chrome for permission)">Use my Chrome account email</button>`}
       ${def}
       <button type="button" class="ghost sm" data-profile-reset title="Only for a copied Chrome profile that shares this id with another">Reset profile id</button>
     </div>`;
+}
+
+/** #227: the one-time prompt for a profile paired before the email was asked for at pairing. */
+export function emailPromptHtml(): string {
+  return `<span class="banner-text"><strong>Name this profile by its Google account email?</strong> Agents then see it by your account instead of a short id. Chrome asks for permission; a label set in Settings still wins.</span>
+    <button type="button" class="sm primary" data-email-prompt="allow">Allow</button>
+    <button type="button" class="sm ghost" data-email-prompt="dismiss">Not now</button>`;
 }
