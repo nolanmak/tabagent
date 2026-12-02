@@ -53,6 +53,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 | [`downloads.list`](#downloadslist) | `downloads_list` | none | — | data | supported | extension |
 | [`downloads.wait`](#downloadswait) | `downloads_wait` | none | — | data | supported | extension |
 | [`downloads.read`](#downloadsread) | `downloads_read` | none | e | data | supported | both |
+| [`downloads.start`](#downloadsstart) | `downloads_start` | act | e | data | supported | extension |
 | [`policy.denylist_change`](#policydenylist_change) | `policy_denylist_change` | full | p | full only | supported | extension |
 | [`policy.site_change`](#policysite_change) | `policy_site_change` | full | p | full only | supported | extension |
 | [`policy.mode_change`](#policymode_change) | `policy_mode_change` | full | p | full only | supported | extension |
@@ -586,7 +587,7 @@ MCP name `storage_get` · level full · profiles dev · lite unsupported · sens
 
 ### downloads.list
 
-Downloads started by this session's tabs.
+This session's downloads.
 
 MCP name `downloads_list` · level none · profiles data · lite supported · handled by extension · page content `downloads[].filename`, `downloads[].url`
 
@@ -594,7 +595,7 @@ No parameters.
 
 ### downloads.wait
 
-Wait for the next (or a given) download of this session to complete.
+Wait for this session's next (or given) download to finish.
 
 MCP name `downloads_wait` · level none · profiles data · lite supported · handled by extension · page content `filename`, `url`
 
@@ -605,13 +606,25 @@ MCP name `downloads_wait` · level none · profiles data · lite supported · ha
 
 ### downloads.read
 
-Read a completed download of this session (UTF-8 text or base64; max 5 MB). Asks the user.
+Read this session's completed download (UTF-8 or base64, max 5 MB). Asks the user.
 
 MCP name `downloads_read` · level none · profiles data · lite supported · sensitive e · handled by both · page content `filename`, `text`, `data`
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `id` | number | yes |  |
+
+### downloads.start
+
+Download url, or the tab's document (e.g. an open PDF). Asks unless YOLO.
+
+MCP name `downloads_start` · level act · profiles data · lite supported · sensitive e · handled by extension · page content `filename`, `url`
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `url` | string |  |  |
+| `filename` | string |  |  |
+| `tabId` | number |  |  |
 
 ## policy
 

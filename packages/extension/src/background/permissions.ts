@@ -211,7 +211,7 @@ export async function requireSensitive(meta: SessionMeta, url: string, a: string
 }
 
 function legacyCategory(tool: string, reasons: string[]): SensitiveCategory {
-  const stat: Record<string, SensitiveCategory> = { "js.eval": "c", "nav.wait": "c", "cookies.get": "d", "storage.get": "d", "network.get": "d", "act.upload": "e", "downloads.read": "e", tabs: "f" };
+  const stat: Record<string, SensitiveCategory> = { "js.eval": "c", "nav.wait": "c", "cookies.get": "d", "storage.get": "d", "network.get": "d", "act.upload": "e", "downloads.read": "e", "downloads.start": "e", tabs: "f" };
   if (stat[tool]) return stat[tool];
   if (reasons.some((r) => /password|card|ssn|bank account|form with/i.test(r))) return "a";
   return "b";

@@ -57,6 +57,13 @@ Agents can wait for and list downloads started by their own tabs (`downloads.lis
 `downloads.wait`), and read a downloaded file after the user approves it (`downloads.read`). Only
 downloads started by the session's own tabs are visible to that session.
 
+`downloads.start` uses `chrome.downloads.download` to save a file the agent's tab can reach: a URL
+(http, https, data or blob only), or the document the tab shows, such as a PDF open in Chrome's
+built-in viewer, which is a protected page TabAgent cannot click into. Chrome sends the user's
+cookies, so a file behind the user's sign-in can be saved. The user approves each start in the side
+panel (unless they turned on YOLO mode); the denylist and site policies apply, and the file name is a
+plain name inside the Downloads folder. No new permission was needed: `downloads` was already declared.
+
 ### `cookies`
 
 `cookies.get` lets a developer's agent read cookies for the current site while debugging. It is a

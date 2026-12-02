@@ -20,6 +20,9 @@ your existing sign-ins, under permissions you control.
   Chrome's own autofill) and enter one-time codes from an authenticator, Gmail or SMS on macOS.
   Passwords and codes go straight into the page and never reach the agent; passkeys, CAPTCHAs and
   phone approvals are handed to you. See the `auth` tools in [docs/tools.md](docs/tools.md).
+- **Files both ways**: `act.upload` attaches local files; `downloads.start` saves a link, or the
+  document a tab shows (such as a PDF open in Chrome's viewer), with your sign-in. Each start asks
+  you first unless YOLO mode is on; the URL check, denylist, site policies and audit log apply either way.
 - **Token-efficient**: compact accessibility snapshots with stable element refs instead of HTML.
 - **Reliable**: trusted CDP input, auto-waiting, and actionable errors.
 - **Safe by default**: per-site permissions, prompts for sensitive actions, a tab group per agent,

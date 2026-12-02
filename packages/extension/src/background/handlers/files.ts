@@ -1,12 +1,22 @@
 // act.upload and downloads.* (#11, D31, D18e).
 import { TabAgentError, TIMEOUTS } from "@tabagent/protocol";
 import { wireDownload } from "../../pure/dlattr";
+import { startDownload, type FrameInfo } from "../../pure/dlstart";
 import { splitKey } from "../cdp";
 import { tracker } from "../downloads";
-import { act, cdp, type Ctx } from "./ctx";
+import { authorize } from "../permissions";
+import { act, cdp, onTab, type Ctx } from "./ctx";
 import { canonicalUploadPaths, staticGate } from "./gates";
 
 type Handler = (c: Ctx) => Promise<unknown>;
+
+const START_REASON = "Saves a file from the site, using your sign-in, to your Downloads folder";
+
+/** Page.getFrameTree -> flat frame list, main frame first. */
+function frameList(tree: any, main = true): FrameInfo[] {
+  if (!tree?.frame) return [];
+  return [{ url: String(tree.frame.url ?? ""), mimeType: tree.frame.mimeType, main }, ...((tree.childFrames ?? []) as any[]).flatMap((ch) => frameList(ch, false))];
+}
 
 /** Per session: ids already handed out by downloads.wait (so a later wait returns the next one). */
 const waited = new Map<string, Set<number>>();
@@ -70,6 +80,36 @@ export const fileHandlers: Record<string, Handler> = {
     seen.add(d.id);
     tracker.markReported(sid, [d.id]);
     return wireDownload(d);
+  },
+
+  // #233: the router has already gated the tab's origin (site level act + category e: a prompt
+  // unless YOLO; the denylist always). A url on another origin is gated here the same way.
+  async "downloads.start"(c) {
+    const sid = c.meta.id;
+    const tabId = c.tabId ?? (c.p.tabId as number);
+    const r = await startDownload(
+      { url: c.p.url, filename: c.p.filename, tabUrl: c.url ?? "" },
+      {
+        frames: () => onTab(c, null, async (t) => (t.drv.kind === "cdp" ? frameList((await cdp(t.drv).tab.send("Page.getFrameTree", {})).frameTree) : [])),
+        authorize: (url) => authorize({ meta: c.meta, url, level: "act", sensitive: "e", tool: c.tool.name, summary: `download from ${new URL(url).host}`, reasons: [START_REASON], tabId }),
+        download: async (o) => {
+          const id = await chrome.downloads.download(o);
+          if (typeof id !== "number") throw new TabAgentError("INTERNAL", `Chrome did not start the download${chrome.runtime.lastError?.message ? `: ${chrome.runtime.lastError.message}` : ""}`);
+          return id;
+        },
+        claim: (id) => tracker.claim(id, sid, tabId),
+        wait: (id, ms) => tracker.waitNext(sid, ms, id),
+      },
+      TIMEOUTS.action,
+    );
+    tracker.markReported(sid, [r.id]);
+    // A later downloads.wait (no id) moves on to the next download instead of returning this one again.
+    if (r.state === "complete") {
+      const seen = waited.get(sid) ?? new Set<number>();
+      waited.set(sid, seen);
+      seen.add(r.id);
+    }
+    return r;
   },
 
   async "downloads.read"(c) {

@@ -71,6 +71,7 @@ New accounts, only when the user asks: `auth.signup {email}` fills a sign-up for
 - An action that opens an alert, confirm or prompt returns `dialogs`. Until you call `dialog.handle {action}` (accept or dismiss, plus `promptText`), every other call on that tab returns `DIALOG_OPEN`.
 - `TAB_BUSY`: that tab belongs to another agent session. Use your own tabs (`tabs {action: "new"}`).
 - Downloads show up in results. `downloads.wait`, then `downloads.read {id}` (up to 5 MB).
+- To save a PDF open in the viewer, call `downloads.start` with no url (`--profile data`). It saves the tab's document, or `{url}` (http(s), data, blob), with the user's sign-in; it asks the user unless YOLO is on.
 - `page.screenshot {target}` is for visual checks; snapshots are cheaper.
 
 ## Several Chrome profiles
