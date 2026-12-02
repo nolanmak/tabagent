@@ -82,10 +82,12 @@ test("ui.focusTab refuses a tab no session owns, and the panel says so", async (
   expect(res.error).toContain("not a TabAgent session tab");
   // a stale row pointing at that tab shows the refusal briefly (the section is closed when no session is live)
   await Harness.openSection(panel, "sessions");
+  // Insert and click in one step: a list redraw between the two would remove the stale row before the click.
   await panel.evaluate((id) => {
-    document.getElementById("sessions")!.insertAdjacentHTML("beforeend", `<li class="session"><div class="session-head"><button class="session-view" data-view-tab="${id}">stale</button></div></li>`);
+    const ul = document.getElementById("sessions")!;
+    ul.insertAdjacentHTML("beforeend", `<li class="session"><div class="session-head"><button class="session-view" data-view-tab="${id}">stale</button></div></li>`);
+    ul.querySelector<HTMLButtonElement>(`button[data-view-tab="${id}"]`)!.click();
   }, tabId);
-  await panel.locator(`button[data-view-tab="${tabId}"]`).click();
   await expect(panel.locator("#sessionsNotice")).toContainText("not a TabAgent session tab");
   await expect(panel.locator("#sessionsNotice")).toBeHidden({ timeout: 8000 });
   await userTab.close();
