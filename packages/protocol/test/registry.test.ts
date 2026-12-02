@@ -185,12 +185,14 @@ const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot"
 const D29: Record<string, string[]> = {
   core: CORE,
   forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check", "act.upload"],
-  data: [...CORE, "page.text", "page.find", "extract.links", "extract.schema", "extract.paginate", "downloads.list", "downloads.wait", "downloads.read", "downloads.start"],
+  data: [...CORE, "page.text", "page.find", "extract.links", "extract.schema", "extract.paginate", "downloads.list", "downloads.wait", "downloads.read"],
   dev: [...CORE, "js.eval", "console.list", "network.list", "network.get", "network.waitFor", "cookies.get", "storage.get"],
   // DA10: full is everything except the opt-in auth group.
   full: tools.filter((t) => t.group !== "auth").map((t) => t.name),
   auth: [...CORE, "auth.status", "auth.login", "auth.signup", "auth.code", "auth.confirm_link", "auth.handoff", "captcha.solve"],
 };
+// #233: downloads.start joins the other downloads tools in data.
+D29.data.push("downloads.start");
 
 describe("D29 profiles", () => {
   it("core has 16 tools and excludes form.describe", () => {
