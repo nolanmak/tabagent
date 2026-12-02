@@ -7,6 +7,8 @@ import { act, cdp, type Ctx } from "./ctx";
 import { canonicalUploadPaths, staticGate } from "./gates";
 
 type Handler = (c: Ctx) => Promise<unknown>;
+/** pagelib resolveFileInput after refs are minted (#230). */
+type ResolvedFileInput = { ref: string; via: string } | { ambiguous: number; candidates: { ref: string | null }[] } | null;
 
 /** Per session: ids already handed out by downloads.wait (so a later wait returns the next one). */
 const waited = new Map<string, Set<number>>();
@@ -24,32 +26,45 @@ export const fileHandlers: Record<string, Handler> = {
         const timeout = c.p.timeout ?? TIMEOUTS.action;
         // 1) extension gate (category e) before anything touches the disk
         await staticGate(c, t.url, "e", `upload ${paths.length} file(s): ${paths.map((p) => p.split(/[\\/]/).pop()).join(", ")}`, ["Sends local files to the site"]);
-        // 2) the target: the file input itself, its label, a wrapper, or a control that opens a chooser
-        const direct = (await t.drv.call("resolveFileInput", [], { ref })) as { ref: string } | null;
-        let backendNodeId: number;
-        let sessionId: string | undefined;
-        if (direct?.ref) {
-          const ri = await t.drv.resolveRef(direct.ref);
-          backendNodeId = ri.backendNodeId;
-          [sessionId] = splitKey(ri.frameKey);
+        // 2) the target (#230): the file input itself, or the one associated with the ref (descendant,
+        // label, the drop zone around it, the only one on the page); else a control that opens a chooser;
+        // else a drop zone, which gets a real file drop.
+        const found = (await t.drv.call("resolveFileInput", [], { ref })) as ResolvedFileInput;
+        let target: { backendNodeId: number; sessionId?: string; input?: string; via: string } | null = null;
+        if (found && "ref" in found && found.ref) {
+          const ri = await t.drv.resolveRef(found.ref);
+          target = { backendNodeId: ri.backendNodeId, sessionId: splitKey(ri.frameKey)[0], input: found.ref, via: found.via };
         } else {
           await tab.send("Page.setInterceptFileChooserDialog", { enabled: true });
           try {
             const opened = tab.waitEvent((m) => m === "Page.fileChooserOpened", Math.min(timeout, 3000));
             await t.drv.click(ref, { timeout });
             const ev = await opened;
-            if (!ev?.params?.backendNodeId) throw new TabAgentError("NOT_ACTIONABLE", `${ref} is not a file input and clicking it did not open a file chooser`, "Pass the ref of an <input type=file> or the button that opens the file picker.");
-            backendNodeId = ev.params.backendNodeId;
-            sessionId = ev.sessionId;
+            if (ev?.params?.backendNodeId) target = { backendNodeId: ev.params.backendNodeId, sessionId: ev.sessionId, via: "chooser" };
           } finally {
             await tab.send("Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => {});
           }
         }
-        // 3) bridge path check (realpath inside uploadDirs), then 4) set the files
+        // 3) bridge path check (realpath inside uploadDirs), then 4) set the files, or drop them
         const canonical = await canonicalUploadPaths(c, paths);
-        await tab.send("DOM.setFileInputFiles", { files: canonical, backendNodeId }, sessionId);
+        if (target) {
+          await tab.send("DOM.setFileInputFiles", { files: canonical, backendNodeId: target.backendNodeId }, target.sessionId);
+          return { input: target.input, via: target.via };
+        }
+        const dropped = await cdp(t.drv).dropFiles(ref, canonical, { timeout });
+        if (!dropped.reacted) {
+          const cands = found && "candidates" in found ? found.candidates.map((x) => x.ref).filter(Boolean) : [];
+          throw new TabAgentError(
+            "NOT_ACTIONABLE",
+            `Could not upload through ${ref}: no single file input goes with it, clicking it opened no file chooser, and dropping ${paths.length} file(s) on it changed nothing`,
+            cands.length
+              ? `${found && "ambiguous" in found ? found.ambiguous : cands.length} file inputs are near it; pass one of their refs: ${cands.join(", ")}.`
+              : "Pass the ref of the drop zone, the <input type=file>, or the button that opens the file picker; page.snapshot after a drop shows whether the page listed the files.",
+          );
+        }
+        return { via: "drop" };
       },
-      () => ({ files: paths.map((p) => ({ name: p.split(/[\\/]/).pop() })) }),
+      (r: { input?: string; via?: string }) => ({ files: paths.map((p) => ({ name: p.split(/[\\/]/).pop() })), ...(r?.input ? { input: r.input } : {}), ...(r?.via ? { via: r.via } : {}) }),
     );
   },
 

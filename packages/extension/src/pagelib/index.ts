@@ -11,6 +11,7 @@ import { authApi, isAuthMasked } from "./auth";
 import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
+import { dropApi } from "./drop";
 import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
 export type El = Element;
@@ -1145,6 +1146,7 @@ function motionStop() {
 const api = {
   ...authApi, // M6 auth (pagelib/auth.ts)
   ...captchaApi, // #61 CAPTCHA (pagelib/captcha.ts)
+  ...dropApi, // #230 act.upload drop fallback (pagelib/drop.ts)
   invoke: (self: El | null, name: string, args: unknown[]) => invoke(self, name, args),
   callLite,
   // lite registry

@@ -31,7 +31,7 @@ Wrap each user request in `task.start {goal}` … `task.end {outcome}` (success,
 ## Forms
 
 - `form.fill {fields}` fills many fields in one call. Keys are labels (exact, case-insensitive) or refs; values are strings, booleans for checkboxes, arrays for multi-selects. Check `filled` and `failed` in the result.
-- `form.describe` lists every field with its ref. `form.submit` submits. File inputs need `act.upload {ref, paths}` with files in `~/.tabagent/uploads`.
+- `form.describe` lists every field with its ref. `form.submit` submits. Files: `act.upload {ref, paths}` with files in `~/.tabagent/uploads`; ref can be the file input, its label, an upload button or a drop zone (drop-only zones get a real file drop). Each upload asks the user.
 - Submit or Continue stays disabled, or a submit does nothing: `form.blockers` lists the required, unchecked and invalid fields (refs, labels, the page's messages). Fix those, then submit again.
 
 ## Getting data out
@@ -81,4 +81,4 @@ New accounts, only when the user asks: `auth.signup {email}` fills a sign-up for
 
 ## Tool profiles
 
-`tabagent mcp` exposes `core` by default; add `--profile forms,data,dev,auth` or `full`. forms: `form.describe`, `form.blockers`, `act.fill`, `act.upload`. data: `page.text`, `extract.links`, `extract.schema`, `downloads.read`. dev: `js.eval`, `network.get`, `cookies.get`. auth: sign-in tools. full: everything.
+`tabagent mcp` exposes `core` by default; add `--profile forms,data,dev,auth` or `full`. forms: `form.describe`, `form.blockers`, `act.fill`. data: `page.text`, `extract.links`, `extract.schema`, `downloads.read`. dev: `js.eval`, `network.get`, `cookies.get`. auth: sign-in tools. full: everything.

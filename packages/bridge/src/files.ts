@@ -1,7 +1,7 @@
 // D31 local file rules. The bridge is the enforcement point for paths (D1).
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { TabAgentError } from "@tabagent/protocol";
 import { MAX_READ_BYTES } from "./config";
 
@@ -22,13 +22,16 @@ export function resolveUploads(paths: string[], uploadDirs: string[]): string[] 
   const roots = uploadDirs.map(expandHome).filter((d) => existsSync(d)).map((d) => realpathSync(d));
   const base = uploadDirs[0] ? expandHome(uploadDirs[0]) : process.cwd();
   const allowed = uploadDirs.join(", ") || "(none configured)";
+  const first = uploadDirs[0];
   return paths.map((p) => {
     const raw = expandHome(p);
     const abs = isAbsolute(raw) ? raw : resolve(base, raw);
     if (!existsSync(abs)) throw new TabAgentError("NOT_FOUND", `Upload file not found: ${p}`);
     const real = realpathSync(abs);
     if (!roots.some((r) => inside(real, r))) {
-      throw new TabAgentError("PERMISSION_DENIED", `Uploads are limited to: ${allowed}`, "Move the file into an upload dir, or run: tabagent config add-upload-dir <dir>");
+      // #230: say exactly how to fix it; the dirs stay the user's call, and every upload still asks the user.
+      const fix = `${first ? `copy the file into ${first}, or ` : ""}have the user run: tabagent config add-upload-dir ${dirname(real)}`;
+      throw new TabAgentError("PERMISSION_DENIED", `${p} is outside the upload dirs: ${allowed}`, `Fix: ${fix}. Then retry act.upload.`);
     }
     if (!statSync(real).isFile()) throw new TabAgentError("BAD_REQUEST", `Not a file: ${p}`);
     return real;

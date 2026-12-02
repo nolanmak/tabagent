@@ -75,7 +75,8 @@ export function isPageField(s: z.ZodType): boolean {
 
 /** Integer without zod's ±2^53 bounds, which bloat the MCP tools/list JSON (#30 budget). */
 const zint = () => z.number().refine(Number.isInteger, { message: "Expected an integer" });
-const tabId = zint().optional().describe("Default: active tab");
+// #230: no per-param description (it cost ~9 tokens a tool); the MCP instructions say tabId defaults to the active tab.
+const tabId = zint().optional();
 const ref = refParam().describe("Element ref, e.g. e12");
 const actTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, default ${TIMEOUTS.action}`);
 const navTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, default ${TIMEOUTS.navigation}`);
@@ -96,7 +97,7 @@ export const TOOLS = [
   def({
     name: "tabs",
     group: "tabs",
-    description: "Manage this session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.",
+    description: "This session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.",
     params: z.object({
       action: z.enum(["list", "new", "select", "close", "attach"]),
       tabId,
@@ -126,7 +127,7 @@ export const TOOLS = [
   def({
     name: "nav.goto",
     group: "nav",
-    description: "Navigate the tab to a URL and wait for load.",
+    description: "Go to a URL and wait for load.",
     params: z.object({
       url: z.string(),
       tabId,
@@ -364,7 +365,7 @@ export const TOOLS = [
   def({
     name: "act.press",
     group: "act",
-    description: "Press a key or chord, e.g. Enter, Tab, Escape, ArrowDown, Control+a, Meta+Shift+k.",
+    description: "Press a key or chord, e.g. Enter, Escape, Control+a, Meta+Shift+k.",
     params: z.object({ key: z.string(), ref: ref.optional(), tabId, timeout: actTimeout }),
     result: empty,
     level: "act",
@@ -425,13 +426,15 @@ export const TOOLS = [
   def({
     name: "act.upload",
     group: "act",
-    description: "Set files on a file input. Paths must be inside the bridge's upload dirs (default ~/.tabagent/uploads). Asks the user.",
+    // #230: in core, so every agent can attach files; ref may be a drop zone (smart target, then a real drop).
+    description: "Attach files via a file input, drop zone or upload button ref. Paths must be in the upload dirs (~/.tabagent/uploads). Asks the user.",
     params: z.object({ ref, paths: z.array(z.string()).min(1), tabId, timeout: actTimeout }),
-    result: loose({ files: z.array(loose({ name: z.string(), size: z.number().optional() })).optional() }),
+    // input: the file input used; via: self | descendant | label | zone | page | chooser | drop.
+    result: loose({ files: z.array(loose({ name: z.string(), size: z.number().optional() })).optional(), input: z.string().optional(), via: z.string().optional() }),
     level: "act",
     sensitive: "e",
     pageContent: [],
-    profiles: ["forms"],
+    profiles: ["core"],
     lite: "unsupported",
     handledBy: "both",
   }),

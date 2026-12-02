@@ -1,0 +1,30 @@
+<!doctype html><html><head><title>Upload zones</title>
+<style>.zone{border:2px dashed #888;padding:24px;margin:12px;width:320px}</style></head><body><main>
+<!-- #230: a dropzone-style box whose file input is hidden inside it (react-dropzone's shape). -->
+<div id="zoneA" class="zone" role="button" tabindex="0" aria-label="Supporting files">
+  <input id="fa" type="file" multiple style="display:none" onchange="document.getElementById('oa').textContent = 'A ' + [...this.files].map(f=>f.name+':'+f.size).join(',')">
+  <p>Drag supporting files here</p>
+</div>
+<p id="oa"></p>
+<!-- #230: an upload button whose input sits beside it in the same container. -->
+<div class="field"><div><button id="zoneB" type="button">Add resume</button></div>
+  <input id="fb" type="file" hidden onchange="document.getElementById('ob').textContent = 'B ' + [...this.files].map(f=>f.name+':'+f.size).join(',')"></div>
+<p id="ob"></p>
+<!-- #230: a drop-only zone: no file input at all, only drag-and-drop handlers. -->
+<div id="zoneC" class="zone" role="button" tabindex="0" aria-label="Drop PDFs here">Drop PDFs here</div>
+<ul id="oc"></ul>
+<!-- A box that ignores drops. -->
+<div id="zoneD" class="zone" role="button" tabindex="0" aria-label="Not a drop zone">Not a drop zone</div>
+<script>
+  const c = document.getElementById("zoneC");
+  c.addEventListener("dragover", (e) => e.preventDefault());
+  c.addEventListener("drop", (e) => {
+    e.preventDefault();
+    for (const f of e.dataTransfer.files) {
+      const li = document.createElement("li");
+      li.textContent = "C " + f.name + ":" + f.size;
+      document.getElementById("oc").appendChild(li);
+    }
+  });
+</script>
+</main></body></html>
