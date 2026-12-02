@@ -605,6 +605,9 @@ describe("#237 plain MCP stdio sessions joined by process ancestry", () => {
   });
   it("a malformed pid header joins nothing, and a non-proxy call is never joined", async () => {
     await boot();
+    await plain("6957-abc", `6957,${PID}`);
+    expect((await list()).find((x) => x.id === AGENT)?.tabagentSessionId).toBe("mcp:local:6957-abc");
+    // The same session's header turning malformed clears its chain.
     await plain("6957-abc", `6957,${PID},x`);
     await rest(base, "/v1/tabs", d.cfg.secret, { action: "list" }, { "x-tabagent-session": "cli", "x-tabagent-pids": `1,${PID}` });
     expect((await list()).find((x) => x.id === AGENT)?.tabagentSessionId).toBeUndefined();

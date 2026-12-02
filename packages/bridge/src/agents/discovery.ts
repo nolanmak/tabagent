@@ -150,6 +150,8 @@ export interface SessionProcs {
   /** The proxy's pid, then its parent, grandparent, ... (nearest first). */
   pids: number[];
   lastSeen: number;
+  /** When the bridge first saw the session. An agent started after it cannot be its proxy's ancestor (pid reuse). */
+  createdAt?: number;
 }
 
 /**
@@ -157,14 +159,17 @@ export interface SessionProcs {
  * nearest the proxy in its chain (an outer agent never takes a nested agent's session); one agent with several
  * sessions gets the most recently used. Agents without a pid (Codex threads) never join.
  */
-export function joinSessionsByPid(agents: Pick<AgentBase, "id" | "pid">[], sessions: SessionProcs[]): Map<string, string> {
-  const pidOf = new Map<number, string>();
-  for (const a of agents) if (a.pid) pidOf.set(a.pid, a.id);
+export function joinSessionsByPid(agents: Pick<AgentBase, "id" | "pid" | "startedAt">[], sessions: SessionProcs[]): Map<string, string> {
+  const pidOf = new Map<number, Pick<AgentBase, "id" | "startedAt">>();
+  for (const a of agents) if (a.pid) pidOf.set(a.pid, a);
   const best = new Map<string, SessionProcs>();
   for (const s of sessions) {
     const owner = s.pids.find((p) => pidOf.has(p));
     if (owner == null) continue;
-    const id = pidOf.get(owner)!;
+    const agent = pidOf.get(owner)!;
+    // A session left over from a proxy that died without ending it must not go to a later process reusing the pid.
+    if (s.createdAt != null && agent.startedAt > s.createdAt) continue;
+    const id = agent.id;
     const cur = best.get(id);
     if (!cur || s.lastSeen > cur.lastSeen) best.set(id, s);
   }

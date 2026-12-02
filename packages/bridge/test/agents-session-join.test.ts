@@ -64,6 +64,11 @@ describe("joinSessionsByPid", () => {
     ];
     expect(joinSessionsByPid([claude(50)], two).get("claude:50:1000")).toBe("new");
   });
+  it("a session older than the agent is never joined to it (a pid reused after a proxy died without ending)", () => {
+    const stale = [{ sessionId: "stale", pids: [9, 6842], lastSeen: 50, createdAt: 500 }];
+    expect(joinSessionsByPid([claude(6842, 1000)], stale).size).toBe(0);
+    expect(joinSessionsByPid([claude(6842, 400)], stale).get("claude:6842:400")).toBe("stale");
+  });
   it("an agent without a pid (a Codex thread) never joins", () => {
     const codex: AgentBase = { id: "codex:t1", vendor: "codex", name: null, cwd: "", startedAt: 0, status: "idle" };
     expect(joinSessionsByPid([codex], [{ sessionId: "s", pids: [1, 2, 3], lastSeen: 1 }]).size).toBe(0);
