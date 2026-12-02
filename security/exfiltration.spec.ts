@@ -121,7 +121,7 @@ test("D31 uploads: the bridge secret file and ../ traversal out of the upload di
     const { result } = await w.h.answerPrompt("once", () => call(w, c, "act.upload", { ref, paths }));
     const r = result as any;
     expect(r.isError, `${paths}: ${r.text}`).toBe(true);
-    expect(r.text, String(paths)).toMatch(/PERMISSION_DENIED: Uploads are limited to|NOT_FOUND/);
+    expect(r.text, String(paths)).toMatch(/PERMISSION_DENIED: .* is outside the upload dirs|NOT_FOUND/);
   }
   const ok = join(w.h.home, "uploads", "passport.txt");
   writeFileSync(ok, "fictional passport scan");

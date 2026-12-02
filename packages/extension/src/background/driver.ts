@@ -601,6 +601,32 @@ export class CdpDriver implements Driver {
     }
   }
 
+  /**
+   * #230: drop local files on `ref` like a user dragging them from the desktop (dragEnter, dragOver, drop at
+   * its centre), for drop zones with no file input. `files` must already be validated, canonical paths.
+   * Waits up to `settle` ms for the page to react; `reacted` false means it did not take the files.
+   */
+  async dropFiles(ref: string, files: string[], o: { timeout?: number; settle?: number } = {}): Promise<{ reacted: boolean; handled?: boolean; mutated?: boolean; filesChanged?: boolean }> {
+    const { x, y, target } = await this.actionPoint(ref, { timeout: o.timeout });
+    await this.tab.pagelib(target.frameKey, "dropWatch", []);
+    let r: { reacted: boolean } = { reacted: false };
+    try {
+      await this.wake();
+      // Copy (1): what a desktop file drag offers. No items: Chrome builds dataTransfer.files from the paths.
+      const data = { items: [], files, dragOperationsMask: 1 };
+      for (const type of ["dragEnter", "dragOver", "drop"] as const) await this.tab.send("Input.dispatchDragEvent", { type, x, y, data });
+      const settle = o.settle ?? 1500;
+      for (let waited = 0; ; waited += 100) {
+        r = (await this.tab.pagelib(target.frameKey, "dropResult", [])).value as { reacted: boolean };
+        if (r?.reacted || waited >= settle) break;
+        await this.clock.sleep(100);
+      }
+    } finally {
+      await this.tab.pagelib(target.frameKey, "dropResult", [true]).catch(() => {});
+    }
+    return { ...r, reacted: !!r?.reacted };
+  }
+
   async upload(ref: string, paths: string[]) {
     const t = await this.resolveRef(ref);
     const inf = (await this.call("info", [], { ref })) as { isFile: boolean };

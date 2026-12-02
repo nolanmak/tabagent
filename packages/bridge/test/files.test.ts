@@ -57,6 +57,29 @@ describe("upload paths (D31)", () => {
     expect(code(() => resolveUploads(["../outside/secret.txt"], [up]))).toBe("PERMISSION_DENIED");
     expect(code(() => resolveUploads([join(up, "link.txt")], [up]))).toBe("PERMISSION_DENIED");
   });
+  it("the outside-dir error names the file, the allowed dirs and the exact fix (#230)", () => {
+    const { up, out } = dirs();
+    const other = join(up, "..", "more");
+    let e: TabAgentError | undefined;
+    try {
+      resolveUploads([join(out, "secret.txt")], [up, other]);
+    } catch (x) {
+      e = x as TabAgentError;
+    }
+    expect(e?.code).toBe("PERMISSION_DENIED");
+    const text = `${e!.message}\n${e!.hint}`;
+    expect(e!.message).toContain(join(out, "secret.txt"));
+    expect(e!.message).toContain(`${up}, ${other}`);
+    expect(text).toContain(`copy the file into ${up}`);
+    expect(text).toContain(`tabagent config add-upload-dir ${out}`);
+    try {
+      resolveUploads([join(out, "secret.txt")], []);
+    } catch (x) {
+      e = x as TabAgentError;
+    }
+    expect(e!.message).toContain("(none configured)");
+    expect(`${e!.message}\n${e!.hint}`).toContain(`tabagent config add-upload-dir ${out}`);
+  });
   it("non-existent -> NOT_FOUND; a directory -> BAD_REQUEST; no dirs -> PERMISSION_DENIED", () => {
     const { up } = dirs();
     expect(code(() => resolveUploads([join(up, "missing.txt")], [up]))).toBe("NOT_FOUND");

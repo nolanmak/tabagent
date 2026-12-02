@@ -327,9 +327,9 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
 
 - **Profiles (D29).** `core` (13): `tabs`, `nav.goto`, `nav.wait`,
   `page.snapshot`, `page.screenshot`, `act.click`, `act.type`, `act.press`,
-  `act.select`, `form.fill`, `extract.table`, `page.markdown`, `dialog.handle`.
-  `forms` = core + `form.describe`, `form.submit`, `act.fill`, `act.check`,
-  `act.upload`. `data` = core + `page.text`, `page.find`, `extract.links`,
+  `act.select`, `form.fill`, `extract.table`, `page.markdown`, `dialog.handle`
+  (later also `task.start`, `task.end`, `browsers`, and `act.upload` since #230).
+  `forms` = core + `form.describe`, `form.submit`, `act.fill`, `act.check`. `data` = core + `page.text`, `page.find`, `extract.links`,
   `extract.schema`, `extract.paginate`, `downloads.*`. `dev` = core +
   `js.eval`, `console.list`, `network.*`, `cookies.get`, `storage.get`.
   `full` = everything. Profiles combine (`--profile forms,data`); Streamable
@@ -351,7 +351,16 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
 - **Files (D31).** `uploadDirs` in `config.json` defaults to
   `~/.tabagent/uploads` only. Paths are `realpath`-resolved before the check,
   so symlinks and `..` cannot escape; the canonical path is what
-  `DOM.setFileInputFiles` receives. `downloads.*` cover only downloads started
+  `DOM.setFileInputFiles` receives. An outside path fails with
+  `PERMISSION_DENIED` naming the allowed dirs and the fix (copy the file into
+  the first dir, or `tabagent config add-upload-dir <its dir>`); every upload
+  still asks the user (category e). `act.upload` targets (#230): the ref
+  itself, a descendant file input, its `<label>`'s control, the only input in
+  the nearest ancestor within 6 levels below the body, the only input on the
+  page; else a click that opens a file chooser; else a real file drop
+  (`Input.dispatchDragEvent` dragEnter/dragOver/drop at the ref's centre),
+  which must change the page or a file input, or it fails `NOT_ACTIONABLE`.
+  The result reports `input` and `via`. `downloads.*` cover only downloads started
   by the session's own tabs; `downloads.read` reads only a path matching a
   download id the extension reported for that session, limit 5 MB
   (`TOO_LARGE`), text as UTF-8, binary as base64.

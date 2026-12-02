@@ -77,7 +77,7 @@ email; allow it and the profile is named by that email (pairing works either way
 side panel's Settings wins over the email; with neither, the name is `Profile <short id>`. Profiles paired
 before this get a one-time "Name this profile by its Google account email?" prompt. Details: [docs/specs/multi-profile.md](docs/specs/multi-profile.md).
 
-The default `core` profile keeps the tool list small (16 tools). Add more with
+The default `core` profile keeps the tool list small (17 tools, file upload included). Add more with
 `npx -y @nolmak/tabagent mcp --profile forms,data` (`forms`, `data`, `dev`, `full`, `auth`). Sign-in tools live in `auth`. Shell-only agents can
 use `tabagent <tool> --json '{…}'`.
 

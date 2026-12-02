@@ -5,6 +5,23 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Upload files to drop zones, from the core tools (#230)
+
+- `act.upload` is in the default `core` profile, so every agent can attach files. The core tool list still fits
+  its 2100-token budget: `tabId` no longer repeats "Default: active tab" in every tool (the MCP instructions say
+  it once) and three descriptions are shorter.
+- The ref no longer has to be the `<input type=file>`. `act.upload` finds the input that goes with it: one inside
+  it, its `<label>`'s control, the only one in the nearest drop zone or form container around it (up to 6 levels),
+  or the only one on the page. Several candidates are not guessed at: the error lists their refs.
+- A drop zone with no file input gets a real file drop (CDP `Input.dispatchDragEvent` dragEnter, dragOver, drop
+  at its centre), so React and dropzone handlers receive the files. If the page does not change, the call fails
+  `NOT_ACTIONABLE` instead of reporting success.
+- The result says which input was used (`input`) and how it was found (`via`: `self`, `descendant`, `label`,
+  `zone`, `page`, `chooser` or `drop`).
+- A path outside the upload dirs fails with an error that names the allowed dirs and the fix: copy the file into
+  `~/.tabagent/uploads`, or have the user run `tabagent config add-upload-dir <dir>`. Every upload still asks
+  the user.
+
 ### Name each Chrome profile by its email at pairing (#227)
 
 - Clicking Pair in the side panel now asks Chrome, in the same click, for the optional `identity` and

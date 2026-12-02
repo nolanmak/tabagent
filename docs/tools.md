@@ -33,7 +33,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 | [`act.check`](#actcheck) | `act_check` | act | — | forms | supported | extension |
 | [`act.scroll`](#actscroll) | `act_scroll` | read | — | full only | supported | extension |
 | [`act.drag`](#actdrag) | `act_drag` | act | — | full only | degraded | extension |
-| [`act.upload`](#actupload) | `act_upload` | act | e | forms | unsupported | both |
+| [`act.upload`](#actupload) | `act_upload` | act | e | core | unsupported | both |
 | [`form.describe`](#formdescribe) | `form_describe` | read | — | forms | supported | extension |
 | [`form.fill`](#formfill) | `form_fill` | act | — | core | supported | extension |
 | [`form.blockers`](#formblockers) | `form_blockers` | read | — | forms | supported | extension |
@@ -87,14 +87,14 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 
 ### tabs
 
-Manage this session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.
+This session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.
 
 MCP name `tabs` · level list: none, new: act, select: none, close: none, attach: read · profiles core · lite supported · handled by extension · page content `tabs[].url`, `tabs[].title`, `url`, `title`
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `action` | "list" \| "new" \| "select" \| "close" \| "attach" | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `url` | string |  | For new |
 | `profile` | string |  |  |
 
@@ -102,14 +102,14 @@ MCP name `tabs` · level list: none, new: act, select: none, close: none, attach
 
 ### nav.goto
 
-Navigate the tab to a URL and wait for load.
+Go to a URL and wait for load.
 
 MCP name `nav_goto` · level act · profiles core · lite supported · handled by extension · page content `url`, `title`
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `url` | string | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `waitUntil` | "load" \| "domcontentloaded" \| "networkidle" \| "none" |  |  |
 | `timeout` | number |  | ms, default 30000 |
 
@@ -121,7 +121,7 @@ MCP name `nav_back` · level act · profiles full only · lite supported · hand
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 30000 |
 
 ### nav.forward
@@ -132,7 +132,7 @@ MCP name `nav_forward` · level act · profiles full only · lite supported · h
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 30000 |
 
 ### nav.reload
@@ -143,7 +143,7 @@ MCP name `nav_reload` · level act · profiles full only · lite supported · ha
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 30000 |
 
 ### nav.wait
@@ -156,7 +156,7 @@ MCP name `nav_wait` · level read (full when for=fn) · profiles core · lite su
 |---|---|---|---|
 | `for` | "load" \| "networkidle" \| "selector" \| "text" \| "url" \| "fn" | yes |  |
 | `value` | string |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 30000 |
 
 ## page
@@ -169,7 +169,7 @@ MCP name `page_snapshot` · level read · profiles core · lite supported · han
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `mode` | "interactive" \| "full" |  |  |
 | `root` | string |  | Element ref, e.g. e12 |
 | `maxTokens` | number |  |  |
@@ -183,7 +183,7 @@ MCP name `page_screenshot` · level read · profiles core · lite degraded · ha
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `target` | "viewport" \| "full" \| "ref" |  | default viewport |
 | `ref` | string |  | Element ref, e.g. e12 |
 | `format` | "png" \| "jpeg" |  |  |
@@ -198,7 +198,7 @@ MCP name `page_text` · level read · profiles data · lite supported · handled
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `ref` | string |  | Element ref, e.g. e12 |
 
 ### page.markdown
@@ -209,7 +209,7 @@ MCP name `page_markdown` · level read · profiles core · lite supported · han
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `maxChars` | number |  |  |
 
 ### page.find
@@ -220,7 +220,7 @@ MCP name `page_find` · level read · profiles data · lite supported · handled
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `by` | "text" \| "role" \| "label" \| "css" \| "xpath" | yes |  |
 | `value` | string | yes |  |
 | `name` | string |  | Accessible name, with by=role |
@@ -238,7 +238,7 @@ MCP name `act_click` · level act · profiles core · lite supported · handled 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `button` | "left" \| "right" \| "middle" |  |  |
 | `clickCount` | number |  |  |
 | `modifiers` | "Alt" \| "Control" \| "Meta" \| "Shift"[] |  |  |
@@ -253,7 +253,7 @@ MCP name `act_dblclick` · level act · profiles full only · lite degraded · h
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.hover
@@ -265,7 +265,7 @@ MCP name `act_hover` · level act · profiles full only · lite degraded · hand
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.type
@@ -278,7 +278,7 @@ MCP name `act_type` · level act · profiles core · lite supported · handled b
 |---|---|---|---|
 | `text` | string | yes |  |
 | `ref` | string |  | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `submit` | boolean |  |  |
 | `clear` | boolean |  |  |
 | `timeout` | number |  | ms, default 5000 |
@@ -293,12 +293,12 @@ MCP name `act_fill` · level act · profiles forms · lite supported · handled 
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
 | `value` | string | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.press
 
-Press a key or chord, e.g. Enter, Tab, Escape, ArrowDown, Control+a, Meta+Shift+k.
+Press a key or chord, e.g. Enter, Escape, Control+a, Meta+Shift+k.
 
 MCP name `act_press` · level act · profiles core · lite supported · handled by extension
 
@@ -306,7 +306,7 @@ MCP name `act_press` · level act · profiles core · lite supported · handled 
 |---|---|---|---|
 | `key` | string | yes |  |
 | `ref` | string |  | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.select
@@ -319,7 +319,7 @@ MCP name `act_select` · level act · profiles core · lite supported · handled
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
 | `values` | string[] | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.check
@@ -332,7 +332,7 @@ MCP name `act_check` · level act · profiles forms · lite supported · handled
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
 | `checked` | boolean |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.scroll
@@ -346,7 +346,7 @@ MCP name `act_scroll` · level read · profiles full only · lite supported · h
 | `ref` | string |  | Element ref, e.g. e12 |
 | `dx` | number |  |  |
 | `dy` | number |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ### act.drag
 
@@ -358,20 +358,20 @@ MCP name `act_drag` · level act · profiles full only · lite degraded · handl
 |---|---|---|---|
 | `from` | string | yes | Element ref, e.g. e12 |
 | `to` | string | yes | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### act.upload
 
-Set files on a file input. Paths must be inside the bridge's upload dirs (default ~/.tabagent/uploads). Asks the user.
+Attach files via a file input, drop zone or upload button ref. Paths must be in the upload dirs (~/.tabagent/uploads). Asks the user.
 
-MCP name `act_upload` · level act · profiles forms · lite unsupported · sensitive e · handled by both
+MCP name `act_upload` · level act · profiles core · lite unsupported · sensitive e · handled by both
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `ref` | string | yes | Element ref, e.g. e12 |
 | `paths` | string[] | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ## form
@@ -384,7 +384,7 @@ MCP name `form_describe` · level read · profiles forms · lite supported · ha
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `ref` | string |  | A form or container ref; default: all forms |
 
 ### form.fill
@@ -396,7 +396,7 @@ MCP name `form_fill` · level act · profiles core · lite supported · handled 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `fields` | object | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `ref` | string |  | Limit to this form/container |
 | `timeout` | number |  | ms per field, default 5000 |
 
@@ -408,7 +408,7 @@ MCP name `form_blockers` · level read · profiles forms · lite supported · ha
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `ref` | string |  | A form, field or submit button; default: the focused form, else the main form |
 
 ### form.submit
@@ -420,7 +420,7 @@ MCP name `form_submit` · level act · profiles forms · lite supported · handl
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `ref` | string |  | Element ref, e.g. e12 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ## extract
@@ -433,7 +433,7 @@ MCP name `extract_table` · level read · profiles core · lite supported · han
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `ref` | string |  | Element ref, e.g. e12 |
 | `index` | number |  |  |
 | `format` | "json" \| "csv" |  |  |
@@ -446,7 +446,7 @@ MCP name `extract_links` · level read · profiles data · lite supported · han
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `root` | string |  | Element ref, e.g. e12 |
 | `filter` | string |  |  |
 | `limit` | number |  |  |
@@ -462,7 +462,7 @@ MCP name `extract_schema` · level read · profiles data · lite supported · ha
 | `schema` | object |  |  |
 | `hint` | string |  |  |
 | `selectors` | object |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ### extract.paginate
 
@@ -478,7 +478,7 @@ MCP name `extract_paginate` · level read · profiles data · lite supported · 
 | `schema` | object |  |  |
 | `selectors` | object |  |  |
 | `timeout` | number |  | ms per page, default 5000 |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ## dialog
 
@@ -492,7 +492,7 @@ MCP name `dialog_handle` · level act · profiles core · lite unsupported · ha
 |---|---|---|---|
 | `action` | "accept" \| "dismiss" | yes |  |
 | `promptText` | string |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ## dev
 
@@ -506,7 +506,7 @@ MCP name `js_eval` · level full · profiles dev · lite unsupported · sensitiv
 |---|---|---|---|
 | `expression` | string | yes |  |
 | `world` | "main" \| "isolated" |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### console.list
@@ -517,7 +517,7 @@ MCP name `console_list` · level read · profiles dev · lite unsupported · han
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `level` | string |  |  |
 | `limit` | number |  |  |
 
@@ -529,7 +529,7 @@ MCP name `network_list` · level read · profiles dev · lite unsupported · han
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `url` | string |  |  |
 | `method` | string |  |  |
 | `status` | number |  |  |
@@ -545,7 +545,7 @@ MCP name `network_get` · level full · profiles dev · lite unsupported · sens
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ### network.waitFor
 
@@ -558,7 +558,7 @@ MCP name `network_waitFor` · level read · profiles dev · lite unsupported · 
 | `url` | string |  |  |
 | `method` | string |  |  |
 | `status` | number |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `timeout` | number |  | ms, default 5000 |
 
 ### cookies.get
@@ -570,7 +570,7 @@ MCP name `cookies_get` · level full · profiles dev · lite unsupported · sens
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `url` | string |  |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ### storage.get
 
@@ -581,7 +581,7 @@ MCP name `storage_get` · level full · profiles dev · lite unsupported · sens
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `kind` | "local" \| "session" | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ## files
 
@@ -674,7 +674,7 @@ MCP name `workflow_capture_start` · level act · profiles full only · lite sup
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `source` | "agent" \| "manual" | yes |  |
 | `name` | string | yes |  |
 
@@ -686,7 +686,7 @@ MCP name `workflow_capture_stop` · level act · profiles full only · lite supp
 
 | Param | Type | Required | Description |
 |---|---|---|---|
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 
 ### workflow.list
 
@@ -705,7 +705,7 @@ MCP name `workflow_run` · level act · profiles full only · lite supported · 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `inputs` | object |  |  |
 
 ### workflow.schedule
@@ -717,7 +717,7 @@ MCP name `workflow_schedule` · level act · profiles full only · lite supporte
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes |  |
-| `tabId` | number |  | Default: active tab |
+| `tabId` | number |  |  |
 | `cron` | string | yes |  |
 | `timeZone` | string | yes |  |
 | `inputs` | object |  |  |

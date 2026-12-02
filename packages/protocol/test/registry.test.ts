@@ -181,10 +181,10 @@ describe("D18 static sensitivity", () => {
   });
 });
 
-const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers"];
+const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers", "act.upload"];
 const D29: Record<string, string[]> = {
   core: CORE,
-  forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check", "act.upload"],
+  forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check"],
   data: [...CORE, "page.text", "page.find", "extract.links", "extract.schema", "extract.paginate", "downloads.list", "downloads.wait", "downloads.read"],
   dev: [...CORE, "js.eval", "console.list", "network.list", "network.get", "network.waitFor", "cookies.get", "storage.get"],
   // DA10: full is everything except the opt-in auth group.
@@ -195,8 +195,9 @@ const D29: Record<string, string[]> = {
 D29.data.push("downloads.start");
 
 describe("D29 profiles", () => {
-  it("core has 16 tools and excludes form.describe", () => {
-    expect(toolsForProfiles("core")).toHaveLength(16);
+  it("core has 17 tools, includes act.upload (#230) and excludes form.describe", () => {
+    expect(toolsForProfiles("core")).toHaveLength(17);
+    expect(names(toolsForProfiles("core"))).toContain("act.upload");
     expect(names(toolsForProfiles("core"))).not.toContain("form.describe");
   });
   it.each(Object.entries(D29))("%s lists exactly the D29 tools", (p, want) => {

@@ -266,6 +266,45 @@ test("act.upload: file input, a button that opens a chooser, refusals", async ({
   expect(notFile.text).toContain("NOT_ACTIONABLE");
 });
 
+// #230: a hidden input inside a zone, an input beside the button, a drop-only zone, a box that ignores drops.
+test("act.upload: dropzone with a hidden input, a nearby input, a drop-only zone", async ({ h }) => {
+  await passGates(h);
+  const c = await h.mcp();
+  const a = join(h.home, "uploads", "a.pdf");
+  const b = join(h.home, "uploads", "b.pdf");
+  writeFileSync(a, "%PDF-1 a");
+  writeFileSync(b, "%PDF-1 bb");
+  await h.ok(c, "nav.goto", { url: `${h.A}/upload-zones.html` });
+  const s = (await h.ok(c, "page.snapshot")).text;
+
+  const zoneA = payload(await h.ok(c, "act.upload", { ref: Harness.ref(s, /button "Supporting files"/), paths: [a, b] }));
+  expect(zoneA).toMatchObject({ via: "descendant", files: [{ name: "a.pdf" }, { name: "b.pdf" }] });
+  expect(zoneA.input).toMatch(/^e\d+$/);
+  expect(payload(await h.ok(c, "page.text")).text).toContain("A a.pdf:8,b.pdf:9");
+
+  const zoneB = payload(await h.ok(c, "act.upload", { ref: Harness.ref(s, /button "Add resume"/), paths: [a] }));
+  expect(zoneB.via).toBe("zone");
+  expect(payload(await h.ok(c, "page.text")).text).toContain("B a.pdf:8");
+
+  const zoneC = payload(await h.ok(c, "act.upload", { ref: Harness.ref(s, /button "Drop PDFs here"/), paths: [a, b] }));
+  expect(zoneC.via).toBe("drop");
+  const text = payload(await h.ok(c, "page.text")).text;
+  expect(text).toContain("C a.pdf:8");
+  expect(text).toContain("C b.pdf:9");
+
+  // Nothing takes the drop: a clear error listing the nearby inputs, and the tab did not open the file.
+  const ignored = await h.call(c, "act.upload", { ref: Harness.ref(s, /button "Not a drop zone"/), paths: [a] });
+  expect(ignored.text).toContain("NOT_ACTIONABLE");
+  expect(ignored.text).toMatch(/2 file inputs are near it; pass one of their refs: e\d+, e\d+/);
+  expect(payload(await h.ok(c, "page.text")).text).toContain("Not a drop zone");
+
+  const outside = join(h.home, "elsewhere.pdf");
+  writeFileSync(outside, "%PDF-1 x");
+  const denied = await h.call(c, "act.upload", { ref: Harness.ref(s, /button "Supporting files"/), paths: [outside] });
+  expect(denied.text).toContain("PERMISSION_DENIED");
+  expect(denied.text).toMatch(/tabagent config add-upload-dir \S+/);
+});
+
 test("downloads: click reports it, wait/list/read text and binary, other ids refused", async ({ h }) => {
   await passGates(h);
   const c = await h.mcp();
