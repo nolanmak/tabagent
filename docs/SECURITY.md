@@ -292,7 +292,7 @@ by *effect*, so there is no side door through a different tool:
 | b | Clicks that look like purchase, delete, send or transfer | `act.click` on a matching accessible name |
 | c | Arbitrary JavaScript | `js.eval`, `nav.wait` with `for: fn` (both need `full` on the site) |
 | d | Credential reads | `cookies.get`, `storage.get`, `network.get` (`network.list` never returns header values) |
-| e | Local file transfer | `act.upload`, `downloads.read` |
+| e | Local file transfer | `act.upload`, `downloads.read`, `downloads.start` |
 | f | Taking over one of your tabs | `tabs attach` (always asks, cannot be pre-approved; see "Send to agent" below for the one user-initiated exception) |
 
 **Send to agent shares a tab without the f prompt.** When *you* send a message from the side panel

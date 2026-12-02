@@ -6,6 +6,7 @@ import { normalizeNavUrl, requirementsFor, type Requirements, type ToolLike } fr
 import { originOf, type Level, type SensitiveCategory } from "./policy";
 import { describeModeChange, modeChangeWarnings } from "../pure/modeChange";
 import { describeSiteChange } from "../pure/siteChange";
+import { displayHost, displayName } from "../pure/dlstart";
 import { validateDenylistChanges, type DenylistChange, type DenylistReview } from "../pure/denylistChange";
 import type { PromptOutcome } from "./prompts";
 
@@ -159,7 +160,7 @@ function toErrorJson(e: unknown, tool: string): ErrorJson {
   return { code: "INTERNAL", message: `Internal error in ${tool}${msg ? `: ${msg}` : ""}` };
 }
 
-function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: string }): string {
+function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: string }, url = ""): string {
   switch (tool) {
     case "nav.goto":
       return `open ${p.url}`;
@@ -177,6 +178,8 @@ function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: 
       return `upload ${Array.isArray(p.paths) ? p.paths.length : 0} local file(s)`;
     case "downloads.read":
       return "read a downloaded file";
+    case "downloads.start":
+      return `download ${displayName(p, url)} from ${displayHost(p, url)}`;
     case "tabs":
       if (p.action === "attach") return `take over your tab "${(attach?.title ?? "").slice(0, 60)}"`;
       return `tabs ${p.action}`;
@@ -201,6 +204,7 @@ const REASONS: Record<string, string> = {
 /** Category p covers two tools; the per-site one gets its own reason line. */
 const TOOL_REASONS: Record<string, string> = {
   "policy.site_change": "Changes what every agent may do on this site, including signing in",
+  "downloads.start": "Saves a file from the site, using your sign-in, to your Downloads folder",
 };
 const POLICY_TOOLS = new Set(["policy.denylist_change", "policy.site_change", "policy.mode_change"]);
 const DENYLIST_DECISIONS = {
@@ -375,7 +379,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         // authorize() asks about the site first and the sensitive category second.
         await deps.authorize({
           meta: cmd.session, tool: tool.name, action, url, level: req.level, sensitive: req.sensitive, tabId,
-          summary: summaryFor(tool.name, params, attach),
+          summary: summaryFor(tool.name, params, attach, url),
           reasons: reasonsFor(tool.name, req.sensitive, params),
           ...(isDenylistChange ? { onDecision: (promptId, outcome) => { decision = { promptId, outcome }; } } : {}),
         });

@@ -680,7 +680,7 @@ export const TOOLS = [
   def({
     name: "downloads.list",
     group: "files",
-    description: "Downloads started by this session's tabs.",
+    description: "This session's downloads.",
     params: z.object({}),
     result: loose({ downloads: z.array(loose({ id: z.number(), filename: page(z.string()), url: page(z.string()).optional(), state: z.string() })) }),
     level: "none",
@@ -692,7 +692,7 @@ export const TOOLS = [
   def({
     name: "downloads.wait",
     group: "files",
-    description: "Wait for the next (or a given) download of this session to complete.",
+    description: "Wait for this session's next (or given) download to finish.",
     params: z.object({ id: zint().optional(), timeout: navTimeout }),
     result: loose({ id: z.number(), filename: page(z.string()), url: page(z.string()).optional(), state: z.string() }),
     level: "none",
@@ -704,7 +704,7 @@ export const TOOLS = [
   def({
     name: "downloads.read",
     group: "files",
-    description: "Read a completed download of this session (UTF-8 text or base64; max 5 MB). Asks the user.",
+    description: "Read this session's completed download (UTF-8 or base64, max 5 MB). Asks the user.",
     params: z.object({ id: zint() }),
     result: loose({
       id: z.number(),
@@ -720,6 +720,21 @@ export const TOOLS = [
     profiles: ["data"],
     lite: "supported",
     handledBy: "both",
+  }),
+  def({
+    name: "downloads.start",
+    group: "files",
+    // #233: saves with the user's cookies, so a signed-in PDF in Chrome's viewer works. Gated like
+    // act.upload (category e). Short description and a bare tabId: the full profile is at its 8000-token budget.
+    description: "Download url, or the tab's document (e.g. an open PDF). Asks unless YOLO.",
+    params: z.object({ url: z.string().optional(), filename: z.string().optional(), tabId: zint().optional() }),
+    result: loose({ id: z.number(), filename: page(z.string()).optional(), url: page(z.string()).optional(), state: z.string(), mime: z.string().optional(), bytes: z.number().optional() }),
+    level: "act",
+    sensitive: "e",
+    pageContent: ["filename", "url"],
+    profiles: ["core"],
+    lite: "supported",
+    handledBy: "extension",
   }),
   // ---------------- session ----------------
   def({

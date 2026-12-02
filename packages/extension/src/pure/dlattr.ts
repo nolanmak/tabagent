@@ -44,6 +44,8 @@ export class DownloadTracker {
   private notes: Note[] = [];
   private reported = new Map<string, Set<number>>();
   private waiters = new Set<Waiter>();
+  /** downloads.start claims (#233) for ids chrome has not reported through onCreated yet. */
+  private claims = new Map<number, { sessionId: string; tabId: number }>();
 
   constructor(private ownerOf: (tabId: number) => string | undefined) {}
 
@@ -65,9 +67,32 @@ export class DownloadTracker {
     if (d.sessionId && done(d)) this.notify(d);
   }
 
+  /**
+   * downloads.start (#233): the extension started this download for a session's tab, so it is that
+   * session's, whatever tab notes say. Applied now, or in onCreated if chrome has not reported it yet.
+   */
+  claim(id: number, sessionId: string, tabId: number) {
+    const d = this.byId.get(id);
+    if (!d) {
+      this.claims.set(id, { sessionId, tabId });
+      return;
+    }
+    d.tabId = tabId;
+    d.sessionId = sessionId;
+    if (done(d)) this.notify(d);
+  }
+
   onCreated(item: DlItem, now = Date.now()) {
     const d: DlRecord = { ...item, createdAt: now };
     this.byId.set(d.id, d);
+    const c = this.claims.get(d.id);
+    if (c) {
+      this.claims.delete(d.id);
+      d.tabId = c.tabId;
+      d.sessionId = c.sessionId;
+      if (done(d)) this.notify(d);
+      return;
+    }
     const n = this.notes.find((x) => !x.used && (x.url === d.url || x.url === d.finalUrl) && Math.abs(now - x.ts) <= MATCH_WINDOW_MS);
     if (n) {
       n.used = true;
@@ -114,8 +139,10 @@ export class DownloadTracker {
   waitNext(sessionId: string, timeoutMs: number, id?: number): Promise<DlRecord | null> {
     if (id != null) {
       const d = this.byId.get(id);
-      if (!d || d.sessionId !== sessionId) return Promise.resolve(null);
-      if (done(d)) return Promise.resolve(d);
+      // A downloads.start claim (#233) chrome has not reported yet is waited on like a known download.
+      const claimed = !d && this.claims.get(id)?.sessionId === sessionId;
+      if (!claimed && (!d || d.sessionId !== sessionId)) return Promise.resolve(null);
+      if (d && done(d)) return Promise.resolve(d);
     }
     return new Promise((resolve) => {
       const w: Waiter = {

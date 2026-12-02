@@ -96,6 +96,7 @@ const LEVELS: Record<string, string> = {
   "downloads.list": "none",
   "downloads.wait": "none",
   "downloads.read": "none",
+  "downloads.start": "act",
   "policy.denylist_change": "full",
   "policy.site_change": "full",
   "policy.mode_change": "full",
@@ -163,6 +164,7 @@ describe("D18 static sensitivity", () => {
     ["network.get", {}, "d"],
     ["act.upload", {}, "e"],
     ["downloads.read", {}, "e"],
+    ["downloads.start", {}, "e"],
     ["tabs", { action: "attach" }, "f"],
     ["tabs", { action: "new" }, undefined],
     ["policy.denylist_change", {}, "p"],
@@ -175,11 +177,11 @@ describe("D18 static sensitivity", () => {
   });
   it("no other tool is statically sensitive", () => {
     const statics = tools.filter((t) => t.sensitive || Object.values(t.actions ?? {}).some((a) => a.sensitive)).map((t) => t.name);
-    expect(statics.sort()).toEqual(["act.upload", "cookies.get", "downloads.read", "js.eval", "nav.wait", "network.get", "policy.denylist_change", "policy.mode_change", "policy.site_change", "storage.get", "tabs", "workflow.review_repair"].sort());
+    expect(statics.sort()).toEqual(["act.upload", "cookies.get", "downloads.read", "downloads.start", "js.eval", "nav.wait", "network.get", "policy.denylist_change", "policy.mode_change", "policy.site_change", "storage.get", "tabs", "workflow.review_repair"].sort());
   });
 });
 
-const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers", "act.upload"];
+const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers", "act.upload", "downloads.start"];
 const D29: Record<string, string[]> = {
   core: CORE,
   forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check"],
@@ -189,10 +191,12 @@ const D29: Record<string, string[]> = {
   full: tools.filter((t) => t.group !== "auth").map((t) => t.name),
   auth: [...CORE, "auth.status", "auth.login", "auth.signup", "auth.code", "auth.confirm_link", "auth.handoff", "captcha.solve"],
 };
+// #233: downloads.start is in core (CORE above), so every profile has it.
 
 describe("D29 profiles", () => {
-  it("core has 17 tools, includes act.upload (#230) and excludes form.describe", () => {
-    expect(toolsForProfiles("core")).toHaveLength(17);
+  it("core has 18 tools, includes act.upload (#230) and downloads.start (#233), excludes form.describe", () => {
+    expect(toolsForProfiles("core")).toHaveLength(18);
+    expect(names(toolsForProfiles("core"))).toContain("downloads.start");
     expect(names(toolsForProfiles("core"))).toContain("act.upload");
     expect(names(toolsForProfiles("core"))).not.toContain("form.describe");
   });

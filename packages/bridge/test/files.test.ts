@@ -221,4 +221,21 @@ describe("downloads.read through the bridge (#11)", () => {
     expect(tooBig.status).toBe(413);
     expect(tooBig.body.error.code).toBe("TOO_LARGE");
   });
+
+  it("a download from downloads.start is readable by the session that started it (#233)", async () => {
+    const r = await startDaemon();
+    daemons.push(r.d);
+    const { root } = dirs();
+    const file = join(root, "statement.pdf");
+    writeFileSync(file, "%PDF-1.4\n");
+    const e = await pairedExt(r.d);
+    e.onCommand = (c) => {
+      if (c.tool === "downloads.start") return okEnvelope({ id: 9, filename: file, state: "complete", mime: "application/pdf", bytes: 9 }, c.tool);
+      if (c.tool === "downloads.read") return okEnvelope({ __bridgeRead: { id: 9, path: file, mime: "application/pdf" } }, c.tool);
+    };
+    const sess = { "x-tabagent-session": "a" };
+    await rest(r.base, "/v1/downloads.start", r.cfg.secret, {}, sess);
+    expect((await rest(r.base, "/v1/downloads.read", r.cfg.secret, { id: 9 }, sess)).body.ok).toBe(true);
+    expect((await rest(r.base, "/v1/downloads.read", r.cfg.secret, { id: 9 }, { "x-tabagent-session": "b" })).body.error.code).toBe("NOT_FOUND");
+  });
 });

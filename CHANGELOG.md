@@ -33,6 +33,21 @@ the same version (see [docs/release.md](docs/release.md)).
 - A label you set in Settings now wins over the account email (it was the other way round); with neither,
   the name is still `Profile <short id>`.
 
+### Start a download, e.g. a PDF open in Chrome's viewer (#233)
+
+- New `downloads.start {url?, filename?, tabId?}` (profile `data`, and `full`). With no url it saves the
+  session tab's current document: a PDF open in Chrome's built-in viewer (a protected page TabAgent cannot
+  click into), or the PDF an HTML page embeds. A url must be http, https, data or blob; `file:`,
+  `chrome:`, `javascript:` and the rest are refused. `filename` is reduced to a plain name in Downloads.
+- It goes through `chrome.downloads.download`, so the user's cookies apply and signed-in files work. The
+  download belongs to the session: `downloads.list`, `downloads.wait` and `downloads.read` see it. The
+  result is the id, file path, state, mime and bytes, or the id and `in_progress` (then `downloads.wait`).
+- Gated like `act.upload` (category e): the side panel asks with the file name, origin and session, unless
+  YOLO is on. The denylist and site policies still apply in YOLO, a url on another origin than the tab's
+  is checked too, and every start is in the audit log.
+- Not in `core`: the core list has no room in its 2100-token budget. To fit `full` in its 8000 tokens, the
+  `downloads.*` descriptions are shorter.
+
 ### Reload the extension from the CLI (#224)
 
 - `tabagent extension reload [--browser <name>]` asks the connected extension to reload itself from disk and waits

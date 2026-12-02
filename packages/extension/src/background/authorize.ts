@@ -24,6 +24,7 @@ export const STATIC_SENSITIVE: Record<string, SensitiveCategory> = {
   "network.get": "d",
   "act.upload": "e",
   "downloads.read": "e",
+  "downloads.start": "e",
   "tabs.attach": "f",
 };
 

@@ -16,6 +16,10 @@ const ROOT = join(HERE, "..");
 const FIXTURES = join(HERE, "fixtures");
 const CLI = join(ROOT, "packages/bridge/dist/cli.js");
 const EXT = join(ROOT, "packages/extension/dist");
+/** A one-page PDF ("Statement"), for downloads.start (#233). */
+const PDF = Buffer.from(
+  "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>endobj\n4 0 obj<</Length 41>>stream\nBT /F1 18 Tf 20 40 Td (Statement) Tj ET\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
+);
 
 function fixtureServer(host: string): Promise<{ server: Server; origin: string }> {
   const server = createServer((req, res) => {
@@ -28,6 +32,12 @@ function fixtureServer(host: string): Promise<{ server: Server; origin: string }
     if (u.pathname === "/download/data.csv") {
       res.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="data.csv"' });
       res.end("name,qty\nwidget,3\ngadget,5\n");
+      return;
+    }
+    // #233: a PDF served inline (no attachment header), so Chrome opens it in its viewer.
+    if (u.pathname === "/doc/report.pdf") {
+      res.writeHead(200, { "content-type": "application/pdf" });
+      res.end(PDF);
       return;
     }
     if (u.pathname.startsWith("/p/")) {

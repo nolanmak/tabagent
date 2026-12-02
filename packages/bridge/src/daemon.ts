@@ -1290,7 +1290,7 @@ export class Daemon {
   private afterResult(meta: SessionMeta, tool: string, resp: OutputResponse): OutputResponse {
     this.downloads.note(meta.id, resp.downloads);
     const r = resp.result as Record<string, any> | undefined;
-    if (tool === "downloads.wait" && r) this.downloads.noteOne(meta.id, r);
+    if ((tool === "downloads.wait" || tool === "downloads.start") && r) this.downloads.noteOne(meta.id, r);
     if (tool === "downloads.list" && r) this.downloads.note(meta.id, r.downloads);
     if (r && typeof r === "object" && Array.isArray(r.downloads) && tool !== "downloads.list") this.downloads.note(meta.id, r.downloads);
     if (r && typeof r === "object" && r.__bridgeRead) {
