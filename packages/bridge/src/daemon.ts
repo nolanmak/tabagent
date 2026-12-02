@@ -80,6 +80,7 @@ import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
+import { hideStaleLegacy, isLegacyBrowserId, legacyRebindTarget, legacyStuckError } from "./legacyRebind";
 import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
 import { join } from "node:path";
@@ -196,6 +197,8 @@ export interface DaemonOpts {
   sessionNames?: SessionNameStore;
   /** #224: how long `tabagent extension reload` waits for the extension to reconnect (default 15 s). */
   reloadWaitMs?: number;
+  /** MP6a: how long a disconnected legacy browser stays listed (default LEGACY_STALE_MS). */
+  legacyStaleMs?: number;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
@@ -294,6 +297,11 @@ export class Daemon {
   private bindings = new Map<string, string>();
   /** MP3: a browser a session asked for (x-tabagent-browser, ?browser=) before its first routed call. */
   private wants = new Map<string, string>();
+  /**
+   * MP6a: legacy browsers that disconnected: when, and which non-legacy browsers connected since (the profile
+   * may have reloaded with a newer build under a real browserId). Cleared when the legacy browser comes back.
+   */
+  private legacyDrops = new Map<string, { at: number; since: Set<string> }>();
   /** MP7: recent takeovers of a healthy connection, per browserId. */
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
@@ -678,11 +686,46 @@ export class Daemon {
   /** Every known browser: remembered ones (config.json) in first-seen order, then any not yet saved. */
   browserList(): BrowserInfo[] {
     const ids = [...new Set([...(this.cfg.browsers ?? []).map((b) => b.id), ...this.conns.keys()])];
-    return ids.map((id) => {
-      const c = this.conns.get(id);
-      const on = this.live(c);
-      return { id, name: this.nameOf(id), connected: on, isDefault: this.cfg.defaultBrowser === id, tabCount: on ? c.tabCount : null };
-    });
+    const bound = new Set(this.bindings.values());
+    const now = this.now();
+    return ids
+      .map((id) => {
+        const c = this.conns.get(id);
+        const on = this.live(c);
+        return { id, name: this.nameOf(id), connected: on, isDefault: this.cfg.defaultBrowser === id, tabCount: on ? c.tabCount : null };
+      })
+      .filter((b) => !hideStaleLegacy(b, { offlineSince: this.offlineSince(b.id), bound: bound.has(b.id), now, staleMs: this.opts.legacyStaleMs }));
+  }
+
+  /** MP6a: when a browser went offline: its drop this run, else its last connect from config.json. */
+  private offlineSince(id: string): number | undefined {
+    const drop = this.legacyDrops.get(id)?.at;
+    if (drop != null) return drop;
+    const seen = Date.parse(this.cfg.browsers?.find((b) => b.id === id)?.lastSeen ?? "");
+    return Number.isFinite(seen) ? seen : undefined;
+  }
+
+  /**
+   * MP6a (#239): move every session bound to the disconnected legacy browser `legacyId` to the profile it most
+   * likely became (legacyRebindTarget). Returns the new browserId, or undefined when it is ambiguous (or the
+   * legacy browser is connected again). A deliberate exception to D2: the legacy entry never comes back.
+   */
+  private rebindLegacy(legacyId: string): string | undefined {
+    if (!isLegacyBrowserId(legacyId) || this.live(this.conns.get(legacyId))) return undefined;
+    const t = legacyRebindTarget({ since: this.legacyDrops.get(legacyId)?.since ?? [], live: this.liveConns().map((c) => c.browserId), defaultBrowser: this.cfg.defaultBrowser });
+    if (!t.ok) return undefined;
+    let n = 0;
+    for (const [sid, b] of this.bindings) {
+      if (b !== legacyId) continue;
+      this.bindings.set(sid, t.id);
+      this.liveHub.bound(sid);
+      n++;
+    }
+    if (n) {
+      this.log(`Moved ${n} session${n === 1 ? "" : "s"} from the old "Chrome" connection to Chrome profile "${this.nameOf(t.id)}"`);
+      this.audit.event("browser.rebind", { from: legacyId, to: t.id, toName: this.nameOf(t.id), sessions: n, why: t.why }, { caller: "bridge" });
+    }
+    return t.id;
   }
 
   /** MP9: tell every browser that asked for it what is connected. */
@@ -763,7 +806,9 @@ export class Daemon {
     const asked = tool === "tabs" && typeof params.profile === "string" ? params.profile : undefined;
     delete params.profile;
     if (asked !== undefined && (!asked.trim() || asked.length > 100)) throw new TabAgentError("BAD_REQUEST", "profile must be a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
-    const bound = this.bindings.get(sid);
+    let bound = this.bindings.get(sid);
+    // MP6a: a session bound to a legacy browser that reloaded as a new build moves to it when that is unambiguous.
+    if (bound && isLegacyBrowserId(bound) && !this.live(this.conns.get(bound))) bound = this.rebindLegacy(bound) ?? bound;
     let id = bound;
     if (bound && asked !== undefined) {
       const want = this.resolveProfile(asked);
@@ -786,11 +831,18 @@ export class Daemon {
     let c = pick();
     if (!this.live(c)) {
       await this.waitForExtension(this.opts.extWaitMs ?? 3000, id);
+      // MP6a: the upgraded profile may have connected while this call waited.
+      if (why === "bound" && id && isLegacyBrowserId(id) && !this.live(this.conns.get(id))) id = bound = this.rebindLegacy(id) ?? id;
       c = pick();
     }
     if (!this.live(c)) {
       if (!id) throw new TabAgentError("NO_EXTENSION", "The TabAgent Chrome extension is not connected", PAIRING_HINT);
       const name = this.nameOf(id);
+      const others = this.liveConns().filter((x) => !x.legacy);
+      if (why === "bound" && isLegacyBrowserId(id) && others.length) {
+        const e = legacyStuckError(others.map((x) => x.name));
+        throw new TabAgentError("NO_EXTENSION", e.message, e.hint);
+      }
       if (why === "bound") throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${name}" this session uses is not connected`, "Open that Chrome profile (TabAgent reconnects on its own), or start a new session to use another profile.");
       if (why === "default") throw new TabAgentError("NO_EXTENSION", `The default Chrome profile "${name}" is not connected`, "Open it, pass profile=<name> to tabs (the browsers tool lists them), or change the default with `tabagent profiles default`.");
       throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${name}" is not connected`, "Open that Chrome profile, or choose a connected one (the browsers tool lists them).");
@@ -1042,6 +1094,9 @@ export class Daemon {
       send: (m) => this.sendTo(ws, m),
     };
     this.conns.set(browserId, c);
+    // MP6a: a legacy browser back again keeps its sessions; a new browser may be what a dropped legacy one became.
+    if (legacy) this.legacyDrops.delete(browserId);
+    else for (const drop of this.legacyDrops.values()) drop.since.add(browserId);
     this.log(legacy ? `Extension connected (v${c.version})` : `Extension connected (v${c.version}, Chrome profile "${name}")`);
     this.rememberBrowser(c);
     this.audit.event("browser.connected", { browserId, browserName: name, version: c.version }, { caller: "bridge" });
@@ -1073,6 +1128,7 @@ export class Daemon {
   private dropConn(c: ExtConn, why: "disconnected" | "silent") {
     if (this.conns.get(c.browserId) !== c) return;
     this.conns.delete(c.browserId);
+    if (c.legacy) this.legacyDrops.set(c.browserId, { at: this.now(), since: new Set() });
     this.log(c.legacy ? "Extension disconnected" : `Extension disconnected (Chrome profile "${c.name}")`);
     this.audit.event("browser.disconnected", { browserId: c.browserId, browserName: c.name, reason: why }, { caller: "bridge" });
     this.approvals.onExtGone(c.browserId);

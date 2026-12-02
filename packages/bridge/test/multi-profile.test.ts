@@ -348,6 +348,99 @@ describe("legacy and duplicates (MP6, MP7)", () => {
   });
 });
 
+describe("legacy profile upgraded in place (MP6a, #239)", () => {
+  const LEGACY = `legacy-${EXT_ID}`;
+  const auditLines = (home: string) => readFileSync(join(home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  async function until(fn: () => boolean, ms = 3000) {
+    const end = Date.now() + ms;
+    while (!fn()) {
+      if (Date.now() > end) throw new Error("condition not met");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  /** A session bound to the legacy browser, which then goes away (the profile reloads with the new build). */
+  async function boundToLegacy(d: Daemon, base: string, secret: string) {
+    const legacy = new FakeExt(d.port);
+    expect((await legacy.hello({ pairCode: d.newPairCode(), features: ["files.resolve"] })).type).toBe("welcome");
+    serve(legacy, "legacy");
+    expect((await call(base, secret, "page.markdown", {}, "A", { "x-tabagent-browser": LEGACY })).body.result.from).toBe("legacy");
+    legacy.close();
+    await until(() => d.browserList().find((b) => b.id === LEGACY)?.connected === false);
+  }
+
+  it("rebinds to the one browser that connected since the legacy one dropped", async () => {
+    const { d, base, cfg, home } = await boot({ extWaitMs: 200 });
+    // Connected before the drop: not a candidate.
+    serve(await browser(d, HOME, "home"), "home");
+    await boundToLegacy(d, base, cfg.secret);
+    serve(await browser(d, WORK, "me@example.com"), "work");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+    expect((await call(base, cfg.secret, "browsers", {}, "A")).body.result.bound).toBe(WORK);
+    const ev = auditLines(home).find((l) => l.event === "browser.rebind");
+    expect(ev?.data).toMatchObject({ from: LEGACY, to: WORK, toName: "me@example.com", sessions: 1, why: "only" });
+  });
+
+  it("several new browsers and no default: stays bound, and the error names them and the fix", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 200 });
+    await boundToLegacy(d, base, cfg.secret);
+    serve(await browser(d, WORK, "work"), "work");
+    serve(await browser(d, HOME, "home"), "home");
+    const r = await call(base, cfg.secret, "page.markdown", {}, "A");
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error.code).toBe("NO_EXTENSION");
+    expect(r.body.error.message).toContain('"work"');
+    expect(r.body.error.message).toContain('"home"');
+    expect(r.body.error.hint).toContain("tabagent profiles default <name>");
+    expect(r.body.error.hint).toMatch(/reconnect/i);
+    expect((await call(base, cfg.secret, "browsers", {}, "A")).body.result.bound).toBe(LEGACY);
+    // The owner picks the default: the session moves there on its next call.
+    d.setDefaultBrowser("home");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("home");
+  });
+
+  it("an owner default that is connected settles it when several connected", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 200 });
+    await boundToLegacy(d, base, cfg.secret);
+    serve(await browser(d, WORK, "work"), "work");
+    serve(await browser(d, HOME, "home"), "home");
+    d.setDefaultBrowser("work");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+  });
+
+  it("the legacy extension coming back (still the old build) keeps its sessions", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 200 });
+    await boundToLegacy(d, base, cfg.secret);
+    const again = new FakeExt(d.port);
+    expect((await again.hello({ secret: d.cfg.secret, features: ["files.resolve"] })).type).toBe("welcome");
+    serve(again, "legacy-again");
+    serve(await browser(d, WORK, "work"), "work");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("legacy-again");
+  });
+
+  it("a legacy entry disconnected for longer than the limit leaves the list, unless a session is bound to it", async () => {
+    const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyStaleMs: 50 });
+    await boundToLegacy(d, base, cfg.secret);
+    await new Promise((r) => setTimeout(r, 80));
+    // Session A still points at it: still listed, so its error and the browsers tool make sense.
+    expect(d.browserList().some((b) => b.id === LEGACY)).toBe(true);
+    serve(await browser(d, WORK, "work"), "work");
+    await call(base, cfg.secret, "page.markdown", {}, "A"); // rebinds A to work
+    expect(d.browserList().map((b) => b.id)).toEqual([WORK]);
+    expect((await rest(base, "/v1/status", cfg.secret)).body.browsers.map((b: any) => b.id)).toEqual([WORK]);
+    expect((await call(base, cfg.secret, "browsers", {}, "B")).body.result.browsers.map((b: any) => b.id)).toEqual([WORK]);
+    // The audit keeps it.
+    expect(auditLines(home).some((l) => l.event === "browser.disconnected" && l.data.browserId === LEGACY)).toBe(true);
+  });
+
+  it("a recently disconnected legacy entry is still listed (default limit)", async () => {
+    const { d } = await boot();
+    const legacy = await pairedExt(d);
+    legacy.close();
+    await until(() => d.browserList().find((b) => b.id === LEGACY)?.connected === false);
+    expect(d.browserList().some((b) => b.id === LEGACY)).toBe(true);
+  });
+});
+
 describe("per-browser state", () => {
   it("prompts from two browsers merge; an answer reaches only the owner; one leaving clears only its prompts", async () => {
     const { d } = await boot();
