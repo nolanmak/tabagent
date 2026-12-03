@@ -492,7 +492,7 @@ const motionLoop = createMotionLoop({
   denylist: async () => (await getSettings()).denylist,
   page: (tabId) => {
     const d = peekDriver(tabId);
-    return d instanceof CdpDriver ? { call: (name) => d.motion(name) } : null;
+    return d instanceof CdpDriver ? { call: (name, args) => d.motion(name, args), sheets: (urls) => d.motionSheets(urls), assets: (urls) => d.motionAssets(urls) } : null;
   },
   now: () => Date.now(),
   setInterval: (fn, ms) => setInterval(fn, ms),

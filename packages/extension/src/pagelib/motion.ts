@@ -11,7 +11,13 @@
 // text becomes MOTION_MASK, and a field that was masked once stays masked (a "show password" toggle can't
 // reveal it). Hidden and file inputs never record a value. <script> content and inline handlers are dropped,
 // script URLs removed, resource URLs lose their query string, frames/canvas/video become placeholders.
-import { CHILDLESS_TAGS, cleanAttrs, cleanCss, cleanText, MOTION_LIMITS, MOTION_MASK, motionPageUrl, PLACEHOLDER_TAGS, type MotionEvent, type MotionRef, type MotionStopReason, type SNode } from "../../../protocol/src/motion";
+//
+// External stylesheets (R3 amended): a stylesheet <link>'s text is captured here, so replays are styled with no
+// network. A same-origin sheet is read through the CSSOM (same-origin @imports inlined); a cross-origin one
+// can't be, so its URL is reported by need() and the worker reads its text through CDP and hands it to the
+// next drain(texts). Either way the text goes through captureSheet (url()s absolute against the sheet's URL,
+// cleanCss) and is sent once per hash as a "c" event; the link node carries the hash (ss).
+import { captureSheet, CHILDLESS_TAGS, cleanAttrs, cleanCss, cleanText, isSheetLink, MOTION_LIMITS, MOTION_MASK, motionPageUrl, PLACEHOLDER_TAGS, resourceUrl, type MotionEvent, type MotionRef, type MotionStopReason, type SNode } from "../../../protocol/src/motion";
 import { isRecordMasked } from "./recordMask";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -53,6 +59,12 @@ export function createMotionRecorder(o: MotionRecorderOpts) {
   /** Nodes given ids during the current serialization pass (skipped by the rest of that drain). */
   let fresh = new WeakSet<Node>();
   let nodeBudget = 0;
+  /** Sheet hashes (and skipped sheet URLs) already emitted since the last snapshot. */
+  let sentSheets = new Set<string>();
+  /** "c" events waiting for the next start/drain. */
+  let sheetOut: MotionEvent[] = [];
+  /** Stylesheet links whose text isn't known yet: not loaded, or cross-origin (cors: waiting for CDP). */
+  const pending = new Map<Element, { tries: number; url: string; cors: boolean }>();
 
   const observer = new MutationObserver((rs) => {
     if (stopped) return;
@@ -81,6 +93,107 @@ export function createMotionRecorder(o: MotionRecorderOpts) {
     records = [];
     controls.clear();
     scrolled.clear();
+    pending.clear();
+    sheetOut = [];
+  }
+
+  type SheetRead = { state: "ok"; text: string; url: string } | { state: "cors"; url: string } | { state: "wait" };
+
+  /** A stylesheet link's text from the CSSOM: same-origin only (a cross-origin sheet's rules throw). */
+  function readLink(el: Element): SheetRead {
+    const sheet = (el as HTMLLinkElement).sheet as CSSStyleSheet | null | undefined;
+    if (!sheet) return { state: "wait" };
+    const url = String(sheet.href || (el as HTMLLinkElement).href || "");
+    try {
+      return { state: "ok", text: rulesText(sheet, 0), url };
+    } catch {
+      return { state: "cors", url };
+    }
+  }
+
+  /** The text of a sheet's rules, same-origin @imports inlined (made absolute against their own URL). Throws when unreadable. */
+  function rulesText(sheet: CSSStyleSheet, depth: number): string {
+    let out = "";
+    for (const r of Array.from(sheet.cssRules)) {
+      const imp = r as CSSImportRule;
+      if (depth < 4 && "styleSheet" in imp && imp.href) {
+        try {
+          const child = imp.styleSheet;
+          if (!child) throw new Error("not loaded");
+          const text = cleanCss(rulesText(child, depth + 1), child.href || imp.href, L.maxSheetBytes);
+          const media = imp.media?.mediaText?.trim();
+          out += media ? `@media ${media} {\n${text}\n}\n` : `${text}\n`;
+        } catch {
+          out += r.cssText + "\n"; // cross-origin or not loaded: the @import stays (per cleanCss/offlineCss)
+        }
+      } else out += r.cssText + "\n";
+      if (out.length > L.maxSheetBytes) break; // over the cap: captureSheet skips it
+    }
+    return out;
+  }
+
+  /** Record a link's text: its hash (the "c" event queued once), or null when it was skipped for size. */
+  function attachText(text: string, url: string): string | null {
+    const r = captureSheet(text, url, L.maxSheetBytes);
+    const clean = resourceUrl(url) ?? undefined;
+    if ("skip" in r) {
+      const key = `skip:${clean ?? ""}`;
+      if (!sentSheets.has(key)) {
+        sentSheets.add(key);
+        sheetOut.push({ ts: now(), k: "c", skip: r.skip, ...(clean ? { url: clean } : {}) });
+      }
+      return null;
+    }
+    if (!sentSheets.has(r.hash)) {
+      sentSheets.add(r.hash);
+      sheetOut.push({ ts: now(), k: "c", hash: r.hash, css: r.css, ...(clean ? { url: clean } : {}) });
+    }
+    return r.hash;
+  }
+
+  /** A stylesheet link being serialized: its hash now, or pending until its sheet can be read. */
+  function linkHash(el: Element): string | null {
+    const st = readLink(el);
+    if (st.state === "ok") {
+      pending.delete(el);
+      return attachText(st.text, st.url);
+    }
+    pending.set(el, { tries: 0, url: st.state === "cors" ? st.url : "", cors: st.state === "cors" });
+    return null;
+  }
+
+  /** Retry pending links (loaded since, or text from CDP in `texts`): their late hashes, for m.ss. */
+  function settlePending(texts: Record<string, string> | undefined): { id: number; hash: string }[] {
+    const out: { id: number; hash: string }[] = [];
+    for (const [el, p] of pending) {
+      const id = ids.get(el);
+      if (id == null || !el.isConnected || !isSheetLink(el.getAttribute("rel"))) {
+        pending.delete(el);
+        continue;
+      }
+      if (fresh.has(el)) continue;
+      const st = readLink(el);
+      let hash: string | null | undefined;
+      if (st.state === "ok") hash = attachText(st.text, st.url);
+      else if (st.state === "cors" && typeof texts?.[st.url] === "string") hash = attachText(texts[st.url], st.url);
+      if (hash !== undefined) {
+        pending.delete(el);
+        if (hash) out.push({ id, hash });
+        continue;
+      }
+      if (st.state === "cors") {
+        p.cors = true;
+        p.url = st.url;
+      }
+      if (++p.tries > L.sheetRetries) pending.delete(el);
+    }
+    return out;
+  }
+
+  function takeSheets(): MotionEvent[] {
+    const out = sheetOut;
+    sheetOut = [];
+    return out;
   }
 
   function idOf(n: Node): number {
@@ -144,6 +257,10 @@ export function createMotionRecorder(o: MotionRecorderOpts) {
         if (Object.keys(a).length) s.a = a;
         const lower = tag.toLowerCase();
         if (PLACEHOLDER_TAGS.has(lower)) s.p = lower;
+        if (lower === "link" && !s.ns && isSheetLink(el.getAttribute("rel"))) {
+          const h = linkHash(el);
+          if (h) s.ss = h;
+        }
         if (lower === "input" || lower === "textarea" || lower === "select") {
           controls.add(el);
           const st = controlState(el, m);
@@ -251,6 +368,10 @@ export function createMotionRecorder(o: MotionRecorderOpts) {
     nodeBudget = 0;
     vw = win?.innerWidth ?? 0;
     vh = win?.innerHeight ?? 0;
+    // A new snapshot stands alone: its sheets are sent again (the worker drops ones the recording already has).
+    sentSheets = new Set();
+    sheetOut = [];
+    pending.clear();
     const tree = serialize(doc, false)!;
     return { ts: now(), k: "f", url: motionPageUrl(doc.URL), w: vw, h: vh, sx: Math.round(win?.scrollX ?? 0), sy: Math.round(win?.scrollY ?? 0), doc: tree };
   }
@@ -273,23 +394,45 @@ export function createMotionRecorder(o: MotionRecorderOpts) {
           doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
         }
         records = [];
-        return [snap];
+        return [snap, ...takeSheets()];
       } catch (e) {
         stop(e instanceof TooBig ? "size" : "error");
         return stopEvent();
       }
     },
 
-    /** Everything that changed since the last drain, already masked. */
-    drain(): MotionEvent[] {
+    /**
+     * Everything that changed since the last drain, already masked. `texts`: stylesheet text by URL for the
+     * cross-origin links need() asked for (read through CDP by the worker).
+     */
+    drain(texts?: Record<string, string>): MotionEvent[] {
       if (stopped) return stopEvent();
       if (!started) return [];
       try {
-        return collect();
+        const out = collect();
+        const late = settlePending(texts && typeof texts === "object" ? texts : undefined);
+        if (late.length) {
+          const m = out.find((e): e is Extract<MotionEvent, { k: "m" }> => e.k === "m");
+          if (m) m.ss = late;
+          else out.unshift({ ts: now(), k: "m", ss: late });
+        }
+        return [...takeSheets(), ...out];
       } catch (e) {
         stop(e instanceof TooBig ? "size" : "error");
         return stopEvent();
       }
+    },
+
+    /** Cross-origin stylesheet URLs whose text the page can't read: the worker reads them through CDP. */
+    need(): string[] {
+      const urls = new Set<string>();
+      for (const p of pending.values()) if (p.cors && p.url) urls.add(p.url);
+      return [...urls];
+    },
+
+    /** Stylesheet links still waiting for their text (tests). */
+    pendingSheets(): number {
+      return pending.size;
     },
 
     stop(reason: MotionStopReason = "error") {
@@ -326,7 +469,9 @@ export function createMotionRecorder(o: MotionRecorderOpts) {
       if (id == null || !el.isConnected) continue;
       const was = sticky.has(el);
       const masked = inMasked(el);
-      if (!was && sticky.has(el)) {
+      // A stylesheet link whose href/rel changed is sent again whole, with its new sheet's text.
+      const relink = el.localName === "link" && (isSheetLink(el.getAttribute("rel")) || pending.has(el));
+      if ((!was && sticky.has(el)) || relink) {
         forget(el);
         const p = parentOf(el);
         if (p) parents.add(p);

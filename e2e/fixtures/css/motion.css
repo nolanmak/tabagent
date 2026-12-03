@@ -1,0 +1,3 @@
+/* #246: a same-origin stylesheet; its text is captured at record time. */
+#h { color: rgb(10, 20, 30); }
+.tall { background-image: url(../missing-bg.png?sig=CSS-QUERY); }

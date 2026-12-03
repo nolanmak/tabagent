@@ -270,6 +270,8 @@ export interface RecordingMotionInfo {
   bytes: number;
   /** The recording hit its motion size cap; later motion was not kept. */
   capped?: "size";
+  /** Stylesheets whose text was over the size caps (MOTION_LIMITS.maxSheetBytes / maxSheetsBytes): they replay as links. */
+  sheetsSkipped?: number;
 }
 
 export const RecordingMotionInfoSchema = z.object({
@@ -277,6 +279,7 @@ export const RecordingMotionInfoSchema = z.object({
   events: z.number().int().nonnegative(),
   bytes: z.number().nonnegative(),
   capped: z.literal("size").optional(),
+  sheetsSkipped: z.number().int().nonnegative().optional(),
 });
 
 /** One steps.jsonl line. */

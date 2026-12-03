@@ -14,6 +14,7 @@ import { baselines, refTable } from "./refstore";
 import type { RefTable, RefTarget } from "./refs";
 import { marksInView, planCapture, type Metrics, type Target } from "./screenshot-plan";
 import { closedShadowMasks, type CdpNode } from "../pagelib/recordMask";
+import { cdpAssets, cdpSheetTexts } from "./motion";
 import { CAPTURE_NUDGE_MS, captureWithNudge } from "../pure/recording";
 import { getSettings, liteForUrl } from "./settings";
 import { render, type FrameTree, type RefSource, type RenderResult, type AXNode } from "./snapshot";
@@ -738,10 +739,36 @@ export class CdpDriver implements Driver {
    * #173: call the motion recorder in the top frame's pagelib world (motionStart / motionDrain / motionStop).
    * Only on a tab the debugger is already attached to: motion never attaches it.
    */
-  async motion(name: "motionStart" | "motionDrain" | "motionStop"): Promise<unknown> {
+  async motion(name: "motionStart" | "motionDrain" | "motionStop", args: unknown[] = []): Promise<unknown> {
     if (!this.tab.attached) throw new Error("not attached");
     this.tab.assertNoDialog();
-    return this.tab.pagelibValue(this.tab.mainKey(), name, []);
+    return this.tab.pagelibValue(this.tab.mainKey(), name, args);
+  }
+
+  /** Full-site replay: images and fonts by recorded URL, from the browser's cache through CDP. Never attaches. */
+  async motionAssets(urls: string[]): Promise<{ url: string; mime: string; data: string }[]> {
+    if (!this.tab.attached) throw new Error("not attached");
+    const tab = this.tab;
+    return cdpAssets({ mainFrameId: tab.mainFrameId, send: (method, params) => tab.send(method, params ?? {}) }, urls);
+  }
+
+  /** R3 amended: text of the main frame's (cross-origin) stylesheets by URL, through CDP. Never attaches. */
+  async motionSheets(urls: string[]): Promise<Record<string, string>> {
+    if (!this.tab.attached) throw new Error("not attached");
+    const tab = this.tab;
+    return cdpSheetTexts(
+      {
+        mainFrameId: tab.mainFrameId,
+        send: (method, params) => tab.send(method, params ?? {}),
+        listen: (fn) => {
+          // A waiter that never matches: it only watches the main target's events.
+          const w = { pred: (m: string, p: unknown, sid?: string) => (sid ? false : (fn(m, p), false)), resolve: () => {} };
+          tab.waiters.add(w);
+          return () => void tab.waiters.delete(w);
+        },
+      },
+      urls,
+    );
   }
 
   /** #207: how long captureViewport waits before it nudges the tab and asks again (tests shorten it). */

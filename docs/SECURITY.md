@@ -206,13 +206,17 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 - **Replays can't run the page.** Motion plays inside an iframe sandboxed without `allow-scripts`, whose
   srcdoc carries a CSP with `script-src 'none'`, `connect-src 'none'`, `frame-src 'none'`, `form-action
   'none'` and `base-uri 'none'`; the iframe can't be clicked or focused, and the player sanitises every attribute
-  and text from the file again. By default a replay loads nothing over the network: the player removes every
-  network URL from the rebuilt page (attributes, inline styles, `<style>` text) and the CSP allows only inline
-  styles and `data:` images. "Page images and styles" in the Replay page turns on loading images, styles and fonts from the
-  recorded site (without query strings, with no referrer) for that one recording; it sends your cookies for
-  that site, and a hostile page could have planted URLs (beacons, path-only GET actions) that fire on every
-  watch, so turn it on only for recordings you trust. The standalone player's `resources` option is false by
-  default for the same reason.
+  and text from the file again. Styles, images and fonts are captured at record time (#246): stylesheet text
+  from the CSSOM or the debugger, images and fonts from the browser's cache (only those the recorded content
+  refers to, so nothing inside a masked element), and replayed inline as `<style>` text and `data:` URLs.
+  "Page images and styles" in the Replay page is **on by default** (the standalone player's `resources` option
+  defaults to true): anything that wasn't captured (too big, evicted from the cache, older recordings) loads from
+  the recorded site by its URL, without query strings, with no referrer. **Accepted risk (owner's decision, #246):**
+  that sends your cookies for that site, and a hostile recorded page could have planted URLs (beacons,
+  path-only GET actions) that your browser requests when you watch it. Script, connections, frames, forms and
+  `<base>` stay blocked either way. Turn the toggle off (remembered per recording) or pass `resources: false`
+  for a recording you don't trust: the player then removes every network URL from the rebuilt page and the CSP
+  allows only inline styles and `data:` images, while the captured styles, images and fonts still show.
 - **Live view is different.** The chat page's live view (#164) streams a screencast to the chat page only:
   its frames never go to the bridge, storage, logs or the audit, and it is not masked because nothing is
   kept. Recording is a separate path with its own consent, and its pictures are masked because they are
