@@ -7,6 +7,15 @@ import { LEGACY_BROWSER_PREFIX } from "@tabagent/protocol";
 /** A legacy entry disconnected this long, with no session bound to it, is no longer listed (the audit keeps it). */
 export const LEGACY_STALE_MS = 10 * 60_000;
 
+/**
+ * #241: after a new browser connects, the eager move waits this long for more profiles of the same Chrome restart,
+ * so two that come back together are both seen (and nothing is guessed).
+ */
+export const LEGACY_REBIND_SETTLE_MS = 5_000;
+
+/** What moved the sessions: their own next call (lazy), a browser connecting, or the owner's default changing. */
+export type LegacyRebindTrigger = "call" | "connect" | "default";
+
 export function isLegacyBrowserId(id: string): boolean {
   return id.startsWith(LEGACY_BROWSER_PREFIX);
 }
@@ -31,7 +40,7 @@ export function legacyStuckError(connected: string[]): { message: string; hint: 
   const names = connected.map((n) => `"${n}"`).join(", ");
   return {
     message: `This session is bound to "Chrome", the old TabAgent connection of a profile that has since reloaded, and TabAgent cannot tell which connected profile it became (connected: ${names})`,
-    hint: "Run `tabagent profiles default <name>` with the right one (this session moves there on its next call), or reconnect the TabAgent MCP server to start a new session.",
+    hint: "Run `tabagent profiles default <name>` with the right one (this session moves there at once), or reconnect the TabAgent MCP server to start a new session.",
   };
 }
 
