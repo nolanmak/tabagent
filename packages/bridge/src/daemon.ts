@@ -859,8 +859,11 @@ export class Daemon {
     let c = pick();
     if (!this.live(c)) {
       await this.waitForExtension(this.opts.extWaitMs ?? 3000, id);
-      // MP6a: the upgraded profile may have connected while this call waited.
-      if (why === "bound" && id && isLegacyBrowserId(id) && !this.live(this.conns.get(id))) id = bound = this.rebindLegacy(id, "call") ?? id;
+      // MP6a: the upgraded profile may have connected while this call waited. An eager move (#241) during the
+      // wait already changed the binding: follow it. Otherwise move lazily while it is still legacy-bound.
+      const now = this.bindings.get(sid);
+      if (why === "bound" && id && now !== undefined && now !== id) id = bound = now;
+      else if (why === "bound" && id && isLegacyBrowserId(id) && !this.live(this.conns.get(id))) id = bound = this.rebindLegacy(id, "call") ?? id;
       c = pick();
     }
     if (!this.live(c)) {

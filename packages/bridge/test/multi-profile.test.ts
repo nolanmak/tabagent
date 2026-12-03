@@ -494,6 +494,20 @@ describe("legacy profile upgraded in place (MP6a, #239)", () => {
       expect(rebinds(home)).toHaveLength(1);
     });
 
+    it("a call waiting while an eager move happens routes to the session's new binding", async () => {
+      const { d, base, cfg } = await boot({ extWaitMs: 400, legacyRebindSettleMs: SETTLE });
+      await boundToLegacy(d, base, cfg.secret);
+      serve(await browser(d, WORK, "work"), "work");
+      serve(await browser(d, HOME, "home"), "home");
+      await settle();
+      const pending = call(base, cfg.secret, "page.markdown", {}, "A");
+      await new Promise((r) => setTimeout(r, 100));
+      d.setDefaultBrowser("home"); // moves A to home now
+      d.setDefaultBrowser("work"); // A is no longer legacy-bound: stays on home
+      expect((await pending).body.result.from).toBe("home");
+      expect(await boundOf(base, cfg.secret, "A")).toBe(HOME);
+    });
+
     it("a session moved by its own call first is not moved or audited again by the eager pass", async () => {
       const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyRebindSettleMs: SETTLE });
       await boundToLegacy(d, base, cfg.secret);
