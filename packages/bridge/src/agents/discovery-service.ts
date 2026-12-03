@@ -148,7 +148,8 @@ export class AgentDiscovery {
   private async linked(l: SourceLists): Promise<AgentList> {
     const all = l.lists.flat();
     const join = joinSessionsByPid(all, this.sessionProcs());
-    await this.joinCodex(all, join).catch(() => {});
+    // With Codex unreachable the thread list is empty, not gone: keep the cached links.
+    if (l.sources.codex === "ok") await this.joinCodex(all, join).catch(() => {});
     return { agents: mergeAgents(l.lists, this.linkOf, (a) => join.get(a.id) ?? this.codexJoin.sessionFor(a.id), this.browserOf), sources: l.sources };
   }
 
