@@ -25,6 +25,7 @@ export const STATIC_SENSITIVE: Record<string, SensitiveCategory> = {
   "act.upload": "e",
   "downloads.read": "e",
   "downloads.start": "e",
+  "site.clear_data": "b",
   "tabs.attach": "f",
 };
 
@@ -81,6 +82,8 @@ export function requirementsFor(tool: ToolLike, params: Record<string, unknown>)
   // full-capability commands and must still pass through the token-cap check.
   if (NO_TAB.has(tool.name)) return { level, sensitive, urlSource: "none", needsTab: false };
   if (tool.name === "cookies.get") return { level, sensitive, urlSource: "tab-or-param", needsTab: true };
+  // #249: the site to clear is `url`, else the session tab's; a url needs no tab.
+  if (tool.name === "site.clear_data") return { level, sensitive, urlSource: "tab-or-param", needsTab: !params.url };
   return { level, sensitive, urlSource: level || sensitive ? "tab" : "none", needsTab: true };
 }
 

@@ -45,6 +45,7 @@ import { tabState } from "./capture";
 import { createMotionLoop } from "./motion";
 
 import { recordingWanted } from "../pure/recording";
+import { siteClearGuard } from "../pure/siteclear";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
@@ -366,6 +367,12 @@ export const router = createRouter<Session>({
   guard: async (r) => {
     await authTaintReady; // restored from storage.session after a worker restart (D11)
     credentialGuard(authTaint, r);
+    // #249: site.clear_data never clears a browser page or a site holding a vault, auth-deny or
+    // denylisted host; refused here, before the prompt, whatever YOLO says.
+    if (r.tool === "site.clear_data") {
+      const s = await getSettings();
+      siteClearGuard(r.tool, r.url, { denylist: s.denylist, allowGmail: s.allowGmail });
+    }
   },
   leaks: (text) => authTaint.leaks(text),
   handler: (name) => (extraHandlers[name] ?? sessionHandlers[name] ?? (handlers as Record<string, any>)[name]) as any,

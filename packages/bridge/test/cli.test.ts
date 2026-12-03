@@ -111,7 +111,7 @@ describe.skipIf(!existsSync(CLI))("built CLI", { timeout: 30_000 }, () => {
     const c = new Client({ name: "second", version: "1" });
     await c.connect(t);
     const { tools } = await c.listTools();
-    expect(tools).toHaveLength(17);
+    expect(tools).toHaveLength(19); // core gained downloads.start (#233) and site.clear_data (#249)
     const r: any = await c.callTool({ name: "tabs", arguments: { action: "list" } });
     expect(r.content[0].text).toMatch(/NO_EXTENSION/);
     await c.close();
@@ -164,7 +164,7 @@ describe.skipIf(!existsSync(CLI))("built CLI", { timeout: 30_000 }, () => {
     const { stdout: tail } = await run(process.execPath, [CLI, "audit", "tail", "-n", "3"], { env });
     expect(tail).toMatch(/NO_EXTENSION/);
     const { stdout: tools } = await run(process.execPath, [CLI, "tools", "--profile", "core"], { env });
-    expect(tools).toMatch(/17 tools/);
+    expect(tools).toMatch(/19 tools/);
   });
 });
 
@@ -172,7 +172,7 @@ describe.skipIf(!existsSync(CLI))("tool budget script (#30)", { timeout: 30_000 
   const SCRIPT = join(ROOT, "scripts/tool-budget.mjs");
   it("passes on the real tools/list", async () => {
     const { stdout } = await run(process.execPath, [SCRIPT]);
-    expect(stdout).toMatch(/ok\s+core\s+17 tools/);
+    expect(stdout).toMatch(/ok\s+core\s+19 tools/);
     expect(stdout).toMatch(/ok\s+full/);
     expect(stdout).toMatch(/skill \d+ \/ 1500/);
   });
@@ -181,7 +181,7 @@ describe.skipIf(!existsSync(CLI))("tool budget script (#30)", { timeout: 30_000 
     mkdirSync(dir, { recursive: true });
     const big = (name: string, n: number) => ({ name, description: "x".repeat(n), inputSchema: { type: "object" } });
     const fixture = join(dir, "core.json");
-    writeFileSync(fixture, JSON.stringify([big("small", 10), big("huge", 4000), big("large", 3000), big("medium", 1500), big("tiny", 5)]));
+    writeFileSync(fixture, JSON.stringify([big("small", 10), big("huge", 5000), big("large", 3000), big("medium", 1500), big("tiny", 5)]));
     const r = await run(process.execPath, [SCRIPT, "--fixture", `core=${fixture}`]).catch((e) => e);
     expect(r.code).toBe(1);
     expect(r.stdout).toMatch(/FAIL core/);

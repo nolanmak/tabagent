@@ -5,6 +5,25 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Clear one site's data, to get out of a stuck sign-in (#249)
+
+- New `site.clear_data {url?, types?, reload?}` in the default `core` profile, so Claude Code and Codex
+  have it with no client config. It does what the lock icon's "Delete data for this site" does: the
+  site's registrable domain (eTLD+1) and every subdomain, on http and https. An agent whose sign-up left
+  every page redirecting to the same step can start over instead of asking the user to click through
+  Chrome.
+- Default types: cookies, localStorage, indexedDB, cacheStorage, serviceWorkers, fileSystems; `cache` (the
+  HTTP cache) when asked. Cookies are deleted one by one with `chrome.cookies` across subdomains, partitioned
+  ones too, then `chrome.browsingData.remove` sweeps the site's origins. Chrome cannot list which origins hold
+  storage, so storage goes for the site, `www`, and every subdomain seen in a cookie or a session tab.
+  Afterwards the session's tabs on that site reload (`reload: false` to skip).
+- It signs the user out there, so it asks in the side panel ("clear cookies and site data for example.com:
+  you'll be signed out there", category b) unless YOLO is on. Browser and extension pages, a shared suffix
+  such as `github.io`, and any site that holds a password-manager, Google account or denylisted host
+  (`www.google.com` included) are refused before the prompt, YOLO or not. Every call is audited with the site
+  and types; the bridge adds the session and browser.
+- The extension now declares the `browsingData` permission. The `core` tool budget is 2300 tokens (was 2200).
+
 ### Upload files to drop zones, from the core tools (#230)
 
 - `act.upload` is in the default `core` profile, so every agent can attach files. The core tool list still fits

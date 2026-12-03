@@ -23,6 +23,10 @@ your existing sign-ins, under permissions you control.
 - **Files both ways**: `act.upload` attaches local files; `downloads.start` saves a link, or the
   document a tab shows (such as a PDF open in Chrome's viewer), with your sign-in. Each start asks
   you first unless YOLO mode is on; the URL check, denylist, site policies and audit log apply either way.
+- **Unstick a sign-in**: `site.clear_data` does what the lock icon's "Delete data for this site" does
+  (cookies and storage for the site and its subdomains), so an agent caught in a half-finished sign-up
+  can start over. It asks you first unless YOLO mode is on, and never touches password-manager,
+  Google account or denylisted sites.
 - **Token-efficient**: compact accessibility snapshots with stable element refs instead of HTML.
 - **Reliable**: trusted CDP input, auto-waiting, and actionable errors.
 - **Safe by default**: per-site permissions, prompts for sensitive actions, a tab group per agent,

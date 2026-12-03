@@ -70,6 +70,21 @@ plain name inside the Downloads folder. No new permission was needed: `downloads
 credential read, so it always asks the user first unless the user pre-approved it for that site, and
 the call is recorded in the local audit log.
 
+`site.clear_data` also uses `chrome.cookies` (`getAll` and `remove`) to delete one site's cookies,
+on the site and every subdomain, partitioned cookies included. It never returns cookie values.
+
+### `browsingData`
+
+`site.clear_data` does what Chrome's own "Delete data for this site" (lock icon, page info) does, so an
+agent caught in a half-finished sign-in (every page redirects to the same step, logging out does
+nothing) can start over without the user digging through Chrome settings. It calls
+`chrome.browsingData.remove` with an `origins` filter: only the origins of that one site (its
+registrable domain and subdomains, http and https) and only cookies, localStorage, IndexedDB,
+CacheStorage, service workers, file systems and, when asked, the HTTP cache. It never clears history,
+downloads, passwords, form data or another site's data. Because it signs the user out of that site, it
+asks in the side panel first (unless the user turned on YOLO mode), it is refused for browser pages,
+password-manager, Google account and denylisted sites, and every call is in the audit log.
+
 ### `alarms`
 
 When the bridge is not running, the service worker can be evicted. A 30-second alarm wakes it to
