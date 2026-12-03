@@ -239,6 +239,19 @@ export const cx = {
   custom: (callId: string, name: string, input: string) => item({ type: "custom_tool_call", id: cxId("ctc"), status: "completed", name, input, call_id: callId }, 3),
   customOutput: (callId: string, output: unknown) => item({ type: "custom_tool_call_output", call_id: callId, output }, 4),
   event: (type: string) => ({ timestamp: cxAt(5), type: "event_msg", payload: { type, info: null } }),
+  /** #242: a finished MCP tool call as Codex records it: an item_completed event with the call's start time. */
+  mcpCall: (tool: string, startedAtMs: number, server = "tabagent") => ({
+    timestamp: new Date(startedAtMs + 40).toISOString(),
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      thread_id: "t",
+      turn_id: "turn",
+      item: { type: "McpToolCall", id: cxId("exec"), server, tool, arguments: { url: "https://example.test/" }, status: "completed", result: { content: [{ type: "text", text: '{"ok":true}' }] }, duration: { secs: 0, nanos: 40_000_000 } },
+      started_at_ms: startedAtMs,
+      completed_at_ms: startedAtMs + 40,
+    },
+  }),
   turnContext: () => ({ timestamp: cxAt(5), type: "turn_context", payload: { cwd: "/work/cx", model: "test-model" } }),
 };
 
