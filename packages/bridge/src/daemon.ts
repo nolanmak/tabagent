@@ -313,6 +313,8 @@ export class Daemon {
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
   /** #248: profile-switch questions waiting for the target browser's answer, by ask id. */
+  /** #248: sessions that moved away from a profile while it was offline; it releases them when it reconnects. */
+  private pendingReleases = new Map<string, Set<string>>();
   private switchAsks = new Map<string, { ws: WebSocket; done: (a: Omit<BrowserSwitchAnswer, "type" | "id">) => void }>();
   private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta }>();
   private restSessions = new Map<string, RestSession>();
@@ -904,12 +906,14 @@ export class Daemon {
     const asked = typeof params.profile === "string" ? params.profile : "";
     if (!asked.trim() || asked.length > 100) throw new TabAgentError("BAD_REQUEST", "switch needs profile: a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
     const to = this.resolveProfile(asked);
-    const from = this.bindings.get(sid);
     const done = (switched: boolean, prev: string | null): OutputResponse => ({ ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(sid) ?? null, switched, from: prev } });
-    if (from === to) return done(false, from);
+    if (this.bindings.get(sid) === to) return done(false, to);
     if (!this.live(this.conns.get(to))) await this.waitForExtension(this.opts.extWaitMs ?? 3000, to);
     const c = this.conns.get(to);
     if (!this.live(c)) throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${this.nameOf(to)}" is not connected`, "Open that Chrome profile (TabAgent reconnects on its own), then switch again.");
+    // Read the binding only now: another call may have bound the session while this one waited for the target.
+    const from = this.bindings.get(sid);
+    if (from === to) return done(false, to);
     // Not bound yet: no identity to leave, so this is the same choice as tabs {profile} (D2) and needs no prompt.
     if (!from) {
       this.bindings.set(sid, to);
@@ -918,6 +922,9 @@ export class Daemon {
       return done(true, null);
     }
     if (!c.features.has(BROWSER_SWITCH_FEATURE)) throw new TabAgentError("UNSUPPORTED", `The TabAgent extension in "${c.name}" is too old to approve a profile switch`, "Update the extension in that profile, or start a new session there.");
+    // The profile being left must be able to drop the session's tabs; an old extension there could not.
+    const src = this.conns.get(from);
+    if (this.live(src) && !src.features.has(BROWSER_SWITCH_FEATURE)) throw new TabAgentError("UNSUPPORTED", `The TabAgent extension in "${src.name}" is too old to hand this session over`, "Update the extension in that profile, or start a new session in the other one.");
     const answer = await this.askSwitch(c, meta, from, to);
     if (!answer.ok) {
       const e = answer.error ?? { code: "PERMISSION_DENIED" as const, message: `The user did not approve moving to "${c.name}"` };
@@ -929,13 +936,35 @@ export class Daemon {
     this.liveHub.bound(sid);
     // Download ids are per profile: the old profile's claims mean nothing in the new one.
     this.downloads.drop(sid);
-    const old = this.conns.get(from);
-    if (this.live(old) && old.features.has(BROWSER_SWITCH_FEATURE)) old.send({ type: "session.release", sessionId: sid });
+    this.releaseIn(from, sid);
     const approvedBy = answer.approvedBy ?? "owner";
     this.log(`Session "${meta.label}" moved from Chrome profile "${this.nameOf(from)}" to "${c.name}" (${approvedBy === "yolo" ? "YOLO" : "approved"})`);
     this.audit.event("browser.switch", { from, fromName: this.nameOf(from), to, toName: c.name, session: sid, approvedBy }, { caller: meta.label, session: sid });
     this.pushBrowsers();
     return done(true, from);
+  }
+
+  /**
+   * #248: the profile `browserId` drops `sid`'s tab ownership now, or on its next connect when it is offline
+   * (its extension keeps sessions across restarts). Held only while the bridge runs.
+   */
+  private releaseIn(browserId: string, sid: string) {
+    const c = this.conns.get(browserId);
+    if (this.live(c)) {
+      if (c.features.has(BROWSER_SWITCH_FEATURE)) c.send({ type: "session.release", sessionId: sid });
+      return;
+    }
+    let set = this.pendingReleases.get(browserId);
+    if (!set) this.pendingReleases.set(browserId, (set = new Set()));
+    set.add(sid);
+  }
+
+  /** #248: releases queued for a profile that was offline when its session moved away. */
+  private flushReleases(c: ExtConn) {
+    const set = this.pendingReleases.get(c.browserId);
+    if (!set || !c.features.has(BROWSER_SWITCH_FEATURE)) return;
+    this.pendingReleases.delete(c.browserId);
+    for (const sid of set) if (this.bindings.get(sid) !== c.browserId) c.send({ type: "session.release", sessionId: sid });
   }
 
   /** #248: ask the target browser (its panel, or YOLO there) and wait for the answer, a timeout or its disconnect. */
@@ -1228,6 +1257,7 @@ export class Daemon {
     this.sendSessionNames(c);
     this.sendGmailConfig(c);
     this.sendLiveConfig(c);
+    this.flushReleases(c);
     // #218: the extension keeps no live state across restarts; active subscriptions are sent again.
     this.liveHub.extConnected();
     this.pushBrowsers();
@@ -1453,7 +1483,8 @@ export class Daemon {
       if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
       const resp = await this.send(meta, tool.name, params, conn);
       if (resp.ok && tool.name === "session.end") this.tasks.sessionEnded(meta.id);
-      if (resp.ok) return this.afterResult(meta, tool.name, resp);
+      // #248: a result that lands after the session switched profiles must not re-add the old profile's download ids.
+      if (resp.ok) return this.afterResult(meta, tool.name, resp, this.bindings.get(meta.id) !== conn.browserId);
       return resp;
     } catch (e) {
       const err = toTabAgentError(e);
@@ -1467,12 +1498,14 @@ export class Daemon {
     return wrapResponse(await this.dispatchRaw(meta, toolName, params), getTool(toolName)).response;
   }
 
-  private afterResult(meta: SessionMeta, tool: string, resp: OutputResponse): OutputResponse {
-    this.downloads.note(meta.id, resp.downloads);
+  private afterResult(meta: SessionMeta, tool: string, resp: OutputResponse, movedAway = false): OutputResponse {
     const r = resp.result as Record<string, any> | undefined;
-    if ((tool === "downloads.wait" || tool === "downloads.start") && r) this.downloads.noteOne(meta.id, r);
-    if (tool === "downloads.list" && r) this.downloads.note(meta.id, r.downloads);
-    if (r && typeof r === "object" && Array.isArray(r.downloads) && tool !== "downloads.list") this.downloads.note(meta.id, r.downloads);
+    if (!movedAway) {
+      this.downloads.note(meta.id, resp.downloads);
+      if ((tool === "downloads.wait" || tool === "downloads.start") && r) this.downloads.noteOne(meta.id, r);
+      if (tool === "downloads.list" && r) this.downloads.note(meta.id, r.downloads);
+      if (r && typeof r === "object" && Array.isArray(r.downloads) && tool !== "downloads.list") this.downloads.note(meta.id, r.downloads);
+    }
     if (r && typeof r === "object" && r.__bridgeRead) {
       const { __bridgeRead: br, ...rest } = r;
       try {

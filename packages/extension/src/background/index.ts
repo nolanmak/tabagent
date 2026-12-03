@@ -269,21 +269,22 @@ function onBridgeMessage(msg: any) {
     }
     case "browser.switch.ask": {
       // #248 (MP3a): a session wants to move into this profile. Ask here (YOLO here: no prompt), and show
-      // the outcome in the activity feed either way, so a promptless YOLO switch is still visible.
+      // the decision in the activity feed either way, so a promptless YOLO switch is still visible. The entry
+      // records the approval; the bridge may still refuse a stale one (the session moved meanwhile).
       const r = BrowserSwitchAskSchema.safeParse(msg);
       if (!r.success) break;
       const a = r.data;
       const ts = Date.now();
-      const entry = (status: "ok" | "denied" | "error", errorCode?: string) =>
-        feedPush({ id: SWITCH_FEED_BASE + ++switchFeedSeq, ts, sessionId: a.session.id, label: a.session.label, tool: "browsers", action: "switch", origin: null, params: { from: a.from.name, to: a.to.name }, status, ...(errorCode ? { errorCode } : {}), ms: Date.now() - ts });
+      const entry = (status: "ok" | "denied" | "error", decision: string, errorCode?: string) =>
+        feedPush({ id: SWITCH_FEED_BASE + ++switchFeedSeq, ts, sessionId: a.session.id, label: a.session.label, tool: "browsers", action: "switch", origin: null, params: { from: a.from.name, to: a.to.name, decision }, status, ...(errorCode ? { errorCode } : {}), ms: Date.now() - ts });
       requireSwitch(a.session, a.from.name, a.to.name)
         .then((approvedBy) => {
-          entry("ok");
+          entry("ok", approvedBy === "yolo" ? "allowed by YOLO" : "approved");
           bridge.send({ type: "browser.switch.answer", id: a.id, ok: true, approvedBy });
         })
         .catch((e) => {
           const error = e instanceof TabAgentError ? e.toJSON() : { code: "INTERNAL" as const, message: String((e as Error)?.message ?? e).slice(0, 300) };
-          entry(error.code === "PERMISSION_DENIED" ? "denied" : "error", error.code);
+          entry(error.code === "PERMISSION_DENIED" ? "denied" : "error", "not approved", error.code);
           bridge.send({ type: "browser.switch.answer", id: a.id, ok: false, error });
         });
       break;

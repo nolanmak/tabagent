@@ -74,6 +74,8 @@ to whom.
   1. `profile` is required (1-100 characters, else `BAD_REQUEST`) and resolves by MP4 (`NOT_FOUND` / `BAD_REQUEST`).
   2. Already bound to it: a no-op, `{switched: false}`; nothing is asked.
   3. The target is not connected (after waiting `extWaitMs`): `NO_EXTENSION` naming it; the session stays put.
+     The binding is read after this wait, so a session another call bound meanwhile is asked (step 5), never
+     moved silently.
   4. Not bound yet: it binds to the target with no prompt (there is no identity to leave; the same choice as
      `tabs {profile}`), `{switched: true, from: null}`.
   5. Otherwise the bridge sends `browser.switch.ask` to the **target** browser only. Its extension gates it as
@@ -83,13 +85,16 @@ to whom.
      page can answer it. YOLO in the target profile lets it through with no prompt, the same rule as other
      risky actions such as `downloads.start` (#234); developer mode does not. The kill switch refuses it
      (`KILLED`). Either way the target's activity feed shows a `browsers switch` entry, so a YOLO switch is
-     still visible. A target extension without the `browsers.switch` feature gets `UNSUPPORTED`.
+     still visible. The entry records the decision; the bridge can still refuse a stale approval (step 7). A
+     target extension without the `browsers.switch` feature gets `UNSUPPORTED`, and so does a connected source
+     extension without it (it could not release the session's tabs); neither is asked.
   6. Deny: `PERMISSION_DENIED`; no answer within the prompt timeout: `PROMPT_TIMEOUT` (the bridge also gives up
      after the prompt timeout plus 15 s); the target disconnects meanwhile: `NO_EXTENSION`. In every case the
      session stays bound to A.
   7. Approved: the binding moves to B, the session's download claims are dropped (ids are per profile), A gets
      `session.release` and drops the session's tab ownership (its tabs stay open; the group is marked done as
-     on session end with "keep"), `browsers.list` is pushed, and the bridge audits `browser.switch {from,
+     on session end with "keep"); an offline A gets it when it reconnects (held while the bridge runs). A result
+     from A that lands after the move does not re-add download claims. `browsers.list` is pushed, and the bridge audits `browser.switch {from,
      fromName, to, toName, session, approvedBy: "owner" | "yolo"}`. The result is `{browsers, bound, switched:
      true, from}`. If the session ended or was moved while waiting, nothing changes (`BAD_REQUEST`).
   The prompt is shown in the target profile only: that is the identity being entered, and its owner settings

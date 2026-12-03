@@ -181,6 +181,19 @@ describe("browsers switch (#248)", () => {
     expect((await call(base, cfg.secret, "browsers", {})).body.result.bound).toBe(WORK);
   });
 
+  it("a source profile that is offline at the switch releases the session's tabs when it reconnects", async () => {
+    const { d, base, cfg, work, home } = await boundToWork();
+    work.close();
+    await work.closed;
+    for (let i = 0; i < 50 && d.browserList().find((b) => b.id === WORK)?.connected; i++) await new Promise((r) => setTimeout(r, 10));
+    const pending = call(base, cfg.secret, "browsers", { action: "switch", profile: "home" });
+    const ask = await home.next("browser.switch.ask");
+    home.send({ type: "browser.switch.answer", id: ask.id, ok: true, approvedBy: "owner" });
+    expect((await pending).body.result).toMatchObject({ switched: true, from: WORK, bound: HOME });
+    const back = await browser(d, WORK, "work");
+    expect((await back.next("session.release")).sessionId).toBe(SID);
+  });
+
   it("switch needs a profile", async () => {
     const { base, cfg } = await boundToWork();
     expect((await call(base, cfg.secret, "browsers", { action: "switch" })).body.error.code).toBe("BAD_REQUEST");
