@@ -149,6 +149,38 @@ describe("browsers switch (#248)", () => {
     expect((await call(base, cfg.secret, "browsers", {})).body.result.bound).toBe(WORK);
   });
 
+  it("a source extension too old to release its tabs: UNSUPPORTED before asking, still bound", async () => {
+    const r0 = await boot();
+    const work = await browser(r0.d, WORK, "work", ["files.resolve", BROWSERS_FEATURE]);
+    const home = await browser(r0.d, HOME, "home");
+    expect((await call(r0.base, r0.cfg.secret, "tabs", { action: "new", profile: "work" })).body.ok).toBe(true);
+    const r = await call(r0.base, r0.cfg.secret, "browsers", { action: "switch", profile: "home" });
+    expect(r.body.error.code).toBe("UNSUPPORTED");
+    expect(r.body.error.message).toContain('"work"');
+    expect(home.msgs.some((m) => m.type === "browser.switch.ask")).toBe(false);
+    expect(work.msgs.some((m) => m.type === "session.release")).toBe(false);
+    expect((await call(r0.base, r0.cfg.secret, "browsers", {})).body.result.bound).toBe(WORK);
+  });
+
+  it("an unbound session that gets bound while the switch waits for the target is asked, not moved silently", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 1500 });
+    await browser(d, WORK, "work");
+    const first = await browser(d, HOME, "home");
+    first.close();
+    await first.closed;
+    for (let i = 0; i < 50 && d.browserList().find((b) => b.id === HOME)?.connected; i++) await new Promise((r) => setTimeout(r, 10));
+    // The switch waits for home; meanwhile the session binds to work through another call.
+    const pending = call(base, cfg.secret, "browsers", { action: "switch", profile: "home" });
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await call(base, cfg.secret, "tabs", { action: "new", profile: "work" })).body.ok).toBe(true);
+    const home = await browser(d, HOME, "home");
+    const ask = await home.next("browser.switch.ask");
+    expect(ask.from.id).toBe(WORK);
+    home.send({ type: "browser.switch.answer", id: ask.id, ok: false, error: { code: "PERMISSION_DENIED", message: "no" } });
+    expect((await pending).body.error.code).toBe("PERMISSION_DENIED");
+    expect((await call(base, cfg.secret, "browsers", {})).body.result.bound).toBe(WORK);
+  });
+
   it("switch needs a profile", async () => {
     const { base, cfg } = await boundToWork();
     expect((await call(base, cfg.secret, "browsers", { action: "switch" })).body.error.code).toBe("BAD_REQUEST");
