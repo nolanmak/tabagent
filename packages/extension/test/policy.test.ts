@@ -389,3 +389,21 @@ describe("YOLO mode (allow every site without asking)", () => {
     expect(effectiveLevel(y({ sites: { [A]: { policy: "deny" } } }), { sessionId: "s1", cap: "full", sites: [], url: `${A}/` })).toMatchObject({ level: "deny" });
   });
 });
+
+describe("category s: moving a session into this Chrome profile (#248)", () => {
+  const sw = (over: Partial<PolicyState> = {}) => resolve(base(over), req({ url: "", level: null, sensitive: "s" }));
+  it("asks by default, even with developer mode on", () => {
+    expect(sw()).toMatchObject({ decision: "ask", kind: "sensitive", category: "s" });
+    expect(sw({ devAllowSensitive: true })).toMatchObject({ decision: "ask", category: "s" });
+  });
+  it("YOLO lets it through without asking", () => {
+    expect(sw({ yolo: true }).decision).toBe("allow");
+  });
+  it("the kill switch still wins", () => {
+    expect(sw({ yolo: true, paused: true })).toMatchObject({ decision: "deny", code: "KILLED" });
+  });
+  it("an Always answer is never stored", () => {
+    const st = base();
+    expect(applySensitiveAnswer(st, A, "s", "always")).toBe(st);
+  });
+});

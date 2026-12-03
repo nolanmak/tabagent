@@ -167,3 +167,36 @@ describe("settings module", () => {
     await Set_.updateSettings({ liteSites: [] });
   });
 });
+
+describe("gate: requireSwitch (#248)", () => {
+  beforeEach(async () => Set_.updateSettings({ yolo: false, paused: false }));
+  it("asks in this profile's panel: names both profiles, offers only Deny / Allow once", async () => {
+    const p = P.requireSwitch(meta(), "work", "home");
+    const pr = await nextPrompt();
+    expect(pr).toMatchObject({ kind: "sensitive", sensitive: { category: "s" }, tool: "browsers", summary: 'move from "work" to "home"', sessionLabel: "bot" });
+    const { offeredAnswers, promptTitle, promptDetail } = await import("../src/pure/promptView");
+    expect(offeredAnswers(pr)).toEqual(["deny", "once"]);
+    expect(promptTitle(pr)).toBe('bot wants to move from "work" to "home"');
+    expect(promptDetail(pr)).not.toContain("about:blank");
+    P.answerPrompt(pr.promptId, "once");
+    expect(await p).toBe("owner");
+  });
+  it("deny -> PERMISSION_DENIED; kill -> KILLED", async () => {
+    const p = P.requireSwitch(meta(), "work", "home");
+    P.answerPrompt((await nextPrompt()).promptId, "deny");
+    await expect(p).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    const k = P.requireSwitch(meta(), "work", "home");
+    await nextPrompt();
+    P.denyAllPrompts();
+    await expect(k).rejects.toMatchObject({ code: "KILLED" });
+  });
+  it("YOLO: no prompt, approvedBy yolo", async () => {
+    await Set_.updateSettings({ yolo: true, yoloExpiresAt: null });
+    expect(await P.requireSwitch(meta(), "work", "home")).toBe("yolo");
+    expect(P.pendingPrompts()).toHaveLength(0);
+  });
+  it("paused: KILLED without a prompt, even in YOLO", async () => {
+    await Set_.updateSettings({ yolo: true, yoloExpiresAt: null, paused: true });
+    await expect(P.requireSwitch(meta(), "work", "home")).rejects.toMatchObject({ code: "KILLED" });
+  });
+});
