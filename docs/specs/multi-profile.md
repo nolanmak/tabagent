@@ -82,14 +82,22 @@ to whom.
   (they are behind the `browsers` feature, MP9).
 - **MP6a. Legacy profile upgraded in place (#239).** A profile connected as the legacy browser that reloads with
   a newer build comes back under its real `browserId` (and its email as the name), so the legacy entry never
-  returns. A session still bound to a disconnected legacy browser is moved, at its next routed call, to:
+  returns. Every session still bound to a disconnected legacy browser is moved to:
   1. the one non-legacy browser that connected after the legacy one dropped and is still connected, else
   2. the owner's default (MP5), when it is a connected non-legacy browser.
-  Otherwise it stays bound and the call fails with `NO_EXTENSION` naming the connected profiles, with the hint
-  "Run `tabagent profiles default <name>` with the right one (this session moves there on its next call), or
-  reconnect the TabAgent MCP server to start a new session." A legacy browser that reconnects (still the old
-  build) keeps its sessions. The move is audited as `browser.rebind` `{from, to, toName, sessions, why: "only" |
-  "default"}`. This is the one exception to D2: the browser a session was bound to is gone for good.
+  The move is eager (#241): it runs when a non-legacy browser finishes its hello, after a settle window
+  (`LEGACY_REBIND_SETTLE_MS`, 5 s, restarted by each further connect, so profiles that come back together are all
+  candidates and none is guessed), and at once when the owner's default changes (`tabagent profiles default`, the
+  side panel's "Make default", or config.json edited by another process). A session's own routed call runs the
+  same rule first (lazy fallback, e.g. a call inside the settle window). Otherwise it stays bound and the call
+  fails with `NO_EXTENSION` naming the connected profiles, with the hint "Run `tabagent profiles default <name>`
+  with the right one (this session moves there at once), or reconnect the TabAgent MCP server to start a new
+  session." A legacy browser that reconnects (still the old build) keeps its sessions. A session moves once: once
+  moved it is no longer bound to a legacy browser, so later connects, default changes and calls leave it alone.
+  Each move is logged ("Moved N sessions from "Chrome" (the old connection) to Chrome profile "<name>"") and
+  audited as `browser.rebind` `{from, to, toName, sessions, why: "only" | "default", trigger: "call" | "connect" |
+  "default"}`, and `browsers.list` is pushed again so side panels show the new bindings and drop a stale entry.
+  This is the one exception to D2: the browser a session was bound to is gone for good.
   A legacy entry that has been disconnected for more than 10 minutes (`LEGACY_STALE_MS`), with no session bound
   to it and not the default, is left out of `tabagent profiles`, `/v1/status`, the `browsers` tool and
   `browsers.list`. It stays in config.json and in the audit log.
@@ -250,7 +258,7 @@ a browser, and events an extension sends (prompt, decision, killed, session.ende
 | `tabs` with another `profile` after binding | `BAD_REQUEST`; start a new session. |
 | Default set but offline | `NO_EXTENSION` naming it after `extWaitMs` (MP5). |
 | Legacy extension | MP6; it is one more browser named `Chrome`. |
-| Legacy profile reloads with a new build | MP6a: its sessions move to the new entry when that is unambiguous; otherwise `NO_EXTENSION` naming the connected profiles and the fix. The stale `Chrome` entry leaves the list after 10 minutes. |
+| Legacy profile reloads with a new build | MP6a: its sessions move to the new entry as soon as that is unambiguous (on connect or a default change, else at their next call); otherwise `NO_EXTENSION` naming the connected profiles and the fix. The stale `Chrome` entry leaves the list after 10 minutes. |
 | Legacy + new extension in the same profile | Impossible in practice (one extension per profile); they would be two browsers. |
 | Kill switch pressed in one profile | Only that profile's worker pauses (the kill switch is per extension); `session.kill_all` from an agent pauses all (MP11). Auth sessions drop globally (D4). |
 | A prompt answered via `tabagent approve` | Routed to the browser that mirrored it. |

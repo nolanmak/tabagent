@@ -80,7 +80,7 @@ import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
-import { hideStaleLegacy, isLegacyBrowserId, legacyRebindTarget, legacyStuckError } from "./legacyRebind";
+import { hideStaleLegacy, isLegacyBrowserId, LEGACY_REBIND_SETTLE_MS, legacyRebindTarget, legacyStuckError, type LegacyRebindTrigger } from "./legacyRebind";
 import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
 import { join } from "node:path";
@@ -199,6 +199,8 @@ export interface DaemonOpts {
   reloadWaitMs?: number;
   /** MP6a: how long a disconnected legacy browser stays listed (default LEGACY_STALE_MS). */
   legacyStaleMs?: number;
+  /** MP6a (#241): how long after a browser connects the eager legacy move waits for others (default LEGACY_REBIND_SETTLE_MS). */
+  legacyRebindSettleMs?: number;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
@@ -309,6 +311,8 @@ export class Daemon {
   private restSessions = new Map<string, RestSession>();
   private extWaiters = new Set<() => void>();
   private timers: ReturnType<typeof setInterval>[] = [];
+  /** MP6a (#241): the pending eager legacy move after a browser connected. */
+  private rebindTimer: ReturnType<typeof setTimeout> | undefined;
   private log: (m: string) => void;
   private now: () => number;
   private cfgMtime = 0;
@@ -710,8 +714,9 @@ export class Daemon {
    * MP6a (#239): move every session bound to the disconnected legacy browser `legacyId` to the profile it most
    * likely became (legacyRebindTarget). Returns the new browserId, or undefined when it is ambiguous (or the
    * legacy browser is connected again). A deliberate exception to D2: the legacy entry never comes back.
+   * `trigger`: what ran it, a session's own call (lazy) or a connect / default change (eager, #241).
    */
-  private rebindLegacy(legacyId: string): string | undefined {
+  private rebindLegacy(legacyId: string, trigger: LegacyRebindTrigger): string | undefined {
     if (!isLegacyBrowserId(legacyId) || this.live(this.conns.get(legacyId))) return undefined;
     const t = legacyRebindTarget({ since: this.legacyDrops.get(legacyId)?.since ?? [], live: this.liveConns().map((c) => c.browserId), defaultBrowser: this.cfg.defaultBrowser });
     if (!t.ok) return undefined;
@@ -723,10 +728,31 @@ export class Daemon {
       n++;
     }
     if (n) {
-      this.log(`Moved ${n} session${n === 1 ? "" : "s"} from the old "Chrome" connection to Chrome profile "${this.nameOf(t.id)}"`);
-      this.audit.event("browser.rebind", { from: legacyId, to: t.id, toName: this.nameOf(t.id), sessions: n, why: t.why }, { caller: "bridge" });
+      this.log(`Moved ${n} session${n === 1 ? "" : "s"} from "Chrome" (the old connection) to Chrome profile "${this.nameOf(t.id)}"`);
+      this.audit.event("browser.rebind", { from: legacyId, to: t.id, toName: this.nameOf(t.id), sessions: n, why: t.why, trigger }, { caller: "bridge" });
+      // Side panels: the bindings changed and the dead "Chrome" entry may leave the list.
+      this.pushBrowsers();
     }
     return t.id;
+  }
+
+  /** MP6a (#241): move the sessions of every disconnected legacy browser now, where that is unambiguous. */
+  private rebindAllLegacy(trigger: Exclude<LegacyRebindTrigger, "call">) {
+    for (const id of new Set(this.bindings.values())) if (isLegacyBrowserId(id) && !this.live(this.conns.get(id))) this.rebindLegacy(id, trigger);
+  }
+
+  /**
+   * MP6a (#241): after a new browser connects, wait a moment for other profiles of the same Chrome restart, then
+   * move eagerly. Each connect restarts the wait, so two profiles coming back together are both candidates.
+   */
+  private scheduleLegacyRebind() {
+    if (!this.legacyDrops.size) return;
+    clearTimeout(this.rebindTimer);
+    this.rebindTimer = setTimeout(() => {
+      this.rebindTimer = undefined;
+      this.rebindAllLegacy("connect");
+    }, this.opts.legacyRebindSettleMs ?? LEGACY_REBIND_SETTLE_MS);
+    this.rebindTimer.unref?.();
   }
 
   /** MP9: tell every browser that asked for it what is connected. */
@@ -778,6 +804,8 @@ export class Daemon {
     this.persist();
     this.audit.event("browser.default", { browserId: id, ...(id ? { browserName: this.nameOf(id) } : {}) }, { caller: "owner" });
     this.pushBrowsers();
+    // MP6a (#241): the owner named the profile, so sessions stuck on a dead legacy entry can move now.
+    if (id) this.rebindAllLegacy("default");
     return id;
   }
 
@@ -809,7 +837,7 @@ export class Daemon {
     if (asked !== undefined && (!asked.trim() || asked.length > 100)) throw new TabAgentError("BAD_REQUEST", "profile must be a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
     let bound = this.bindings.get(sid);
     // MP6a: a session bound to a legacy browser that reloaded as a new build moves to it when that is unambiguous.
-    if (bound && isLegacyBrowserId(bound) && !this.live(this.conns.get(bound))) bound = this.rebindLegacy(bound) ?? bound;
+    if (bound && isLegacyBrowserId(bound) && !this.live(this.conns.get(bound))) bound = this.rebindLegacy(bound, "call") ?? bound;
     let id = bound;
     if (bound && asked !== undefined) {
       const want = this.resolveProfile(asked);
@@ -832,8 +860,11 @@ export class Daemon {
     let c = pick();
     if (!this.live(c)) {
       await this.waitForExtension(this.opts.extWaitMs ?? 3000, id);
-      // MP6a: the upgraded profile may have connected while this call waited.
-      if (why === "bound" && id && isLegacyBrowserId(id) && !this.live(this.conns.get(id))) id = bound = this.rebindLegacy(id) ?? id;
+      // MP6a: the upgraded profile may have connected while this call waited. An eager move (#241) during the
+      // wait already changed the binding: follow it. Otherwise move lazily while it is still legacy-bound.
+      const now = this.bindings.get(sid);
+      if (why === "bound" && id && now !== undefined && now !== id) id = bound = now;
+      else if (why === "bound" && id && isLegacyBrowserId(id) && !this.live(this.conns.get(id))) id = bound = this.rebindLegacy(id, "call") ?? id;
       c = pick();
     }
     if (!this.live(c)) {
@@ -925,6 +956,7 @@ export class Daemon {
 
   async stop() {
     for (const t of this.timers) clearInterval(t);
+    clearTimeout(this.rebindTimer);
     this.liveHub.closeAll();
     await this.auth.stop();
     this.agents.stop();
@@ -1123,6 +1155,8 @@ export class Daemon {
     // #218: the extension keeps no live state across restarts; active subscriptions are sent again.
     this.liveHub.extConnected();
     this.pushBrowsers();
+    // MP6a (#241): this may be what a dropped legacy browser became.
+    if (!c.legacy) this.scheduleLegacyRebind();
   }
 
   /** A browser's current connection closed or went silent: only its own state ends (MP12). */
@@ -1447,8 +1481,10 @@ export class Daemon {
       if (Array.isArray(raw.uploadDirs)) this.cfg.uploadDirs = raw.uploadDirs;
       this.cfg.taskIdleMin = raw.taskIdleMin;
       // MP5: a default set by another process (an older CLI writing config.json directly).
+      const before = this.cfg.defaultBrowser;
       if (typeof raw.defaultBrowser === "string") this.cfg.defaultBrowser = raw.defaultBrowser;
       else delete this.cfg.defaultBrowser;
+      if (this.cfg.defaultBrowser && this.cfg.defaultBrowser !== before) this.rebindAllLegacy("default");
       this.cfg.replay = raw.replay && typeof raw.replay === "object" ? raw.replay : undefined;
       const mode = recordModeOf(this.cfg);
       const motion = motionModeOf(this.cfg);
