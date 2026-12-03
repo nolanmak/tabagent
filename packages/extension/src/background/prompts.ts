@@ -29,6 +29,7 @@ export const CATEGORY_TEXT: Record<SensitiveCategory, string> = {
   g: "Sign in to a site with one of your saved accounts",
   p: "Change TabAgent policy (the denylist, a site's settings, YOLO or developer mode)",
   r: "Accept a proposed workflow repair",
+  s: "Move an agent into this Chrome profile, with its accounts and sign-ins",
 };
 
 export interface PromptInfo {

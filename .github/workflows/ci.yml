@@ -157,5 +157,5 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: dist, path: packages/ }
       - run: chmod +x packages/bridge/dist/cli.js
-      # core ≤ 2200 and full ≤ 8000 tokens of tools/list JSON (#30).
+      # core ≤ 2250 and full ≤ 8000 tokens of tools/list JSON (#30).
       - run: npm run tool-budget

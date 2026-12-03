@@ -69,7 +69,9 @@ Each Chrome profile (work, personal, ...) can be paired with the same bridge and
 install or load the extension in each profile, run `tabagent pair` and enter a fresh code in that
 profile's side panel. `tabagent status` and `tabagent profiles` list them. Agents see them through the
 `browsers` tool and choose one with `tabs {action: "new", profile: "work"}`; a session stays in one
-profile for its whole life, and sessions in different profiles run side by side. Without a choice they
+profile, and sessions in different profiles run side by side. A session moves to another profile only
+with `browsers {action: "switch", profile: "personal"}`, which you approve in that profile's side panel
+(YOLO there skips the prompt; the move is still shown and audited). Without a choice they
 use the default: `tabagent profiles default <name>` (or "Make default" in the side panel), else the first
 connected profile. `tabagent mcp --browser <name>` (or `TABAGENT_BROWSER`) pins a whole MCP session to
 one profile. When you click Pair, Chrome asks once whether TabAgent may read the profile's Google account

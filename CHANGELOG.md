@@ -5,6 +5,17 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Switch a session to another Chrome profile, with your approval (#248)
+
+- `browsers {action: "switch", profile}` moves the agent's session to another connected Chrome profile. You
+  approve it in that profile's side panel ("<agent> wants to move from "work" to "home"", Deny / Allow once);
+  YOLO there skips the prompt, like other risky actions. Each move is audited as `browser.switch` and shown in
+  the target profile's activity feed. Denied or unanswered: the session stays where it was.
+- The old profile keeps the session's tabs open but drops their ownership.
+- `tabs` naming another profile now points at the switch instead of only "start a new session". Helper
+  subagents that share their parent's MCP session can now reach a second profile.
+- The core tool budget is 2250 tokens (was 2200) for the switch's two parameters.
+
 ### Upload files to drop zones, from the core tools (#230)
 
 - `act.upload` is in the default `core` profile, so every agent can attach files. The core tool list still fits

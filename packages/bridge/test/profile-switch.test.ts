@@ -41,12 +41,12 @@ async function boundToWork(opts = {}, homeFeatures = FEATURES) {
   const work = await browser(r.d, WORK, "work");
   const home = await browser(r.d, HOME, "home", homeFeatures);
   expect((await call(r.base, r.cfg.secret, "tabs", { action: "new", profile: "work" })).body.ok).toBe(true);
-  return { ...r, work, home };
+  return { ...r, homeDir: r.home, work, home };
 }
 
 describe("browsers switch (#248)", () => {
   it("approved: asks in the target profile, rebinds, releases the old profile's tabs and audits", async () => {
-    const { base, cfg, home: homeDir, work, home } = await boundToWork();
+    const { base, cfg, homeDir, work, home } = await boundToWork();
     const pending = call(base, cfg.secret, "browsers", { action: "switch", profile: "home" });
     const ask = await home.next("browser.switch.ask");
     expect(ask).toMatchObject({ session: { id: SID }, from: { id: WORK, name: "work" }, to: { id: HOME, name: "home" } });
@@ -68,7 +68,7 @@ describe("browsers switch (#248)", () => {
   });
 
   it("denied: PERMISSION_DENIED and the session stays where it was", async () => {
-    const { base, cfg, home: homeDir, work, home } = await boundToWork();
+    const { base, cfg, homeDir, work, home } = await boundToWork();
     const pending = call(base, cfg.secret, "browsers", { action: "switch", profile: "home" });
     const ask = await home.next("browser.switch.ask");
     home.send({ type: "browser.switch.answer", id: ask.id, ok: false, error: { code: "PERMISSION_DENIED", message: "The user denied moving to home" } });
@@ -108,7 +108,7 @@ describe("browsers switch (#248)", () => {
   });
 
   it("YOLO in the target profile: switched without a prompt there, still audited as yolo", async () => {
-    const { base, cfg, home: homeDir, home } = await boundToWork();
+    const { base, cfg, homeDir, home } = await boundToWork();
     const pending = call(base, cfg.secret, "browsers", { action: "switch", profile: "home" });
     const ask = await home.next("browser.switch.ask");
     home.send({ type: "browser.switch.answer", id: ask.id, ok: true, approvedBy: "yolo" });
@@ -117,7 +117,7 @@ describe("browsers switch (#248)", () => {
   });
 
   it("the same profile is a no-op: nothing is asked", async () => {
-    const { base, cfg, home: homeDir, work } = await boundToWork();
+    const { base, cfg, homeDir, work } = await boundToWork();
     const r = await call(base, cfg.secret, "browsers", { action: "switch", profile: "WORK" });
     expect(r.body.result).toMatchObject({ switched: false, bound: WORK });
     expect(work.msgs.some((m) => m.type === "browser.switch.ask")).toBe(false);

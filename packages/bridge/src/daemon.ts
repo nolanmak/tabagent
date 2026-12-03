@@ -64,6 +64,9 @@ import {
   type RunTag,
   SESSION_NAMES_FEATURE,
   BROWSERS_FEATURE,
+  BROWSER_SWITCH_FEATURE,
+  BrowserSwitchAnswerSchema,
+  type BrowserSwitchAnswer,
   BrowsersSetDefaultSchema,
   BrowserUpdateSchema,
   LEGACY_BROWSER_NAME,
@@ -201,6 +204,8 @@ export interface DaemonOpts {
   legacyStaleMs?: number;
   /** MP6a (#241): how long after a browser connects the eager legacy move waits for others (default LEGACY_REBIND_SETTLE_MS). */
   legacyRebindSettleMs?: number;
+  /** #248: how long a profile switch waits for the target's answer (default: the prompt timeout plus slack). */
+  switchWaitMs?: number;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
@@ -307,6 +312,8 @@ export class Daemon {
   /** MP7: recent takeovers of a healthy connection, per browserId. */
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
+  /** #248: profile-switch questions waiting for the target browser's answer, by ask id. */
+  private switchAsks = new Map<string, { ws: WebSocket; done: (a: Omit<BrowserSwitchAnswer, "type" | "id">) => void }>();
   private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta }>();
   private restSessions = new Map<string, RestSession>();
   private extWaiters = new Set<() => void>();
@@ -841,7 +848,7 @@ export class Daemon {
     let id = bound;
     if (bound && asked !== undefined) {
       const want = this.resolveProfile(asked);
-      if (want !== bound) throw new TabAgentError("BAD_REQUEST", `This session is bound to "${this.nameOf(bound)}"; start a new session to use "${this.nameOf(want)}"`, "A session drives one Chrome profile for its whole life.");
+      if (want !== bound) throw new TabAgentError("BAD_REQUEST", `This session is bound to "${this.nameOf(bound)}"; to use "${this.nameOf(want)}", call browsers {action: "switch", profile: "${this.nameOf(want)}"} first`, "The user approves the move in that profile's TabAgent side panel (MP3a).");
     }
     let why: "bound" | "chosen" | "default" | null = bound ? "bound" : null;
     if (!id) {
@@ -885,6 +892,75 @@ export class Daemon {
       this.liveHub.bound(sid);
     }
     return c;
+  }
+
+  /**
+   * #248 (MP3a): browsers {action: "switch", profile}. Moves the session to another Chrome profile only when the
+   * owner approves it in that profile's side panel (or YOLO is on there); the profile it leaves drops its tabs'
+   * ownership. Never silent: every move is asked or shown, and audited as browser.switch.
+   */
+  private async switchBrowser(meta: SessionMeta, params: Record<string, unknown>): Promise<OutputResponse> {
+    const sid = meta.id;
+    const asked = typeof params.profile === "string" ? params.profile : "";
+    if (!asked.trim() || asked.length > 100) throw new TabAgentError("BAD_REQUEST", "switch needs profile: a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
+    const to = this.resolveProfile(asked);
+    const from = this.bindings.get(sid);
+    const done = (switched: boolean, prev: string | null): OutputResponse => ({ ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(sid) ?? null, switched, from: prev } });
+    if (from === to) return done(false, from);
+    if (!this.live(this.conns.get(to))) await this.waitForExtension(this.opts.extWaitMs ?? 3000, to);
+    const c = this.conns.get(to);
+    if (!this.live(c)) throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${this.nameOf(to)}" is not connected`, "Open that Chrome profile (TabAgent reconnects on its own), then switch again.");
+    // Not bound yet: no identity to leave, so this is the same choice as tabs {profile} (D2) and needs no prompt.
+    if (!from) {
+      this.bindings.set(sid, to);
+      this.wants.delete(sid);
+      this.liveHub.bound(sid);
+      return done(true, null);
+    }
+    if (!c.features.has(BROWSER_SWITCH_FEATURE)) throw new TabAgentError("UNSUPPORTED", `The TabAgent extension in "${c.name}" is too old to approve a profile switch`, "Update the extension in that profile, or start a new session there.");
+    const answer = await this.askSwitch(c, meta, from, to);
+    if (!answer.ok) {
+      const e = answer.error ?? { code: "PERMISSION_DENIED" as const, message: `The user did not approve moving to "${c.name}"` };
+      throw new TabAgentError(e.code, e.message, e.hint);
+    }
+    // The session ended, or something else moved it, while the owner was deciding: change nothing.
+    if (this.bindings.get(sid) !== from) throw new TabAgentError("BAD_REQUEST", "This session's profile changed while the switch was waiting for approval", "Call browsers to see where it is bound now.");
+    this.bindings.set(sid, to);
+    this.liveHub.bound(sid);
+    // Download ids are per profile: the old profile's claims mean nothing in the new one.
+    this.downloads.drop(sid);
+    const old = this.conns.get(from);
+    if (this.live(old) && old.features.has(BROWSER_SWITCH_FEATURE)) old.send({ type: "session.release", sessionId: sid });
+    const approvedBy = answer.approvedBy ?? "owner";
+    this.log(`Session "${meta.label}" moved from Chrome profile "${this.nameOf(from)}" to "${c.name}" (${approvedBy === "yolo" ? "YOLO" : "approved"})`);
+    this.audit.event("browser.switch", { from, fromName: this.nameOf(from), to, toName: c.name, session: sid, approvedBy }, { caller: meta.label, session: sid });
+    this.pushBrowsers();
+    return done(true, from);
+  }
+
+  /** #248: ask the target browser (its panel, or YOLO there) and wait for the answer, a timeout or its disconnect. */
+  private askSwitch(c: ExtConn, meta: SessionMeta, from: string, to: string): Promise<Omit<BrowserSwitchAnswer, "type" | "id">> {
+    const id = randomUUID();
+    const ms = this.opts.switchWaitMs ?? TIMEOUTS.prompt + 15_000;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish({ ok: false, error: { code: "PROMPT_TIMEOUT", message: `Nobody answered the profile switch to "${c.name}" in time`, hint: "Ask the user to open the TabAgent side panel in that profile and answer, then retry." } }), ms);
+      const finish = (a: Omit<BrowserSwitchAnswer, "type" | "id">) => {
+        if (!this.switchAsks.delete(id)) return;
+        clearTimeout(timer);
+        resolve(a);
+      };
+      this.switchAsks.set(id, { ws: c.ws, done: finish });
+      c.send({ type: "browser.switch.ask", id, session: meta, from: { id: from, name: this.nameOf(from) }, to: { id: to, name: c.name } });
+    });
+  }
+
+  /** #248: the target browser's answer; accepted only from the socket that was asked. */
+  private onSwitchAnswer(ws: WebSocket, msg: unknown): boolean {
+    const r = BrowserSwitchAnswerSchema.safeParse(msg);
+    if (!r.success) return false;
+    const w = this.switchAsks.get(r.data.id);
+    if (w && w.ws === ws) w.done({ ok: r.data.ok, ...(r.data.approvedBy ? { approvedBy: r.data.approvedBy } : {}), ...(r.data.error ? { error: r.data.error } : {}) });
+    return true;
   }
 
   /** MP11: the kill switch goes to every connected browser. */
@@ -1223,6 +1299,8 @@ export class Daemon {
   }
 
   private failPending(ws: WebSocket, message: string) {
+    // #248: a profile switch waiting on this socket fails too; the session stays where it was.
+    for (const w of [...this.switchAsks.values()]) if (w.ws === ws) w.done({ ok: false, error: { code: "NO_EXTENSION", message, hint: "The session stays in its current profile. Reopen that profile, then switch again." } });
     for (const [id, p] of this.pending) {
       if (p.ws !== ws) continue;
       clearTimeout(p.timer);
@@ -1256,6 +1334,7 @@ export class Daemon {
     // AD2/AD14: agents.* only on a current paired extension socket.
     if (c && this.agents.onExtMessage(msg, c.send, c.browserId)) return;
     if (c && this.onBrowserMessage(c, msg)) return;
+    if (this.onSwitchAnswer(ws, msg)) return;
     // #224: the ack for `tabagent extension reload`; also from a socket the reload already replaced.
     if (this.reloader.onExtMessage(msg)) return;
     if (c && this.onTasksMessage(ws, msg)) return;
@@ -1363,6 +1442,7 @@ export class Daemon {
     try {
       if (!tool) throw new TabAgentError("BAD_REQUEST", `Unknown tool "${toolName}"`, "GET /v1/tools lists tools.");
       const params = validateParams(tool, rawParams);
+      if (tool.name === "browsers" && params.action === "switch") return await this.switchBrowser(meta, params);
       if (tool.handledBy === "bridge") return this.bridgeTool(meta, tool.name, params);
       if (tool.name === "session.kill_all") return await this.killAll(meta, params);
       // D2: the session's own browser (bound on its first routed call); never another one.

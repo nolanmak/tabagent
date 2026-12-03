@@ -930,11 +930,14 @@ export const TOOLS = [
   def({
     name: "browsers",
     group: "session",
-    description: "Chrome profiles you can use, and the one this session is bound to.",
-    params: z.object({}),
+    description: "Chrome profiles you can use, and the one this session is bound to. switch moves it to profile (asks the user).",
+    // #248: the bridge checks that switch has a profile (1-100 characters), like tabs (MP13: no length keywords).
+    params: z.object({ action: z.enum(["list", "switch"]).optional(), profile: z.string().optional() }),
     result: loose({
       browsers: z.array(loose({ id: z.string(), name: z.string(), connected: z.boolean(), isDefault: z.boolean(), tabCount: z.number().nullable() })),
       bound: z.string().nullable(),
+      switched: z.boolean().optional(),
+      from: z.string().nullable().optional(),
     }),
     level: "none",
     pageContent: [],

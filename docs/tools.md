@@ -803,11 +803,14 @@ No parameters.
 
 ### browsers
 
-Chrome profiles you can use, and the one this session is bound to.
+Chrome profiles you can use, and the one this session is bound to. switch moves it to profile (asks the user).
 
 MCP name `browsers` · level none · profiles core · lite supported · handled by bridge
 
-No parameters.
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `action` | "list" \| "switch" |  |  |
+| `profile` | string |  |  |
 
 ## task
 
