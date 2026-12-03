@@ -52,7 +52,11 @@ Clicking a session opens `chat.html` in a new tab (or switches to it if it is al
   Side panel rows and the rail show **Working in browser** (with the tab's title) while the session runs
   a browser command or ran one in the last 10 seconds, and the number of its tabs otherwise. This also
   works for a Claude session that uses TabAgent as a plain MCP server (not connected): the bridge finds its
-  TabAgent session by process ancestry. Codex threads have no process id, so they are not matched this way.
+  TabAgent session by process ancestry. Codex threads have no process id of their own, so the bridge
+  matches them on timing instead: after two of the thread's TabAgent tool calls (read from the end of its
+  rollout file) line up with two commands from the same TabAgent session (same tool, within 3 seconds), the
+  thread's row shows that session's tabs until the session ends. If several Codex threads share one
+  TabAgent session (the Codex app runs one `tabagent mcp` for all its threads), none of them is matched.
   If the session's tabs are in another Chrome profile, the row says **Open in the \<name\> profile**;
   that profile's side panel opens them.
 

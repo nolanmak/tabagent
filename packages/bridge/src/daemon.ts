@@ -349,6 +349,7 @@ export class Daemon {
       // #237: plain MCP stdio sessions, joined to their agents by process ancestry.
       sessionProcs: () => [...this.restSessions.values()].flatMap((s) => (s.pids?.length ? [{ sessionId: s.meta.id, pids: s.pids, lastSeen: s.lastSeen, createdAt: s.createdAt }] : [])),
       browserOf: (sessionId) => this.bindings.get(sessionId),
+      log: this.log,
       ...opts.agents,
     });
     this.reloader = new ExtensionReloader({
@@ -1399,6 +1400,8 @@ export class Daemon {
 
   endSession(sessionId: string) {
     this.liveHub.sessionEnded(sessionId);
+    // #242: a Codex thread joined to this session on timing loses the link.
+    this.agents.discovery.sessionEnded(sessionId);
     this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
@@ -1658,6 +1661,8 @@ export class Daemon {
       if (!getTool(String(toolName ?? ""))) return this.err(res, "NOT_FOUND", `No tool "${toolName}"`);
       const params = legacy ? (body.params ?? (m[1] ? body : {})) : body;
       const meta = this.restMeta(req, who, url, legacy ? body.session : undefined);
+      // #242: a stdio proxy's commands are the evidence for joining a Codex thread to its session on timing.
+      if (req.headers["x-tabagent-mcp"] === "1") this.agents.discovery.noteCommand(meta.id, String(toolName));
       const out = await this.call(meta, String(toolName), params);
       // AD8: held panel messages ride on the session's next successful result, outside the PAGE_DATA wrapping.
       if (out.ok) this.attachHeld(res, this.restKey(req, who, url, legacy ? body.session : undefined), out);

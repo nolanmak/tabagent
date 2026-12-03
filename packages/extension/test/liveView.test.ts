@@ -108,6 +108,13 @@ describe("agentBrowser", () => {
     // Another session's activity never makes this agent busy.
     expect(agentBrowser(agent(), ctx(run(initialActivity, "mcp:local:other", 1, "running", NOW)), NOW)!.busy).toBe(false);
   });
+  it("#242: a Codex row joined on timing (no pid, not linked) gets the browser badge and the open-tab button", () => {
+    const codex = agent({ id: "codex:t-1", vendor: "codex", pid: undefined, linked: false, canDriveTab: false, delivery: "queue" });
+    const [row] = enrichAgents([codex], { sessions, tabs, activity: initialActivity }, NOW);
+    expect(row.browser?.tabs.map((t) => t.tabId)).toEqual([11, 12]);
+    expect(browserBadgeHtml(row.browser)).toContain("2 tabs");
+    expect(agentRowHtml(agentRowView(row, NOW), false)).toContain('data-open-tab="12"');
+  });
   it("enrichAgents adds browser to agents with a session (linked or joined) and leaves the rest untouched", () => {
     const list = [agent(), agent({ id: "claude:1:1", linked: false, tabagentSessionId: undefined, delivery: "none" })];
     const out = enrichAgents(list, { sessions, tabs, activity: initialActivity }, NOW);
