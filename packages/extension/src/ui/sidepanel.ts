@@ -1109,13 +1109,12 @@ $("sessions").addEventListener("click", async (e) => {
     setTimeout(() => void refreshRecordings(), 1500);
     return;
   }
-  if (b?.dataset.viewTab) {
-    const res = await send({ type: "ui.focusTab", tabId: Number(b.dataset.viewTab) });
-    if (res?.error) {
-      sessionsNotice(res.error);
-      void refresh();
-    }
-  }
+  // #237: the row and each listed tab focus that tab (view only), the same way the Agents panel's badge does.
+  const opened = handleOpenTabClick(e.target as HTMLElement, send, (note) => {
+    sessionsNotice(note);
+    void refresh();
+  });
+  if (opened) await opened;
 });
 $("agents").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;

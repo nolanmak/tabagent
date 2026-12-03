@@ -29,6 +29,11 @@ export const AgentBrowserSchema = z.object({
   busy: z.boolean(),
   /** Epoch ms of the last command that finished. */
   lastActionAt: z.number().optional(),
+  /**
+   * #237: the session's tabs live in another Chrome profile (named here), whose own side panel can open them.
+   * `tabs` is then empty: a panel never shows or focuses another profile's tabs.
+   */
+  elsewhere: z.string().optional(),
 });
 export type AgentBrowser = z.infer<typeof AgentBrowserSchema>;
 
@@ -59,9 +64,12 @@ export const AgentSchema = z.object({
   remoteControlUrl: z.string().optional(),
   /**
    * #164: the TabAgent session (SessionMeta.id) of the linked inbox stream: the id every command from this
-   * agent carries, so the extension can find the tabs that session owns. Linked agents only.
+   * agent carries, so the extension can find the tabs that session owns. #237: also set for an agent that is not
+   * linked but runs a plain MCP stdio proxy (`tabagent mcp`), joined by process ancestry. A link wins.
    */
   tabagentSessionId: z.string().optional(),
+  /** #237 multi-profile: the browserId that session is bound to, once it is bound (its tabs live there). */
+  tabagentBrowserId: z.string().optional(),
   /** #189: the stable key a rename is stored under (Claude: its session id; Codex: the thread). */
   nameKey: z.string().optional(),
   /** #189: the name the user gave this session, when they renamed it. Shown instead of `title`. */
@@ -201,6 +209,11 @@ export const INBOX_HEADERS = {
   agentPid: "x-tabagent-agent-pid",
   channels: "x-tabagent-channels",
   profile: "x-tabagent-profile",
+  /**
+   * #237: the proxy's pid then its ancestors, comma separated, nearest first. Sent on the stream and on every
+   * call (additive: older bridges ignore it); the bridge joins the session to the agent whose pid is in it.
+   */
+  pids: "x-tabagent-pids",
 } as const;
 
 /** AD8: held messages per linked session, and how long one waits for a successful tool result. */

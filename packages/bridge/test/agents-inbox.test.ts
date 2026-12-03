@@ -582,3 +582,34 @@ describe("POST /v1/inbox/event (AD9: ignored channel permission requests are aud
     expect(ev[0].data).toEqual({ method: "notifications/claude/channel/permission_request", session: "mcp:local:100-aaaaaa" });
   });
 });
+
+describe("#237 plain MCP stdio sessions joined by process ancestry", () => {
+  const plain = (session: string, pids: string) => rest(base, "/v1/tabs", d.cfg.secret, { action: "list" }, { "x-tabagent-mcp": "1", "x-tabagent-session": session, "x-tabagent-pids": pids });
+  it("a session whose proxy runs under the agent's pid gives the agent its session id and bound profile, unlinked", async () => {
+    await boot();
+    expect((await plain("6957-abc", `6957,6842,${PID},5753`)).status).toBe(200);
+    const agents = await list();
+    const a = agents.find((x) => x.id === AGENT);
+    expect(a).toMatchObject({ linked: false, canDriveTab: false, delivery: "none", tabagentSessionId: "mcp:local:6957-abc" });
+    // The tools call bound the session to the (legacy) paired browser: the panel knows where its tabs live.
+    expect(a.tabagentBrowserId).toMatch(/^legacy-/);
+    // An agent the chain does not reach gets nothing.
+    expect(agents.find((x) => x.pid === 77)?.tabagentSessionId).toBeUndefined();
+  });
+  it("a live inbox link wins over the ancestry join", async () => {
+    await boot();
+    await plain("6957-abc", `6957,${PID}`);
+    await openInbox(d.cfg.secret);
+    await until(() => d.agents.inbox.size === 1);
+    expect((await list()).find((x) => x.id === AGENT)).toMatchObject({ linked: true, tabagentSessionId: "mcp:local:100-aaaaaa" });
+  });
+  it("a malformed pid header joins nothing, and a non-proxy call is never joined", async () => {
+    await boot();
+    await plain("6957-abc", `6957,${PID}`);
+    expect((await list()).find((x) => x.id === AGENT)?.tabagentSessionId).toBe("mcp:local:6957-abc");
+    // The same session's header turning malformed clears its chain.
+    await plain("6957-abc", `6957,${PID},x`);
+    await rest(base, "/v1/tabs", d.cfg.secret, { action: "list" }, { "x-tabagent-session": "cli", "x-tabagent-pids": `1,${PID}` });
+    expect((await list()).find((x) => x.id === AGENT)?.tabagentSessionId).toBeUndefined();
+  });
+});

@@ -128,12 +128,66 @@ export interface AgentLink {
 }
 export type LinkOf = (a: AgentBase) => AgentLink | null;
 
-/** An agent with its link (null: not linked) and the route the bridge would pick now (AD6). */
-export function toAgent(a: AgentBase, link: AgentLink | null = null): Agent {
+/** #237: the agent's TabAgent session found by process ancestry (no inbox link needed). */
+export type SessionOf = (a: AgentBase) => string | undefined;
+/** Multi-profile: the browser (Chrome profile) a session is bound to, if it is bound yet. */
+export type BrowserOf = (sessionId: string) => string | undefined;
+
+/** Longest pid chain kept from the x-tabagent-pids header (the proxy's ANCESTOR_DEPTH). */
+export const PID_CHAIN_MAX = 8;
+
+/** #237: the `x-tabagent-pids` header ("pid,ppid,..."), nearest first. Anything malformed: none. */
+export function parsePidChain(raw: string | undefined): number[] {
+  if (!raw || !/^\d{1,10}(,\d{1,10})*$/.test(raw)) return [];
+  const pids = raw.split(",").map(Number);
+  if (pids.some((p) => p <= 0 || p > 0xffffffff)) return [];
+  return pids.slice(0, PID_CHAIN_MAX);
+}
+
+/** One MCP stdio session as the bridge knows it: its proxy's pid chain and when it was last used. */
+export interface SessionProcs {
+  sessionId: string;
+  /** The proxy's pid, then its parent, grandparent, ... (nearest first). */
+  pids: number[];
+  lastSeen: number;
+  /** When the bridge first saw the session. An agent started after it cannot be its proxy's ancestor (pid reuse). */
+  createdAt?: number;
+}
+
+/**
+ * #237: agent id -> TabAgent session id, joined on process ancestry. A session belongs to the agent whose pid is
+ * nearest the proxy in its chain (an outer agent never takes a nested agent's session); one agent with several
+ * sessions gets the most recently used. Agents without a pid (Codex threads) never join.
+ */
+export function joinSessionsByPid(agents: Pick<AgentBase, "id" | "pid" | "startedAt">[], sessions: SessionProcs[]): Map<string, string> {
+  const pidOf = new Map<number, Pick<AgentBase, "id" | "startedAt">>();
+  for (const a of agents) if (a.pid) pidOf.set(a.pid, a);
+  const best = new Map<string, SessionProcs>();
+  for (const s of sessions) {
+    const owner = s.pids.find((p) => pidOf.has(p));
+    if (owner == null) continue;
+    const agent = pidOf.get(owner)!;
+    // A session left over from a proxy that died without ending it must not go to a later process reusing the pid.
+    if (s.createdAt != null && agent.startedAt > s.createdAt) continue;
+    const id = agent.id;
+    const cur = best.get(id);
+    if (!cur || s.lastSeen > cur.lastSeen) best.set(id, s);
+  }
+  return new Map([...best].map(([id, s]) => [id, s.sessionId]));
+}
+
+/**
+ * An agent with its link (null: not linked) and the route the bridge would pick now (AD6). `joined` (#237) is the
+ * session found by process ancestry: it shows the agent's tabs but does not link it (no inbox, routes unchanged).
+ * A link's own session wins over it. `browserOf` names the Chrome profile that session is bound to.
+ */
+export function toAgent(a: AgentBase, link: AgentLink | null = null, joined?: string, browserOf?: BrowserOf): Agent {
   const { sessionId: _sessionId, ...rest } = a;
   const linked = !!link;
   // #137: the title falls back to the vendor name.
   const title = rest.title ?? rest.name ?? undefined;
+  const sid = link?.sessionId ?? joined;
+  const browserId = sid ? browserOf?.(sid) : undefined;
   return {
     ...rest,
     ...(title ? { title } : {}),
@@ -142,19 +196,23 @@ export function toAgent(a: AgentBase, link: AgentLink | null = null): Agent {
     linked,
     canDriveTab: linked && link.canDriveTab,
     delivery: chooseRoute({ vendor: a.vendor, status: a.status, linked, channels: link?.channels }),
-    ...(link?.sessionId ? { tabagentSessionId: link.sessionId } : {}),
+    ...(sid ? { tabagentSessionId: sid } : {}),
+    ...(browserId ? { tabagentBrowserId: browserId } : {}),
   };
 }
 
-/** Merge per-source lists: unique ids, newest first (stable for ties). `linkOf` marks linked agents. */
-export function mergeAgents(lists: AgentBase[][], linkOf: LinkOf = () => null): Agent[] {
+/**
+ * Merge per-source lists: unique ids, newest first (stable for ties). `linkOf` marks linked agents; `sessionOf`
+ * (#237) gives an agent its session by process ancestry.
+ */
+export function mergeAgents(lists: AgentBase[][], linkOf: LinkOf = () => null, sessionOf: SessionOf = () => undefined, browserOf?: BrowserOf): Agent[] {
   const seen = new Set<string>();
   const out: Agent[] = [];
   for (const list of lists)
     for (const a of list) {
       if (seen.has(a.id)) continue;
       seen.add(a.id);
-      out.push(toAgent(a, linkOf(a)));
+      out.push(toAgent(a, linkOf(a), sessionOf(a), browserOf));
     }
   return out.sort((a, b) => b.startedAt - a.startedAt);
 }

@@ -72,8 +72,10 @@ import {
   shortBrowserId,
   type BrowserInfo,
   type Hello,
+  INBOX_HEADERS,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
+import { parsePidChain } from "./agents/discovery";
 import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
@@ -157,6 +159,10 @@ interface RestSession {
   lastSeen: number;
   /** stdio MCP proxy sessions live until the proxy ends them (D8: one per MCP connection). */
   persistent: boolean;
+  /** #237: the stdio proxy's pid chain (x-tabagent-pids), to join the session to its agent by ancestry. */
+  pids?: number[];
+  /** #237: when the session was created (a later agent reusing an ancestor pid is never joined to it). */
+  createdAt: number;
 }
 
 export interface DaemonOpts {
@@ -340,6 +346,9 @@ export class Daemon {
       sendToExt: (m, browserId) => this.sendToBrowsers(m, browserId),
       bindForGrant: (sessionId, browserId) => this.bindForGrant(sessionId, browserId),
       nameOf: (key) => this.sessionNames.get(key),
+      // #237: plain MCP stdio sessions, joined to their agents by process ancestry.
+      sessionProcs: () => [...this.restSessions.values()].flatMap((s) => (s.pids?.length ? [{ sessionId: s.meta.id, pids: s.pids, lastSeen: s.lastSeen, createdAt: s.createdAt }] : [])),
+      browserOf: (sessionId) => this.bindings.get(sessionId),
       ...opts.agents,
     });
     this.reloader = new ExtensionReloader({
@@ -1775,13 +1784,18 @@ export class Daemon {
     let s = this.restSessions.get(key);
     if (!s) {
       const label = who.kind === "token" ? who.name : (proxy && client) || "local";
-      s = { meta: { id: `${proxy ? "mcp" : "rest"}:${key}`, label, ...principalMeta(who) }, lastSeen: this.now(), persistent: proxy };
+      s = { meta: { id: `${proxy ? "mcp" : "rest"}:${key}`, label, ...principalMeta(who) }, lastSeen: this.now(), createdAt: this.now(), persistent: proxy };
       this.restSessions.set(key, s);
     } else if (proxy && who.kind === "secret" && client && s.meta.label === "local") s.meta.label = client;
     // `tabagent token auto-captcha` takes effect on the session's next call.
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    if (proxy) {
+      // A header that turns malformed clears the chain: a bad header never joins.
+      const raw = req.headers[INBOX_HEADERS.pids];
+      if (raw !== undefined) s.pids = parsePidChain(String(raw));
+    }
     this.liveHub.noteSession(s.meta.id, who.name, s.meta.label);
     this.noteRun(s.meta.id, req.headers);
     // MP3: the Chrome profile this session asked for; read only until it is bound.

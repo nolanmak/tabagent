@@ -4,13 +4,13 @@ import { existsSync, readFileSync, statSync, watchFile, writeFileSync } from "no
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { getTool, INBOX_EVENT_PATH, runHeaders, runTagFromEnv, TIMEOUTS, toolsForProfiles, type OutputResponse } from "@tabagent/protocol";
+import { getTool, INBOX_EVENT_PATH, INBOX_HEADERS, runHeaders, runTagFromEnv, TIMEOUTS, toolsForProfiles, type OutputResponse } from "@tabagent/protocol";
 import { parseFlags, toolParamsFromArgs, type Flags } from "./args";
 import { api, ensureDaemon, health, restCall } from "./client";
 import { auditPath, configPath, loadConfig } from "./config";
 import { Daemon } from "./daemon";
 import { buildMcpServer, channelPushHandler } from "./mcp";
-import { findAgentPid, readPs } from "./agents/ancestry";
+import { findAgentPid, pidChain, readPs } from "./agents/ancestry";
 import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
 import { approveCommand, profilesCommand, statusLines, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, sessionsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
@@ -85,6 +85,8 @@ async function cmdMcp(f: Flags) {
   const detected = findAgentPid(process.ppid, readPs)
     .catch(() => undefined)
     .then(async (pid) => ({ pid, channels: await channelsFlag(pid, readArgs, channelName(process.env)) }));
+  // #237: this proxy's pid chain, so the bridge can join the session to its agent even with no inbox link.
+  const chain = pidChain(process.pid, readPs).catch(() => [process.pid]);
 
   const up = await ensureDaemon(cfg.port, CLI_PATH);
   if (!up.health) log(`could not start a bridge on port ${cfg.port}; see ${join(dirname(configPath()), "bridge.log")}`);
@@ -96,7 +98,8 @@ async function cmdMcp(f: Flags) {
 
   // Multi-profile MP3: the Chrome profile for this whole session (`--profile` already picks the tool set).
   const browser = typeof f.browser === "string" ? f.browser : (process.env.TABAGENT_BROWSER ?? "");
-  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(client ? { "x-tabagent-client": client } : {}), ...(browser ? { "x-tabagent-browser": browser } : {}), ...run });
+  let pids = "";
+  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(pids ? { [INBOX_HEADERS.pids]: pids } : {}), ...(client ? { "x-tabagent-client": client } : {}), ...(browser ? { "x-tabagent-browser": browser } : {}), ...run });
   const call = async (tool: string, params: Record<string, unknown>): Promise<OutputResponse> => {
     let r = await restCall({ port: cfg.port, token, headers: headers() }, tool, params);
     if (!r.ok && r.error?.code === "NO_EXTENSION" && /Cannot reach/.test(r.error.message)) {
@@ -107,6 +110,7 @@ async function cmdMcp(f: Flags) {
   };
   // AD4/AD5: the agent inbox. Registered right after initialize; reconnects and re-registers on its own.
   const { pid, channels } = await detected;
+  pids = (await chain).join(",");
   if (channels === "1") log("instant delivery: this agent loaded TabAgent as a channel (experimental)");
   // AD9: an ignored channel permission request is logged here and audited by the bridge.
   const onIgnored = (method: string) => {
