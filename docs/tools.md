@@ -54,6 +54,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 | [`downloads.wait`](#downloadswait) | `downloads_wait` | none | — | data | supported | extension |
 | [`downloads.read`](#downloadsread) | `downloads_read` | none | e | data | supported | both |
 | [`downloads.start`](#downloadsstart) | `downloads_start` | act | e | core | supported | extension |
+| [`site.clear_data`](#siteclear_data) | `site_clear_data` | act | b | core | supported | extension |
 | [`policy.denylist_change`](#policydenylist_change) | `policy_denylist_change` | full | p | full only | supported | extension |
 | [`policy.site_change`](#policysite_change) | `policy_site_change` | full | p | full only | supported | extension |
 | [`policy.mode_change`](#policymode_change) | `policy_mode_change` | full | p | full only | supported | extension |
@@ -625,6 +626,20 @@ MCP name `downloads_start` · level act · profiles core · lite supported · se
 | `url` | string |  |  |
 | `filename` | string |  |  |
 | `tabId` | number |  |  |
+
+## site
+
+### site.clear_data
+
+Clear the tab's (or url's) site cookies and storage; signs you out there. Asks unless YOLO.
+
+MCP name `site_clear_data` · level act · profiles core · lite supported · sensitive b · handled by extension
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `url` | string |  |  |
+| `types` | string[] |  |  |
+| `reload` | boolean |  |  |
 
 ## policy
 

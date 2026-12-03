@@ -559,6 +559,21 @@ describe("per-browser state", () => {
     expect(lines.some((l) => l.event === "browser.connected" && l.data.browserId === WORK)).toBe(true);
   });
 
+  it("site.clear_data is audited with its site and types, the session and the browser (#249)", async () => {
+    const { d, base, cfg, home } = await boot();
+    const e = await browser(d, WORK, "work");
+    e.onCommand = (cmd) => {
+      const result = cmd.tool === "site.clear_data" ? { site: "example.com", types: ["cookies"], cookies: 2, origins: 4, reloaded: 1 } : { tabs: [], tabId: 7, url: "https://app.example.com/" };
+      const params = cmd.tool === "site.clear_data" ? { types: ["cookies"], site: "example.com" } : {};
+      e.send({ type: "result", id: cmd.id, ...okEnvelope(result, cmd.tool), audit: { tool: cmd.tool, origin: "https://app.example.com", params, outcome: "ok", resultSummary: { bytes: 1, sha256: "x" } } });
+      return undefined;
+    };
+    await call(base, cfg.secret, "tabs", { action: "new", profile: "work" }, "S");
+    expect((await call(base, cfg.secret, "site.clear_data", { types: ["cookies"] }, "S")).body.ok).toBe(true);
+    const lines = readFileSync(join(home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.find((l) => l.tool === "site.clear_data")).toMatchObject({ session: expect.stringMatching(/:S$/), browserId: WORK, browserName: "work", params: { site: "example.com", types: ["cookies"] }, outcome: "ok" });
+  });
+
   it("session names go to every browser that asked for them (one at its welcome, then each broadcast)", async () => {
     const { d } = await boot();
     const a = await browser(d, WORK, "work", { features: [...FEATURES, SESSION_NAMES_FEATURE] });

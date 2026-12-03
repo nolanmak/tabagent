@@ -293,7 +293,7 @@ by *effect*, so there is no side door through a different tool:
 | | Effect | Paths gated |
 |---|---|---|
 | a | Submitting a form that has password, card or SSN-like fields | `form.submit`, `act.press` of any key that resolves to Enter (Enter, Return, with modifiers) inside the form, `act.type` text containing a newline, `act.click` on its submit control; in any frame |
-| b | Clicks that look like purchase, delete, send or transfer | `act.click` on a matching accessible name |
+| b | Clicks that look like purchase, delete, send or transfer, and deleting a site's data | `act.click` on a matching accessible name; `site.clear_data` (always) |
 | c | Arbitrary JavaScript | `js.eval`, `nav.wait` with `for: fn` (both need `full` on the site) |
 | d | Credential reads | `cookies.get`, `storage.get`, `network.get` (`network.list` never returns header values) |
 | e | Local file transfer | `act.upload`, `downloads.read`, `downloads.start` |
@@ -310,6 +310,16 @@ caller for the grant. The tab is not shared when another agent owns it or it is 
 gets only the title and link, and the panel shows "tab not shared: <code>". If the message expires
 before the agent picks it up, the tab is ungrouped and left open. The grant is the attach only: the
 site policy prompt, token scope and every gate above still apply on the agent's first action.
+
+**Clearing a site's data (#249).** `site.clear_data` deletes one site's cookies and storage (its
+registrable domain and every subdomain, http and https), which signs you out there. It is category b
+on every call, so the prompt reads "clear cookies and site data for example.com: you'll be signed out
+there"; YOLO (or a b pre-approval for that origin) skips the prompt. Before any prompt, YOLO or not,
+it refuses browser and extension pages, a shared suffix such as `github.io`, and any site that holds a
+password-manager host, a password, account or mail host (so `www.google.com`, which shares cookies with
+`passwords.google.com`, is refused), or a denylisted host. The user can remove a denylist entry to allow
+it; the other lists are built in. Every call is audited with the site and the types cleared, plus the
+session and browser. It needs the `browsingData` permission and uses `chrome.cookies` for cookies.
 
 Categories a–e can be pre-approved per origin; f always asks. Choosing `full` for a site in the side
 panel (adding it or changing its row) also turns on sign-in, sign-in without asking (below) and

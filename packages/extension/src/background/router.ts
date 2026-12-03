@@ -7,6 +7,7 @@ import { originOf, type Level, type SensitiveCategory } from "./policy";
 import { describeModeChange, modeChangeWarnings } from "../pure/modeChange";
 import { describeSiteChange } from "../pure/siteChange";
 import { displayHost, displayName } from "../pure/dlstart";
+import { siteLabel } from "../pure/siteclear";
 import { validateDenylistChanges, type DenylistChange, type DenylistReview } from "../pure/denylistChange";
 import type { PromptOutcome } from "./prompts";
 
@@ -132,6 +133,8 @@ export interface RouterDeps<S = unknown> {
 /** Facts a handler adds to its command's audit record: a sign-in allowed by authAuto (#131). */
 export interface AuditNote {
   authAuto?: true;
+  /** Resolved values merged into the audited params, e.g. the site site.clear_data cleared (#249). */
+  params?: Record<string, unknown>;
 }
 
 /** Error helper that works with any TabAgentError shape. */
@@ -180,6 +183,8 @@ function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: 
       return "read a downloaded file";
     case "downloads.start":
       return `download ${displayName(p, url)} from ${displayHost(p, url)}`;
+    case "site.clear_data":
+      return `clear cookies and site data for ${siteLabel(url)}: you'll be signed out there`;
     case "tabs":
       if (p.action === "attach") return `take over your tab "${(attach?.title ?? "").slice(0, 60)}"`;
       return `tabs ${p.action}`;
@@ -206,6 +211,10 @@ const TOOL_REASONS: Record<string, string> = {
   "policy.site_change": "Changes what every agent may do on this site, including signing in",
   "downloads.start": "Saves a file from the site, using your sign-in, to your Downloads folder",
 };
+/** Reason lines that name the site being acted on. */
+const URL_REASONS: Record<string, (url: string) => string> = {
+  "site.clear_data": (url) => `Deletes cookies and storage for ${siteLabel(url)} and its subdomains`,
+};
 const POLICY_TOOLS = new Set(["policy.denylist_change", "policy.site_change", "policy.mode_change"]);
 const DENYLIST_DECISIONS = {
   once: "approve_once",
@@ -216,8 +225,9 @@ const DENYLIST_DECISIONS = {
 } as const satisfies Record<PromptOutcome, string>;
 
 /** The reason lines a prompt shows; policy.mode_change spells out what each mode being turned on allows. */
-function reasonsFor(tool: string, sensitive: SensitiveCategory | undefined, p: Record<string, unknown>): string[] {
+function reasonsFor(tool: string, sensitive: SensitiveCategory | undefined, p: Record<string, unknown>, url = ""): string[] {
   if (!sensitive) return [];
+  if (URL_REASONS[tool]) return [URL_REASONS[tool](url)];
   if (tool === "policy.denylist_change") {
     const changes = p.changes as DenylistChange[];
     const globs = (op: DenylistChange["op"]) => changes.filter((change) => change.op === op).map(({ glob }) => glob).join(", ") || "none";
@@ -261,6 +271,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
     const note: AuditNote = {};
     const auditNote = (n: AuditNote) => {
       if (n.authAuto) note.authAuto = true;
+      if (n.params) note.params = { ...note.params, ...n.params };
     };
     const feedBase = () => ({ id: feedId, ts: started, sessionId: cmd.session.id, label: cmd.session.label, tool: toolName, action, origin });
     let release: (() => void) | undefined;
@@ -285,7 +296,9 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         err = { ...WITHHELD };
       }
       const ms = now() - started;
-      const audit = await buildAudit({ tool: toolName, action, origin, params: isDenylistChange ? denylistAuditParams : params, outcome: ok ? "ok" : outcomeFor(err?.code), errorCode: err?.code, result: clean, redact, ...note, durationMs: ms });
+      const { params: noteParams, ...noteRest } = note;
+      const audited = isDenylistChange ? denylistAuditParams : noteParams ? { ...params, ...noteParams } : params;
+      const audit = await buildAudit({ tool: toolName, action, origin, params: audited, outcome: ok ? "ok" : outcomeFor(err?.code), errorCode: err?.code, result: clean, redact, ...noteRest, durationMs: ms });
       if (isDenylistChange) {
         audit.denylistChange = {
           requestId: cmd.id,
@@ -350,7 +363,8 @@ export function createRouter<S>(deps: RouterDeps<S>) {
             url = tool.name === "nav.goto" ? normalizeNavUrl(String(params.url ?? "")) : String(params.url ?? "");
             break;
           case "tab-or-param":
-            if (params.url) url = String(params.url);
+            // site.clear_data takes a bare host or origin too (#249), read as https like nav.goto.
+            if (params.url) url = tool.name === "site.clear_data" ? normalizeNavUrl(String(params.url)) : String(params.url);
             break;
           case "download":
             url = deps.downloadUrl(Number(params.id), cmd.session.id) ?? "";
@@ -380,7 +394,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         await deps.authorize({
           meta: cmd.session, tool: tool.name, action, url, level: req.level, sensitive: req.sensitive, tabId,
           summary: summaryFor(tool.name, params, attach, url),
-          reasons: reasonsFor(tool.name, req.sensitive, params),
+          reasons: reasonsFor(tool.name, req.sensitive, params, url),
           ...(isDenylistChange ? { onDecision: (promptId, outcome) => { decision = { promptId, outcome }; } } : {}),
         });
         if (isDenylistChange && decision?.outcome !== "once") throw new RouterError("PERMISSION_DENIED", "The exact denylist change requires extension approval");
