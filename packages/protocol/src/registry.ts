@@ -27,7 +27,7 @@ export const SENSITIVE_CATEGORIES: Record<SensitiveCategory, string> = {
   r: "Accepting a proposed workflow repair",
 };
 
-export type Group = "tabs" | "nav" | "page" | "act" | "form" | "extract" | "dialog" | "dev" | "files" | "session" | "auth" | "policy" | "settings" | "workflow" | "task";
+export type Group = "tabs" | "nav" | "page" | "act" | "form" | "extract" | "dialog" | "dev" | "files" | "site" | "session" | "auth" | "policy" | "settings" | "workflow" | "task";
 export type Profile = "core" | "forms" | "data" | "dev" | "full" | "auth";
 export const PROFILES: Profile[] = ["core", "forms", "data", "dev", "full", "auth"];
 
@@ -83,6 +83,11 @@ const navTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, 
 const loose = <T extends z.ZodRawShape>(shape: T) => z.looseObject(shape);
 const empty = loose({});
 const urlTitle = { url: page(z.string()).optional(), title: page(z.string()).optional() };
+
+/** site.clear_data (#249): Chrome browsingData types it clears; `cache` (the HTTP cache) only when asked. */
+export const SITE_DATA_TYPES = ["cookies", "localStorage", "indexedDB", "cacheStorage", "serviceWorkers", "fileSystems", "cache"] as const;
+export type SiteDataType = (typeof SITE_DATA_TYPES)[number];
+export const isSiteDataType = (s: string): s is SiteDataType => (SITE_DATA_TYPES as readonly string[]).includes(s);
 
 function def<S extends z.ZodObject>(d: ToolDef<S>): ToolDef<S> {
   return d;
@@ -732,6 +737,27 @@ export const TOOLS = [
     level: "act",
     sensitive: "e",
     pageContent: ["filename", "url"],
+    profiles: ["core"],
+    lite: "supported",
+    handledBy: "extension",
+  }),
+  // ---------------- site ----------------
+  def({
+    name: "site.clear_data",
+    group: "site",
+    // #249: Chrome's "Delete data for this site" (eTLD+1 and subdomains), for a stuck sign-in. Destructive,
+    // so category b: asks unless YOLO. In core so every client has it; kept short for the core budget, so
+    // `types` is checked by refine (no enum in tools/list; docs/tools.md and the skill list the names).
+    description: "Clear the tab's (or url's) site cookies and storage; signs you out there. Asks unless YOLO.",
+    params: z.object({
+      url: z.string().optional(),
+      types: z.array(z.string().refine(isSiteDataType, { message: `One of ${SITE_DATA_TYPES.join(", ")}` })).optional(),
+      reload: z.boolean().optional(),
+    }),
+    result: loose({ site: z.string(), types: z.array(z.string()), cookies: z.number(), origins: z.number(), reloaded: z.number() }),
+    level: "act",
+    sensitive: "b",
+    pageContent: [],
     profiles: ["core"],
     lite: "supported",
     handledBy: "extension",

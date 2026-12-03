@@ -328,13 +328,13 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
 - **Profiles (D29).** `core` (13): `tabs`, `nav.goto`, `nav.wait`,
   `page.snapshot`, `page.screenshot`, `act.click`, `act.type`, `act.press`,
   `act.select`, `form.fill`, `extract.table`, `page.markdown`, `dialog.handle`
-  (later also `task.start`, `task.end`, `browsers`, and `act.upload` since #230).
+  (later also `task.start`, `task.end`, `browsers`, `act.upload` since #230, `downloads.start` since #233 and `site.clear_data` since #249).
   `forms` = core + `form.describe`, `form.submit`, `act.fill`, `act.check`. `data` = core + `page.text`, `page.find`, `extract.links`,
   `extract.schema`, `extract.paginate`, `downloads.*`. `dev` = core +
   `js.eval`, `console.list`, `network.*`, `cookies.get`, `storage.get`.
   `full` = everything. Profiles combine (`--profile forms,data`); Streamable
   HTTP clients pass `?profile=`. REST and the CLI always expose every tool.
-- **Tool budget (#30).** `core` ≤ 2250 tokens (2000 until the multi-profile `browsers` tool; 2100 until `act.upload` and `downloads.start` joined core so file transfer works in every client by default; 2200 until `browsers` gained the owner-approved profile switch, #248) and `full` ≤ 8000 tokens of
+- **Tool budget (#30).** `core` ≤ 2350 tokens (2000 until the multi-profile `browsers` tool; 2100 until `act.upload` and `downloads.start` joined core so file transfer works in every client by default; 2200 until `site.clear_data` joined core so a stuck sign-in can be reset from any client, #249; 2300 until `browsers` gained the owner-approved profile switch, #248) and `full` ≤ 8000 tokens of
   `tools/list` JSON; `scripts/tool-budget.mjs` gates both in CI. The skill has a
   reported (not gated) 1500-token soft cap.
 - **`form.fill` (D34).** A key matching `^e\d+$` is a ref; anything else is a

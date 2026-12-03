@@ -140,7 +140,8 @@ test("MCP over Streamable HTTP with bearer auth + profiles", async ({ h }) => {
   expect(tools).toContain("browsers");
   expect(tools).toContain("act_upload");
   expect(tools).toContain("downloads_start");
-  expect(tools.length).toBeLessThanOrEqual(18); // core gained act.upload and downloads.start
+  expect(tools).toContain("site_clear_data");
+  expect(tools.length).toBeLessThanOrEqual(19); // core gained act.upload, downloads.start and site.clear_data
   const full = await mk("full");
   expect((await full.listTools()).tools.length).toBeGreaterThan(40);
   const r: any = await core.callTool({ name: "nav_goto", arguments: { url: `${h.A}/index.html` } });

@@ -170,8 +170,8 @@ to whom.
   `core` for D2 (agents choose), and `core` was already at about 1990. The additions are kept minimal (a short
   `browsers` description, `profile` described once in the `tabs` description, no length keywords in the
   schema; the bridge checks the 1-100 character length). It later rose to 2200 for `act.upload` and
-  `downloads.start`, and to 2250 for MP3a (#248): `browsers` gained `action` and `profile` (no per-param
-  descriptions, no length keywords) and one sentence of description; `core` was at 2216 with it.
+  `downloads.start`, to 2300 for `site.clear_data` (#249), and to 2350 for MP3a (#248): `browsers` gained `action` and `profile` (no per-param
+  descriptions, no length keywords) and one sentence of description; `core` was at 2320 with it.
 
 ## Protocol changes (`packages/protocol`)
 
