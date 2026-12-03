@@ -14,6 +14,8 @@ import { DEV_EXTENSION_ID, toMcpName, unwrapDeep } from "../packages/protocol/sr
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 const FIXTURES = join(HERE, "fixtures");
+/** #246: stylesheets and images with their real types (a stylesheet served as octet-stream is not applied). */
+const CONTENT_TYPES: Record<string, string> = { ".css": "text/css", ".png": "image/png" };
 const CLI = join(ROOT, "packages/bridge/dist/cli.js");
 const EXT = join(ROOT, "packages/extension/dist");
 /** A one-page PDF ("Statement"), for downloads.start (#233). */
@@ -63,7 +65,7 @@ function fixtureServer(host: string): Promise<{ server: Server; origin: string }
     const file = join(FIXTURES, u.pathname === "/" ? "index.html" : u.pathname.replace(/\.\./g, ""));
     try {
       const body = readFileSync(file);
-      res.writeHead(200, { "content-type": extname(file) === ".html" ? "text/html; charset=utf-8" : "application/octet-stream" });
+      res.writeHead(200, { "content-type": extname(file) === ".html" ? "text/html; charset=utf-8" : CONTENT_TYPES[extname(file)] ?? "application/octet-stream" });
       res.end(body);
     } catch {
       res.writeHead(404);

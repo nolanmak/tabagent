@@ -2,7 +2,14 @@
 // and the players run every attribute and text through these, so each rule is a table row here.
 import { describe, expect, it } from "vitest";
 import {
+  assetDataUrl,
+  assetMime,
   BridgeToExtSchema,
+  captureAsset,
+  captureSheet,
+  inlineAssetsAttrs,
+  inlineAssetsCss,
+  networkUrls,
   cleanAttrs,
   cleanCss,
   cleanSrcset,
@@ -22,6 +29,7 @@ import {
   RecordingMotionSchema,
   RecordingSummarySchema,
   resourceUrl,
+  sheetHash,
 } from "../src/index";
 
 const BASE = "https://shop.example/cart/index.html?session=abc";
@@ -147,6 +155,115 @@ describe("text, page URLs, chunks, CSP", () => {
   });
 });
 
+describe("captured stylesheet text (R3 amended: styles inline by default)", () => {
+  const SHEET = "https://cdn.example/assets/css/site.css?v=42";
+
+  it("rewrites relative url()s and @imports against the SHEET's URL, not the document's, without query strings", () => {
+    const r = captureSheet("a{background:url(../img/a.png?sig=SECRET)} b{background:url('/root.png')} c{background:url(i.png)} @import 'more.css?t=1';", SHEET);
+    if (!("css" in r)) throw new Error("expected text");
+    expect(r.css).toContain('url("https://cdn.example/assets/img/a.png")');
+    expect(r.css).toContain('url("https://cdn.example/root.png")');
+    expect(r.css).toContain('url("https://cdn.example/assets/css/i.png")');
+    expect(r.css).toContain('@import "https://cdn.example/assets/css/more.css"');
+    expect(r.css).not.toMatch(/SECRET|shop\.example|\?/);
+  });
+
+  it("runs the text through cleanCss: script URLs, expression(), -moz-binding gone; data: fonts and #fragments kept", () => {
+    const r = captureSheet("a{background:url(javascript:alert(1))} b{width:expression(alert(1))} c{-moz-binding:url(x.xml)} @font-face{src:url(data:font/woff2;base64,AAAA)} d{fill:url(#g)}", SHEET);
+    if (!("css" in r)) throw new Error("expected text");
+    expect(r.css).not.toMatch(/javascript|expression\(|-moz-binding/i);
+    expect(r.css).toContain("data:font/woff2;base64,AAAA");
+    expect(r.css).toContain('url("#g")');
+  });
+
+  it("a sheet over maxSheetBytes is skipped (the link stays as before); one under it is kept whole, even past maxText", () => {
+    expect(captureSheet("a{}".repeat(10), SHEET, 20)).toEqual({ skip: "size" });
+    const big = "a{color:red}".repeat(Math.ceil((MOTION_LIMITS.maxText * 2) / 12));
+    const r = captureSheet(big, SHEET);
+    expect("css" in r && r.css.length).toBe(big.length);
+    expect(MOTION_LIMITS.maxSheetBytes).toBeGreaterThan(MOTION_LIMITS.maxText);
+    expect(MOTION_LIMITS.maxSheetsBytes).toBeGreaterThanOrEqual(MOTION_LIMITS.maxSheetBytes);
+  });
+
+  it("identical text gets the same hash (stored once per recording), different text a different one", () => {
+    const a = captureSheet("a{color:red}", SHEET);
+    const b = captureSheet("a{color:red}", "https://cdn.example/assets/css/other.css");
+    const c = captureSheet("a{color:blue}", SHEET);
+    if (!("hash" in a) || !("hash" in b) || !("hash" in c)) throw new Error("expected text");
+    expect(a.hash).toBe(b.hash);
+    expect(a.hash).not.toBe(c.hash);
+    expect(sheetHash("x")).toBe(sheetHash("x"));
+    expect(sheetHash("x")).toMatch(/^[a-z0-9-]+$/);
+    expect(sheetHash("ab")).not.toBe(sheetHash("ba"));
+  });
+
+  it("parseMotionText keeps sheet-text lines (k: c)", () => {
+    const text = [JSON.stringify({ ts: 1, tab: 1, k: "c", hash: "h1", css: "a{}" }), JSON.stringify({ ts: 1, tab: 1, k: "c", skip: "size", url: "https://cdn.example/big.css" })].join("\n");
+    expect(parseMotionText(text).map((l) => l.k)).toEqual(["c", "c"]);
+  });
+});
+
+describe("captured images and fonts (full-site replay)", () => {
+  const PNG = "iVBORw0KGgo=";
+  const assets = new Map([
+    ["https://cdn.example/a.png", `data:image/png;base64,${PNG}`],
+    ["https://cdn.example/f.woff2", "data:font/woff2;base64,d09GMg=="],
+  ]);
+
+  it("assetMime keeps image and font types only; a font served with another type is still a font", () => {
+    expect(assetMime("image/png", "Image")).toBe("image/png");
+    expect(assetMime("image/svg+xml; charset=utf-8", "Image")).toBe("image/svg+xml");
+    expect(assetMime("font/woff2", "Font")).toBe("font/woff2");
+    expect(assetMime("application/octet-stream", "Font")).toBe("font/woff2");
+    expect(assetMime("text/html", "Image")).toBeNull();
+    expect(assetMime("application/javascript", "Image")).toBeNull();
+    expect(assetMime("image/png", "Script")).toBeNull();
+  });
+
+  it("assetDataUrl builds a data: URL only for an allowed type and real base64 (a recording is untrusted)", () => {
+    expect(assetDataUrl("image/png", PNG)).toBe(`data:image/png;base64,${PNG}`);
+    expect(assetDataUrl("text/html", PNG)).toBeNull();
+    expect(assetDataUrl("image/png", "<script>")).toBeNull();
+    expect(assetDataUrl("image/png;x=<", PNG)).toBeNull();
+    expect(assetDataUrl("image/png", "A".repeat(Math.ceil((MOTION_LIMITS.maxAssetBytes * 4) / 3) + 8))).toBeNull();
+  });
+
+  it("captureAsset hashes the content (same bytes, same hash), and skips one over maxAssetBytes", () => {
+    const a = captureAsset("image/png", PNG);
+    const b = captureAsset("image/png", PNG);
+    if (!("hash" in a) || !("hash" in b)) throw new Error("expected data");
+    expect(a.hash).toBe(b.hash);
+    expect(a.bytes).toBe(8);
+    expect(captureAsset("image/png", PNG, 4)).toEqual({ skip: "size" });
+    expect(MOTION_LIMITS.maxAssetsBytes).toBeGreaterThanOrEqual(MOTION_LIMITS.maxAssetBytes);
+  });
+
+  it("inlineAssetsCss swaps captured url()s for their data: URL and leaves the rest", () => {
+    expect(inlineAssetsCss('a{background:url("https://cdn.example/a.png")} b{background:url(https://cdn.example/b.png)} @font-face{src:url(\'https://cdn.example/f.woff2\')}', assets)).toBe(
+      `a{background:url("data:image/png;base64,${PNG}")} b{background:url(https://cdn.example/b.png)} @font-face{src:url("data:font/woff2;base64,d09GMg==")}`,
+    );
+  });
+
+  it("inlineAssetsAttrs swaps src, srcset candidates, poster, xlink:href and style url()s; other attributes unchanged", () => {
+    expect(inlineAssetsAttrs({ src: "https://cdn.example/a.png", srcset: "https://cdn.example/a.png 1x, https://cdn.example/b.png 2x", style: "background:url(\"https://cdn.example/a.png\")", alt: "https://cdn.example/a.png", href: "https://cdn.example/b.png" }, assets)).toEqual({
+      src: `data:image/png;base64,${PNG}`,
+      srcset: `data:image/png;base64,${PNG} 1x, https://cdn.example/b.png 2x`,
+      style: `background:url("data:image/png;base64,${PNG}")`,
+      alt: "https://cdn.example/a.png",
+      href: "https://cdn.example/b.png",
+    });
+  });
+
+  it("networkUrls lists the http(s) URLs a batch of events refers to (what the worker asks the cache for)", () => {
+    const text = JSON.stringify([{ a: { src: "https://cdn.example/a.png", srcset: "https://cdn.example/b.png 2x, https://cdn.example/c.png 3x" } }, { css: 'x{background:url("https://cdn.example/d.png")}' }, { href: "#frag" }]);
+    expect(networkUrls(text).sort()).toEqual(["https://cdn.example/a.png", "https://cdn.example/b.png", "https://cdn.example/c.png", "https://cdn.example/d.png"]);
+  });
+
+  it("parseMotionText keeps resource lines (k: r)", () => {
+    expect(parseMotionText(JSON.stringify({ ts: 1, tab: 1, k: "r", url: "https://cdn.example/a.png", hash: "1-a", mime: "image/png", data: PNG })).map((l) => l.k)).toEqual(["r"]);
+  });
+});
+
 describe("offline replays (page resources off)", () => {
   it("offlineCss empties network url() and drops network @import", () => {
     expect(offlineCss("a{background:url('https://t.example/p.gif')} b{background:url(data:image/png;base64,AA)} c{fill:url(#g)}")).toBe("a{background:url(\"\")} b{background:url(data:image/png;base64,AA)} c{fill:url(#g)}");
@@ -164,6 +281,7 @@ describe("wire schemas", () => {
     expect(RecordingMotionSchema.safeParse({ type: "recording.motion", recordingId: rid, tabId: 3, events: [{ ts: 1, k: "f", doc: {} }] }).success).toBe(true);
     expect(RecordingMotionSchema.safeParse({ type: "recording.motion", recordingId: rid, tabId: 3, events: [] }).success).toBe(false);
     expect(RecordingMotionSchema.safeParse({ type: "recording.motion", recordingId: rid, tabId: 3, events: [{ ts: 1, k: "q" }] }).success).toBe(false);
+    expect(RecordingMotionSchema.safeParse({ type: "recording.motion", recordingId: rid, tabId: 3, events: [{ ts: 1, k: "c", hash: "h", css: "a{}" }] }).success).toBe(true);
     expect(RecordingMotionSchema.safeParse({ type: "recording.motion", recordingId: "../x", tabId: 3, events: [{ ts: 1, k: "v" }] }).success).toBe(false);
     expect(RecordingMotionSchema.safeParse({ type: "recording.motion", recordingId: rid, tabId: 3, events: Array.from({ length: MOTION_LIMITS.maxEventsPerMessage + 1 }, () => ({ ts: 1, k: "v" })) }).success).toBe(false);
     expect(ExtToBridgeSchema.safeParse({ type: "recording.motionChunk", id: "1", recordingId: rid, chunk: "motion/000001.jsonl.gz" }).success).toBe(true);

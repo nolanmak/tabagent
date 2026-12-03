@@ -309,12 +309,13 @@ describe("#173 motion", () => {
     expect(f.getAttribute("sandbox")).toBe("allow-same-origin");
     expect(f.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(f.srcdoc).toContain("script-src 'none'");
-    // Off by default: no network sources at all.
-    expect(f.srcdoc).not.toContain("https:");
+    // Full-site replay: page resources are on by default (what wasn't captured loads by its URL).
+    expect(f.srcdoc).toContain("img-src data: https: http:");
     expect(qa(el, ".tar-note").some((n) => /motion/i.test(n.textContent ?? ""))).toBe(false);
+    // resources: false keeps every network source out.
     const el2 = host();
-    await mount(el2, { manifest: mManifest, steps, frameUrl, motion: { lines: motionText }, resources: true });
-    expect((q(el2, "iframe") as HTMLIFrameElement).srcdoc).toContain("img-src data: https: http:");
+    await mount(el2, { manifest: mManifest, steps, frameUrl, motion: { lines: motionText }, resources: false });
+    expect((q(el2, "iframe") as HTMLIFrameElement).srcdoc).not.toContain("https:");
     const el3 = host();
     const f403 = (async () => new Response("", { status: 403 })) as unknown as typeof fetch;
     await mount(el3, { manifest: mManifest, steps, frameUrl, manifestUrl: "https://h.example/m.json", fetch: f403 });

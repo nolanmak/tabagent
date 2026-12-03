@@ -8,7 +8,7 @@
 // becomes an inert <script type="text/x-tabagent-inert"> with no content, and placeholders are grey boxes.
 //
 // No imports beyond ./motion (zod-free): bundled into replay-player.js.
-import { CHILDLESS_TAGS, cleanAttrs, cleanText, motionCsp, offlineAttrs, offlineCss, PLACEHOLDER_TAGS, type MotionLine, type MotionRef, type SNode } from "./motion";
+import { assetDataUrl, CHILDLESS_TAGS, cleanAttrs, cleanCss, cleanText, inlineAssetsAttrs, inlineAssetsCss, MOTION_LIMITS, motionCsp, offlineAttrs, offlineCss, PLACEHOLDER_TAGS, type MotionLine, type MotionRef, type SNode } from "./motion";
 
 const NS: Record<string, string> = { svg: "http://www.w3.org/2000/svg", math: "http://www.w3.org/1998/Math/MathML" };
 const XLINK = "http://www.w3.org/1999/xlink";
@@ -16,6 +16,9 @@ const PLACEHOLDER_STYLE = "background:repeating-linear-gradient(45deg,#d1d5db 0 
 /** Marks a grey placeholder in the rebuilt page (tests look for it). */
 export const PLACEHOLDER_ATTR = "data-tabagent-placeholder";
 const VALID_TAG = /^[A-Za-z][A-Za-z0-9._-]*$/;
+/** Marks a `<style>` rebuilt from a stylesheet link's captured text (its value is the text's hash). */
+export const SHEET_ATTR = "data-tabagent-sheet";
+const SHEET_HASH = /^[A-Za-z0-9-]{1,64}$/;
 
 /** Builds and updates one recorded document inside a given Document (the replay iframe's). */
 export class MotionDom {
@@ -27,13 +30,68 @@ export class MotionDom {
   /** `resources: false` (the default) keeps every network URL out of the rebuilt page, not only out of its CSP. */
   constructor(
     private doc: Document,
-    private o: { resources?: boolean } = {},
+    private o: { resources?: boolean; sheets?: ReadonlyMap<string, string>; assets?: ReadonlyMap<string, string> } = {},
   ) {}
+
+  private static none: ReadonlyMap<string, string> = new Map();
+  /** <style> text nodes already cleaned (and inlined). */
+  private cleaned = new WeakSet<Node>();
+  /** Captured images and fonts by recorded URL, as data: URLs. */
+  private get assets(): ReadonlyMap<string, string> {
+    return this.o.assets ?? MotionDom.none;
+  }
+
+  /** CSS as shown: captured resources inlined, then offline when resources are off. */
+  private css(t: string): string {
+    const c = inlineAssetsCss(t, this.assets);
+    return this.o.resources ? c : offlineCss(c);
+  }
+
+  /** Captured text of a stylesheet link (R3 amended), sanitised again; offline when resources are off. */
+  private sheetCss(hash: unknown): string | null {
+    if (typeof hash !== "string" || !SHEET_HASH.test(hash)) return null;
+    const css = this.o.sheets?.get(hash);
+    if (typeof css !== "string") return null;
+    return this.css(cleanCss(css, undefined, MOTION_LIMITS.maxSheetBytes));
+  }
+
+  /** A stylesheet link rebuilt as an inline <style> holding its captured text; keeps the link's media. */
+  private sheetEl(id: number, hash: string, css: string, media: unknown): Element {
+    const st = this.doc.createElement("style");
+    st.setAttribute(SHEET_ATTR, hash);
+    this.sheetMedia(st, media);
+    st.textContent = css;
+    this.nodes.set(id, st);
+    return st;
+  }
+
+  private sheetMedia(el: Element, media: unknown) {
+    const m = typeof media === "string" ? cleanAttrs("style", [["media", media]]).media : undefined;
+    if (m) el.setAttribute("media", m);
+    else el.removeAttribute("media");
+  }
+
+  /** m.ss: a link's text arrived after the link: swap the link for its inline <style>. */
+  private attachSheet(id: number, hash: unknown) {
+    const n = this.nodes.get(id);
+    const css = this.sheetCss(hash);
+    if (!n || n.nodeType !== 1 || css == null) return;
+    const el = n as Element;
+    const tag = el.localName.toLowerCase();
+    if (tag === "style" && el.hasAttribute(SHEET_ATTR)) {
+      el.setAttribute(SHEET_ATTR, hash as string);
+      el.textContent = css;
+      return;
+    }
+    if (tag !== "link") return;
+    const st = this.sheetEl(id, hash as string, css, el.getAttribute("media"));
+    el.parentNode?.replaceChild(st, el);
+  }
 
   /** Text for a text node under `parentTag`: sanitised again, and offline CSS when resources are off. */
   private text(v: string, parentTag?: string): string {
     const t = cleanText(v, { parentTag });
-    return parentTag === "style" && !this.o.resources ? offlineCss(t) : t;
+    return parentTag === "style" ? this.css(t) : t;
   }
 
   /** A full snapshot: replace the document element, then restore window scroll. */
@@ -58,8 +116,12 @@ export class MotionDom {
         for (const c of ev.c ?? []) this.children(c.p, c.c);
         for (const x of ev.x ?? []) {
           const n = this.nodes.get(x.id);
-          if (n && n.nodeType === 3) (n as Text).data = this.text(x.v, (n.parentNode as Element | null)?.localName?.toLowerCase());
+          if (n && n.nodeType === 3) {
+            (n as Text).data = this.text(x.v, (n.parentNode as Element | null)?.localName?.toLowerCase());
+            this.cleaned.add(n);
+          }
         }
+        for (const s of Array.isArray(ev.ss) ? ev.ss : []) if (s && typeof s.id === "number") this.attachSheet(s.id, s.hash);
         return;
       case "i": {
         const el = this.nodes.get(ev.id);
@@ -103,6 +165,10 @@ export class MotionDom {
       const space = s.ns ? NS[s.ns] : undefined;
       let el: Element;
       const lower = tag.toLowerCase();
+      if (lower === "link" && !space) {
+        const css = this.sheetCss(s.ss);
+        if (css != null) return this.sheetEl(s.i, s.ss as string, css, s.a?.media);
+      }
       try {
         el = space ? d.createElementNS(space, VALID_TAG.test(tag) ? tag : "g") : d.createElement(VALID_TAG.test(tag) ? lower : "span");
       } catch {
@@ -145,13 +211,19 @@ export class MotionDom {
 
   /** Re-clean the text of a <style> (CSS urls; offline when resources are off). */
   private styleText(el: Element) {
-    for (const c of Array.from(el.childNodes)) if (c.nodeType === 3) (c as Text).data = this.text((c as Text).data, "style");
+    // Each text node once: cleaning again would drop the large data: URLs captured resources became.
+    for (const c of Array.from(el.childNodes))
+      if (c.nodeType === 3 && !this.cleaned.has(c)) {
+        (c as Text).data = this.text((c as Text).data, "style");
+        this.cleaned.add(c);
+      }
   }
 
   private writeAttrs(el: Element, attrs: Record<string, string>) {
     const tag = el.localName.toLowerCase();
     const cleaned = cleanAttrs(tag, Object.entries(attrs ?? {}).filter(([, v]) => typeof v === "string"));
-    const clean = this.o.resources ? cleaned : offlineAttrs(cleaned);
+    const inlined = inlineAssetsAttrs(cleaned, this.assets);
+    const clean = this.o.resources ? inlined : offlineAttrs(inlined);
     for (const [n, v] of Object.entries(clean)) {
       try {
         if (n.toLowerCase() === "xlink:href") el.setAttributeNS(XLINK, "xlink:href", v);
@@ -172,6 +244,8 @@ export class MotionDom {
     if (!el || el.nodeType !== 1) return;
     const e = el as Element;
     if (e.localName.toLowerCase() === "script") return;
+    // An inlined stylesheet link: only its media can change here.
+    if (e.hasAttribute(SHEET_ATTR)) return this.sheetMedia(e, attrs?.media);
     for (const a of Array.from(e.attributes)) e.removeAttribute(a.name);
     this.writeAttrs(e, attrs && typeof attrs === "object" ? attrs : {});
   }
@@ -234,6 +308,10 @@ export type MotionView =
 /** A motion recording's events by tab, in time order, and the state of one rebuilt document. */
 export class MotionTimeline {
   private byTab = new Map<number, MotionLine[]>();
+  /** Captured stylesheet text by hash, from every `c` line of the recording (any tab, any time). */
+  private sheets = new Map<string, string>();
+  /** Captured images and fonts: recorded URL -> data: URL, from every `r` line of the recording. */
+  private assets = new Map<string, string>();
   private dom: MotionDom | null = null;
   private domDoc: Document | null = null;
   private cur = { tab: NaN, anchor: -1, applied: -1 };
@@ -248,10 +326,28 @@ export class MotionTimeline {
   /** Replace the events (a recording that grew); the shown document is rebuilt on the next seek. */
   set(lines: MotionLine[]) {
     this.byTab.clear();
+    this.sheets.clear();
+    this.assets.clear();
+    const data = new Map<string, string>();
+    const urls: [string, string][] = [];
     for (const l of lines) {
+      if (l.k === "r") {
+        if (typeof l.url === "string" && typeof l.hash === "string") urls.push([l.url, l.hash]);
+        const d = assetDataUrl(l.mime, l.data);
+        if (d && typeof l.hash === "string") data.set(l.hash, d);
+        continue;
+      }
+      if (l.k === "c") {
+        if ("css" in l && typeof l.hash === "string" && typeof l.css === "string") this.sheets.set(l.hash, l.css);
+        continue;
+      }
       let a = this.byTab.get(l.tab);
       if (!a) this.byTab.set(l.tab, (a = []));
       a.push(l);
+    }
+    for (const [url, hash] of urls) {
+      const d = data.get(hash);
+      if (d) this.assets.set(url, d);
     }
     for (const a of this.byTab.values()) a.sort((x, y) => x.ts - y.ts);
     this.cur = { tab: NaN, anchor: -1, applied: -1 };
@@ -301,7 +397,7 @@ export class MotionTimeline {
     if (!doc) return { kind: "dom", w: (a as { w: number }).w, h: (a as { h: number }).h, url: (a as { url: string }).url };
     if (!this.dom || this.domDoc !== doc || this.domRes !== this.resources || this.cur.tab !== tab || this.cur.anchor !== anchor || this.cur.applied > target) {
       this.domRes = this.resources;
-      this.dom = new MotionDom(doc, { resources: this.resources });
+      this.dom = new MotionDom(doc, { resources: this.resources, sheets: this.sheets, assets: this.assets });
       this.domDoc = doc;
       this.dom.full(a as Extract<MotionLine, { k: "f" }>);
       this.cur = { tab, anchor, applied: anchor };

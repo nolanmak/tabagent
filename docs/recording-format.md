@@ -124,7 +124,7 @@ replay.zip         S3 only: the whole directory zipped, for the Replay page's Im
 `stepCount`, `frameCount`, `bytes` (`frames`, `steps`, `motion`, `total`), and `motion` once the recording holds
 motion: `chunks` (the files are `motion/000001.jsonl.gz` up to that number), `events`, `bytes` (compressed, on
 disk) and `capped` (`size`: the recording reached its motion cap, `replay.motionMaxMB`, default 50 MB; later
-motion was not kept).
+motion was not kept), and `sheetsSkipped` (stylesheets whose text was over the size caps; they replay as links).
 
 ### steps.jsonl
 
@@ -154,17 +154,20 @@ ms), `tab` (the Chrome tab id, as in `steps.jsonl`) and `k`, the kind:
 | `k` | Fields | Meaning |
 |---|---|---|
 | `f` | `url`, `w`, `h`, `sx`, `sy`, `doc` | Full snapshot: at the start, after every navigation, and after any gap (the bridge was away). `url` is origin + path. `doc` is the document as a node tree. Replay from the last `f` of a tab. |
-| `m` | `c`, `a`, `x` | Mutations batched over 250 ms. `c`: new child lists `{p, c}` (each child an existing node id or a new node). `a`: replaced attribute sets `{id, a}`. `x`: new text `{id, v}`. |
+| `m` | `c`, `a`, `x`, `ss` | Mutations batched over 250 ms. `c`: new child lists `{p, c}` (each child an existing node id or a new node). `a`: replaced attribute sets `{id, a}`. `x`: new text `{id, v}`. `ss`: stylesheet links whose captured text is now known `{id, hash}` (see `c`). |
 | `i` | `id`, `v`, `ch`, `si` | A form field's value, checked state or selected index (read every 250 ms, so programmatic changes count). |
 | `s` | `id`, `x`, `y` | Scroll of an element, or of the window when `id` is the document's. |
 | `v` | `w`, `h` | The viewport changed size. |
 | `n` | `reason`, `url` | A page that is never recorded (`denylisted`, `vault`, `hard-denied`); `url` is its origin. Nothing of it is in the file. |
 | `x` | `reason` | Motion stopped for this tab: `rate` (the page changed too fast), `size` (the recording's cap) or `error`. The recording carries on with steps; show frames from here. |
+| `c` | `hash`, `css`, `url`, `skip` | An external stylesheet's text, captured at record time so a replay is styled without loading anything: `css` with every `url()` and `@import` made absolute against the sheet's own URL (query strings removed, same cleaning as other CSS), keyed by `hash` and stored once per recording. `url` is the sheet's origin + path. A stylesheet `<link>` node whose text is known has `ss` (the hash); one whose text came later (it loaded later, or was cross-origin and read through the debugger) is named in an `m` line's `ss` list `{id, hash}`. Players replace such a link with a `<style>` holding the text; look the hash up across the whole recording, not only after the line. `skip: "size"` (no `css`): the sheet was over 2 MB, or the recording already held 8 MB of sheets; the link stays a link. Older recordings have no `c` lines. |
+| `r` | `url`, `hash`, `mime`, `data` | An image or font the browser had already downloaded, read from its cache at record time (nothing is fetched again), so a replay shows it without loading anything. `url` is its recorded URL (origin + path), exactly as it appears in `src`, `srcset`, `poster`, `xlink:href` and CSS `url()`s; players replace that URL with a `data:` URL. `mime` (an image or font type) and `data` (base64) come only on the first line of each `hash`; later URLs with the same bytes just name it. Look the hash up across the whole recording. Only URLs that recorded content refers to are read, so images inside masked elements are never captured. A resource over 2 MB, past 30 MB per recording, or not in the cache has no line and loads by its URL when page resources are on. |
 
 **Nodes.** `{i, t, n, ns, a, x, c, sh, v, ch, si, p, sx, sy}`: `i` id (unique per tab and document), `t` node type (1
 element, 3 text, 8 comment, 9 document, 10 doctype, 11 shadow root), `n` tag or doctype name, `ns` `svg`/`math`, `a`
 attributes, `x` text, `c` children, `sh` an open shadow root, `v`/`ch`/`si` form state, `p` a placeholder (`iframe`,
-`canvas`, `video`, `audio`, `object`, `embed`: shown as a grey box, content never recorded), `sx`/`sy` element scroll.
+`canvas`, `video`, `audio`, `object`, `embed`: shown as a grey box, content never recorded), `sx`/`sy` element scroll,
+`ss` on a stylesheet `<link>`: the `hash` of its captured text (a `c` line).
 
 **What is never in a motion file** (masking happens in the tab, before anything is sent):
 
@@ -233,7 +236,7 @@ Find the file in an installed package with `node -p "require.resolve('@nolmak/ta
 | `css` | Replace the bundled styles inside the shadow root. |
 | `fetch` | A `fetch` to use instead of the global one. |
 | `motion` | Motion playback, when the manifest has `motion`: `{ url: (name) => string }` gives the URL of a chunk, `name` being `motion/000001.jsonl.gz` (default: next to `manifestUrl`, like frames; pass this for presigned URLs). Or `{ lines }` with the chunk texts already fetched. `false` shows steps only. |
-| `resources` | Let the rebuilt page load its images, styles and fonts from the recorded site (default `false`: every network URL is removed from the rebuilt page, and only inline styles and `data:` images remain). A recorded page can plant URLs (beacons, path-only GET actions) that would fire with the viewer's cookies on every watch, so turn it on only for recordings you trust; query strings were never recorded. |
+| `resources` | Let the rebuilt page load what wasn't captured at record time (images, fonts, sheets) from the recorded site by URL. Default `true` (full-site replay): a recorded page can plant URLs (beacons, path-only GET actions) that fire with the viewer's cookies when watched, a risk the project accepts for complete replays. Pass `false` for recordings you don't trust: every network URL is removed from the rebuilt page and only inline styles and `data:` URLs remain (captured styles, images and fonts still show). Query strings were never recorded. |
 
 The controller has `seek(index)`, `next()`, `prev()`, `nextAction()`, `play()`, `pause()`, `setSpeed(1|2|4)`,
 `destroy()`, and the read-only `manifest`, `steps`, `index`, `playing`, `speed`. `TabAgentReplay.version` is the

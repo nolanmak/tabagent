@@ -23,7 +23,11 @@ const MOTION = schema("recording-motion.schema.json");
 /** #173: one event of every kind, with every field the recorder writes. */
 const MOTION_EVENTS = (t0: number): MotionEvent[] => [
   { ts: t0 + 1, k: "f", url: "https://shop.example/cart", w: 1280, h: 720, sx: 0, sy: 40, doc: { i: 1, t: 9, c: [{ i: 2, t: 1, n: "html" }] } },
-  { ts: t0 + 2, k: "m", c: [{ p: 2, c: [3, { i: 4, t: 3, x: "hi" }] }], a: [{ id: 2, a: { lang: "en" } }], x: [{ id: 4, v: "hello" }] },
+  { ts: t0 + 2, k: "m", c: [{ p: 2, c: [3, { i: 4, t: 3, x: "hi" }] }], a: [{ id: 2, a: { lang: "en" } }], x: [{ id: 4, v: "hello" }], ss: [{ id: 3, hash: "1x-abc" }] },
+  { ts: t0 + 2, k: "c", hash: "1x-abc", css: "body{margin:0}", url: "https://cdn.example/site.css" },
+  { ts: t0 + 2, k: "c", skip: "size", url: "https://cdn.example/huge.css" },
+  { ts: t0 + 2, k: "r", url: "https://cdn.example/a.png", hash: "8-png", mime: "image/png", data: "iVBORw0KGgo=" },
+  { ts: t0 + 2, k: "r", url: "https://cdn.example/copy.png", hash: "8-png" },
   { ts: t0 + 3, k: "i", id: 5, v: "•••" },
   { ts: t0 + 3, k: "i", id: 6, ch: true },
   { ts: t0 + 3, k: "i", id: 7, si: 2 },

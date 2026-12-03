@@ -27,13 +27,40 @@
         "s",
         "v",
         "n",
-        "x"
+        "x",
+        "c",
+        "r"
       ],
-      "description": "f full snapshot, m mutations, i input value, s scroll, v viewport, n not recorded, x motion stopped."
+      "description": "f full snapshot, m mutations, i input value, s scroll, v viewport, n not recorded, x motion stopped, c stylesheet text, r image or font."
     },
     "url": {
       "type": "string",
-      "description": "f: page URL, origin + path. n: origin only."
+      "description": "f: page URL, origin + path. n: origin only. c: the stylesheet's URL, origin + path. r: the resource's recorded URL (origin + path), as it appears in attributes and CSS."
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{1,64}$",
+      "description": "c: hash of the stylesheet text; nodes (ss) and m.ss refer to it. r: hash of the resource's content. Each text or content is stored once per recording."
+    },
+    "mime": {
+      "type": "string",
+      "description": "r: the resource's type (an image or font type), on the first line of its hash."
+    },
+    "data": {
+      "type": "string",
+      "description": "r: the resource's bytes, base64, on the first line of its hash (read from the browser's cache at record time)."
+    },
+    "css": {
+      "type": "string",
+      "description": "c: an external stylesheet's text captured at record time, url()s absolute (query strings removed)."
+    },
+    "skip": {
+      "enum": ["size"],
+      "description": "c: the stylesheet was over the size caps and has no text here; its link replays as before."
+    },
+    "ss": {
+      "type": "array",
+      "description": "m: stylesheet links whose text arrived late, {id, hash}."
     },
     "w": {
       "type": "integer",
