@@ -2,7 +2,7 @@
 // permission gate, the kill switch, the badge and the UI API together.
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
 import { buildIdOf, EXTENSION_RELOAD_FEATURE } from "@tabagent/protocol";
-import { BROWSERS_FEATURE, BrowsersListSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
+import { BROWSER_SWITCH_FEATURE, BrowserSwitchAskSchema, BROWSERS_FEATURE, BrowsersListSchema, SessionReleaseSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
 import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
@@ -29,7 +29,7 @@ import { CdpDriver, disposeDrivers, driverFor, peekDriver } from "./driver";
 import { getDownload } from "./downloads";
 import { extraHandlers, fireKilled } from "./handlerRegistry";
 import { broadcast, feedAll, feedPush } from "./feed";
-import { answerPrompt, authorize, clearGrants, holdApproval, onPrompt, pendingPrompts, prompts } from "./permissions";
+import { answerPrompt, authorize, clearGrants, holdApproval, onPrompt, pendingPrompts, prompts, requireSwitch } from "./permissions";
 import type { PromptInfo } from "./prompts";
 import { policyPrecheck } from "./handlers/policy";
 import { mirrorMessage, onBridgeAnswer } from "../pure/promptMirror";
@@ -54,7 +54,10 @@ import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCapture
 const VERSION = chrome.runtime.getManifest().version;
 /** #224: set at build time in version_name; `tabagent extension version` shows it. */
 const BUILD_ID = buildIdOf(chrome.runtime.getManifest().version_name);
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, BROWSER_SWITCH_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
+/** #248: feed ids for profile-switch entries, apart from the router's own sequence. */
+const SWITCH_FEED_BASE = 1_000_000_000;
+let switchFeedSeq = 0;
 
 // ---------------------------------------------------------------------------
 // Multi-profile (docs/specs/multi-profile.md): this Chrome profile's identity to the bridge
@@ -254,6 +257,39 @@ function onBridgeMessage(msg: any) {
       activity = activityReducer(activity, { forget: msg.sessionId });
       endSession(msg.sessionId).catch(() => {});
       break;
+    case "session.release": {
+      // #248: the session moved to another Chrome profile. Drop its tabs here (ownership only: they stay open).
+      const r = SessionReleaseSchema.safeParse(msg);
+      if (!r.success) break;
+      liveSessionEnded(r.data.sessionId);
+      void sessionRecordingEnded(r.data.sessionId);
+      void screencasts.onSessionEnded(r.data.sessionId);
+      activity = activityReducer(activity, { forget: r.data.sessionId });
+      endSession(r.data.sessionId, "keep").catch(() => {});
+      break;
+    }
+    case "browser.switch.ask": {
+      // #248 (MP3a): a session wants to move into this profile. Ask here (YOLO here: no prompt), and show
+      // the decision in the activity feed either way, so a promptless YOLO switch is still visible. The entry
+      // records the approval; the bridge may still refuse a stale one (the session moved meanwhile).
+      const r = BrowserSwitchAskSchema.safeParse(msg);
+      if (!r.success) break;
+      const a = r.data;
+      const ts = Date.now();
+      const entry = (status: "ok" | "denied" | "error", decision: string, errorCode?: string) =>
+        feedPush({ id: SWITCH_FEED_BASE + ++switchFeedSeq, ts, sessionId: a.session.id, label: a.session.label, tool: "browsers", action: "switch", origin: null, params: { from: a.from.name, to: a.to.name, decision }, status, ...(errorCode ? { errorCode } : {}), ms: Date.now() - ts });
+      requireSwitch(a.session, a.from.name, a.to.name)
+        .then((approvedBy) => {
+          entry("ok", approvedBy === "yolo" ? "allowed by YOLO" : "approved");
+          bridge.send({ type: "browser.switch.answer", id: a.id, ok: true, approvedBy });
+        })
+        .catch((e) => {
+          const error = e instanceof TabAgentError ? e.toJSON() : { code: "INTERNAL" as const, message: String((e as Error)?.message ?? e).slice(0, 300) };
+          entry(error.code === "PERMISSION_DENIED" ? "denied" : "error", "not approved", error.code);
+          bridge.send({ type: "browser.switch.answer", id: a.id, ok: false, error });
+        });
+      break;
+    }
     case "files.resolved":
       onFilesResolved(msg);
       break;
@@ -731,7 +767,7 @@ function promptEventData(p: PromptInfo) {
     category: p.sensitive?.category,
     tool: p.tool,
     // Denylist requests carry their diff and redacted reason in the command audit.
-    ...(p.sensitive?.category === "p" && p.tool !== "policy.denylist_change" ? { summary: p.summary } : {}),
+    ...((p.sensitive?.category === "p" && p.tool !== "policy.denylist_change") || p.sensitive?.category === "s" ? { summary: p.summary } : {}),
   };
 }
 

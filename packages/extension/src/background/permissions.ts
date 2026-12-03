@@ -175,7 +175,27 @@ export async function requireSite(meta: SessionMeta, url: string, level: Level, 
   await authorize({ meta, url, level, tool, summary, reasons: [] });
 }
 
-const CATS = new Set(["a", "b", "c", "d", "e", "f", "g", "p", "r"]);
+/**
+ * #248 (multi-profile MP3a): may this session move into this Chrome profile from `fromName`? Asked in this
+ * profile's panel every time (Deny / Allow once); YOLO here lets it through without a prompt. Throws
+ * PERMISSION_DENIED, PROMPT_TIMEOUT or KILLED; resolves with who approved it.
+ */
+export async function requireSwitch(meta: SessionMeta | GateRequest["meta"], fromName: string, toName: string): Promise<"owner" | "yolo"> {
+  let asked = false;
+  await authorize({
+    meta,
+    url: "",
+    level: null,
+    sensitive: "s",
+    tool: "browsers",
+    summary: `move from "${fromName}" to "${toName}"`,
+    reasons: [`It leaves "${fromName}" and acts with the accounts signed in here`],
+    onDecision: () => (asked = true),
+  });
+  return asked ? "owner" : "yolo";
+}
+
+const CATS = new Set(["a", "b", "c", "d", "e", "f", "g", "p", "r", "s"]);
 
 export interface SensitiveOpts {
   tabId?: number;

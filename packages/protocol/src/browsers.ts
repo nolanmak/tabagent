@@ -4,6 +4,8 @@ import { z } from "zod";
 
 /** Both sides advertise this before any browsers.* / browser.* message is sent (MP9). */
 export const BROWSERS_FEATURE = "browsers";
+/** #248: the extension can ask its owner to take a session from another profile (browser.switch.ask). */
+export const BROWSER_SWITCH_FEATURE = "browsers.switch";
 
 /** A hello without browserId is a legacy browser: "legacy-" + extension id (MP6). */
 export const LEGACY_BROWSER_PREFIX = "legacy-";

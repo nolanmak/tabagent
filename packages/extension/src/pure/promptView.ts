@@ -33,14 +33,14 @@ export function promptDetail(p: PromptLike): string {
     return p.level === "read" ? "It will be able to see page content." : p.level === "act" ? "It will be able to click, type and navigate on this site." : "It will be able to run scripts and read cookies and storage on this site.";
   }
   if (!p.sensitive) return `on ${p.origin}`;
-  // Policy changes are not tied to the tab's page; the summary names the site.
-  return p.sensitive.category === "p" ? p.sensitive.description : `${p.sensitive.description} · on ${p.origin}`;
+  // Policy changes and profile switches (#248) are not tied to the tab's page; the summary names the site or profiles.
+  return p.sensitive.category === "p" || p.sensitive.category === "s" ? p.sensitive.description : `${p.sensitive.description} · on ${p.origin}`;
 }
 
-/** No "Always": tab takeover, policy changes, workflow repairs and sign-ups are asked every time. */
+/** No "Always": tab takeover, policy changes, workflow repairs, profile switches and sign-ups are asked every time. */
 function oneShot(p: PromptLike): boolean {
   const c = p.sensitive?.category;
-  return p.kind === "attach" || c === "f" || c === "p" || c === "r" || !!p.auth?.signup;
+  return p.kind === "attach" || c === "f" || c === "p" || c === "r" || c === "s" || !!p.auth?.signup;
 }
 
 export function alwaysLabel(p: PromptLike): string | undefined {

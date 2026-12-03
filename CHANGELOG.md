@@ -5,6 +5,17 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Switch a session to another Chrome profile, with your approval (#248)
+
+- `browsers {action: "switch", profile}` moves the agent's session to another connected Chrome profile. You
+  approve it in that profile's side panel ("<agent> wants to move from "work" to "home"", Deny / Allow once);
+  YOLO there skips the prompt, like other risky actions. Each move is audited as `browser.switch` and shown in
+  the target profile's activity feed. Denied or unanswered: the session stays where it was.
+- The old profile keeps the session's tabs open but drops their ownership.
+- `tabs` naming another profile now points at the switch instead of only "start a new session". Helper
+  subagents that share their parent's MCP session can now reach a second profile.
+- The core tool budget is 2350 tokens (was 2300) for the switch's two parameters.
+
 ### Clear one site's data, to get out of a stuck sign-in (#249)
 
 - New `site.clear_data {url?, types?, reload?}` in the default `core` profile, so Claude Code and Codex

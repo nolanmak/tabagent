@@ -1,7 +1,8 @@
 # Spec: several Chrome profiles on one bridge
 
 Status: implementation spec, 2026-11-30. Decisions D1-D5 are owner-approved; MP-numbered items are the
-implementation choices that follow from them.
+implementation choices that follow from them. Amended 2026-12-03 (#248): D2 and MP3 allow an explicit,
+owner-approved profile switch (MP3a).
 
 ## Problem
 
@@ -24,7 +25,8 @@ to whom.
   (each profile has its own storage, so each profile has its own id). Legacy extensions have none (MP6).
 - **Connection**: the live WebSocket of a browser. A browser has at most one current connection.
 - **Name**: the human label of a browser (D1). Not unique, not an identifier.
-- **Binding**: the browser a session's calls go to, fixed for the session's lifetime (D2).
+- **Binding**: the browser a session's calls go to. It changes only by an approved switch (MP3a); otherwise it
+  is fixed for the session's lifetime (D2).
 - **Default browser**: where an unbound session goes when it names no profile (D2).
 - **First connected**: among the browsers connected right now, the one whose connection is oldest. A browser
   that reconnects by replacing its own socket keeps its place; one that fully disconnected and came back goes last.
@@ -37,7 +39,7 @@ to whom.
 | # | Decision | Why |
 |---|---|---|
 | D1 | One bridge, many browsers. Each profile's extension pairs separately with its own single-use pairing code (the existing flow, once per profile). Each connection is a browser with a stable `browserId` and a display `name`: a label the user typed in the side panel, else the profile's signed-in email via `chrome.identity.getProfileUserInfo` when available, else `Profile <first 8 of browserId>` (#227 put the label first: the email is now asked for at pairing and must not override an explicit label). | One daemon, one port, one config and one audit log stay simple to run; per-profile pairing keeps a profile the user never paired from being driven. A stable id (not the name) lets the bridge survive renames and service-worker restarts. |
-| D2 | Agents choose. A new tool `browsers` lists `id, name, connected, isDefault, tabCount`. `tabs` (any action, typically `new`) and the start of a session accept an optional `profile` (name or id). With no profile, the session uses the default browser: the owner-set default (side panel or `tabagent profiles default <name>`), else the first connected browser. A session is bound to one browser for its lifetime; every call routes to that browser's socket. If the bound browser disconnects, calls fail with a clear error; there is no fallback to another profile. | An agent working in "work" must never silently continue in "personal" (other cookies, other accounts). Binding once and failing loudly is the only safe behavior. |
+| D2 | Agents choose. A new tool `browsers` lists `id, name, connected, isDefault, tabCount`. `tabs` (any action, typically `new`) and the start of a session accept an optional `profile` (name or id). With no profile, the session uses the default browser: the owner-set default (side panel or `tabagent profiles default <name>`), else the first connected browser. A session is bound to one browser; every call routes to that browser's socket. If the bound browser disconnects, calls fail with a clear error; there is no fallback to another profile. **Amendment (#248):** the binding changes only when the agent asks for it explicitly (`browsers {action: "switch", profile}`) and the owner approves it in the target profile's side panel, or YOLO is on there (MP3a). | An agent working in "work" must never silently continue in "personal" (other cookies, other accounts). Binding once and failing loudly is the only safe *implicit* behavior. The amendment keeps that guarantee: a switch is never implicit (no fallback, no default, no `tabs {profile}` side effect), the owner sees and approves each one in the profile being entered, and each is audited. Without it, a session that needed a second profile was stuck, and helper subagents sharing their parent's `tabagent mcp` process (one session) could not use another profile at all. |
 | D3 | Tab ids are namespaced per browser: the bridge keys anything tab-scoped by `(browserId, tabId)`. Tool input and output keep plain numeric `tabId`s, which always mean "in this session's browser". | Chrome tab ids are per profile process and collide across profiles. Agents keep the simple numbers they already use. |
 | D4 | Auth, the vault (Bitwarden) and the denylist stay global in v1. Every audit line records `browserId` and `browserName` when the call or event is tied to a browser. | One vault login and one denylist are what the owner runs today; per-profile versions are a later choice. The audit must say which profile acted. |
 | D5 | UI: the side panel shows the profile name (on the Agents panel and on session rows) when more than one browser is connected; `tabagent status` lists every connected browser. With one profile everything looks and behaves exactly as today. | Names are noise with one profile and essential with two. |
@@ -62,10 +64,42 @@ to whom.
   3. the default browser.
 
   Once bound, a `tabs` call whose `profile` resolves to a different browser fails with `BAD_REQUEST`
-  ("session is bound to <name>; start a new session to use <other>"). Passing the bound browser again is fine.
+  ("This session is bound to <name>; to use <other>, call browsers {action: "switch", profile: <other>} first").
+  It never switches by itself (MP3a). Passing the bound browser again is fine.
   *Why `browser` for the header and flag:* `--profile`, `?profile=` and `TABAGENT_PROFILE` already select MCP
   tool profiles (core, forms, ...); reusing the word there would break existing setups. The tool param stays
   `profile` (D2), because that is the word agents and users use for a Chrome profile.
+- **MP3a. Switching profiles (#248, amends D2/MP3).** `browsers {action: "switch", profile}` (bridge-handled;
+  `action` defaults to `list`):
+  1. `profile` is required (1-100 characters, else `BAD_REQUEST`) and resolves by MP4 (`NOT_FOUND` / `BAD_REQUEST`).
+  2. Already bound to it: a no-op, `{switched: false}`; nothing is asked.
+  3. The target is not connected (after waiting `extWaitMs`): `NO_EXTENSION` naming it; the session stays put.
+     The binding is read after this wait, so a session another call bound meanwhile is asked (step 5), never
+     moved silently.
+  4. Not bound yet: it binds to the target with no prompt (there is no identity to leave; the same choice as
+     `tabs {profile}`), `{switched: true, from: null}`.
+  5. Otherwise the bridge sends `browser.switch.ask` to the **target** browser only. Its extension gates it as
+     sensitive category `s` ("Move an agent into this Chrome profile, with its accounts and sign-ins"): a prompt
+     in that profile's panel, `<agent> wants to move from "<A>" to "<B>"`, with Deny / Allow once only (no
+     Always; nothing is stored). The prompt is mirrored like any other, so `tabagent approve` and the phone
+     page can answer it. YOLO in the target profile lets it through with no prompt, the same rule as other
+     risky actions such as `downloads.start` (#234); developer mode does not. The kill switch refuses it
+     (`KILLED`). Either way the target's activity feed shows a `browsers switch` entry, so a YOLO switch is
+     still visible. The entry records the decision; the bridge can still refuse a stale approval (step 7). A
+     target extension without the `browsers.switch` feature gets `UNSUPPORTED`, and so does a connected source
+     extension without it (it could not release the session's tabs); neither is asked.
+  6. Deny: `PERMISSION_DENIED`; no answer within the prompt timeout: `PROMPT_TIMEOUT` (the bridge also gives up
+     after the prompt timeout plus 15 s); the target disconnects meanwhile: `NO_EXTENSION`. In every case the
+     session stays bound to A.
+  7. Approved: the binding moves to B, the session's download claims are dropped (ids are per profile), A gets
+     `session.release` and drops the session's tab ownership (its tabs stay open; the group is marked done as
+     on session end with "keep"); an offline A gets it when it reconnects (held while the bridge runs). A result
+     from A that lands after the move does not re-add download claims. `browsers.list` is pushed, and the bridge audits `browser.switch {from,
+     fromName, to, toName, session, approvedBy: "owner" | "yolo"}`. The result is `{browsers, bound, switched:
+     true, from}`. If the session ended or was moved while waiting, nothing changes (`BAD_REQUEST`).
+  The prompt is shown in the target profile only: that is the identity being entered, and its owner settings
+  (YOLO, kill switch) are the ones that apply. An owner allowlist of profile pairs that switch without asking was
+  considered and left out; YOLO covers the unattended case.
 - **MP4. Resolving `profile`.** Exact `browserId`, then a unique `browserId` prefix of 4+ characters, then a
   case-insensitive exact name. No match: `NOT_FOUND` listing the known names. Several matches: `BAD_REQUEST`
   listing the matching ids. Known-but-disconnected browsers resolve (so the error says "not connected", not
@@ -135,7 +169,9 @@ to whom.
 - **MP13. Tool budget.** The `core` tools/list budget (#30) goes from 2000 to 2100 tokens: `browsers` must be in
   `core` for D2 (agents choose), and `core` was already at about 1990. The additions are kept minimal (a short
   `browsers` description, `profile` described once in the `tabs` description, no length keywords in the
-  schema; the bridge checks the 1-100 character length).
+  schema; the bridge checks the 1-100 character length). It later rose to 2200 for `act.upload` and
+  `downloads.start`, to 2300 for `site.clear_data` (#249), and to 2350 for MP3a (#248): `browsers` gained `action` and `profile` (no per-param
+  descriptions, no length keywords) and one sentence of description; `core` was at 2320 with it.
 
 ## Protocol changes (`packages/protocol`)
 
@@ -153,12 +189,21 @@ Bridge to extension (only to sockets that advertised `browsers`):
   disconnects, renames or the default changes.
 - `BrowserInfo = {id, name, connected, isDefault, tabCount: number | null}`.
 
-Constants: `BROWSERS_FEATURE = "browsers"`, `LEGACY_BROWSER_PREFIX = "legacy-"`.
+- `browser.switch.answer {id, ok, approvedBy?: "owner" | "yolo", error?}` (#248): the answer to `browser.switch.ask`.
+  Accepted only from the socket that was asked.
+
+Bridge to extension, #248 (only to sockets that advertised `browsers.switch`):
+
+- `browser.switch.ask {id, session: SessionMeta, from: {id, name}, to: {id, name}}`: ask this profile's owner.
+- `session.release {sessionId}`: the session moved away; drop its tabs' ownership, keep the tabs open.
+
+Constants: `BROWSERS_FEATURE = "browsers"`, `BROWSER_SWITCH_FEATURE = "browsers.switch"`, `LEGACY_BROWSER_PREFIX = "legacy-"`.
 
 Tool registry:
 
-- `browsers` (group `session`, handledBy `bridge`, level `none`, profiles `core`): no params; result
-  `{browsers: BrowserInfo[], bound: browserId | null}` where `bound` is the calling session's binding.
+- `browsers` (group `session`, handledBy `bridge`, level `none`, profiles `core`): params `{action?: "list" |
+  "switch", profile?: string}` (#248, MP3a); result `{browsers: BrowserInfo[], bound: browserId | null, switched?,
+  from?}` where `bound` is the calling session's binding.
 - `tabs` gains optional `profile: string` (a name or id; the bridge refuses empty or over 100 characters with
   `BAD_REQUEST`). The `tabs` description says "profile: a Chrome profile from browsers" (MP13).
 
@@ -219,7 +264,7 @@ result is matched by command id and socket. A slow or dead browser only holds up
 `Caller` gains `browser?: {id, name}`. Tool records (`record`, `minimal`) of a call that went to, or is bound to,
 a browser, and events an extension sends (prompt, decision, killed, session.ended, ...), get `browserId` and
 `browserName`. Connection events are audited: `browser.connected`, `browser.disconnected`,
-`browser.duplicate` (MP7), `browser.default` (MP5), `browser.rebind` (MP6a).
+`browser.duplicate` (MP7), `browser.default` (MP5), `browser.rebind` (MP6a), `browser.switch` (MP3a).
 
 ## CLI and REST
 
@@ -255,7 +300,8 @@ a browser, and events an extension sends (prompt, decision, killed, session.ende
 | Bound browser reloads (same id) | Hand-over as today, per browser; sessions stay bound. |
 | `profile` names an unknown browser | `NOT_FOUND` listing names. |
 | `profile` is ambiguous (two profiles named the same) | `BAD_REQUEST` listing ids; use the id. |
-| `tabs` with another `profile` after binding | `BAD_REQUEST`; start a new session. |
+| `tabs` with another `profile` after binding | `BAD_REQUEST` pointing at `browsers {action: "switch"}`; it never switches by itself. |
+| `browsers` switch denied, unanswered, or the target leaves | `PERMISSION_DENIED` / `PROMPT_TIMEOUT` / `NO_EXTENSION`; the session stays in its profile (MP3a). |
 | Default set but offline | `NO_EXTENSION` naming it after `extWaitMs` (MP5). |
 | Legacy extension | MP6; it is one more browser named `Chrome`. |
 | Legacy profile reloads with a new build | MP6a: its sessions move to the new entry as soon as that is unambiguous (on connect or a default change, else at their next call); otherwise `NO_EXTENSION` naming the connected profiles and the fix. The stale `Chrome` entry leaves the list after 10 minutes. |
@@ -274,7 +320,8 @@ extension generates its `browserId` on the next connect and keeps its secret. Ol
 
 ## Non-goals (v1)
 
-Per-profile vaults, denylists or tokens; sessions that span profiles; syncing state between profiles; per-browser
+Per-profile vaults, denylists or tokens; sessions that span profiles (a session is in one profile at a time,
+even across an MP3a switch); syncing state between profiles; per-browser
 bridge secrets; choosing the profile for the side panel's own UI actions beyond "Make default".
 
 ## Test plan

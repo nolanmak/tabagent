@@ -80,7 +80,7 @@ Stuck half signed in (every page redirects to the same step, logout does nothing
 
 - The user may have more than one Chrome profile connected (say "work" and "personal"). `browsers` lists them: `id`, `name` (often the account email), `connected`, `isDefault`, `tabCount`, and `bound`, the one your session uses.
 - Pick one with your first tab: `tabs {action: "new", url, profile: "work"}` (a name or an id). Without `profile` you get the user's default. Ask the user which profile when the task depends on an account and it is unclear.
-- Your session stays in that profile for its whole life; tab ids are only valid there. A `profile` naming another one fails: finish, `session.end`, and start again to switch. `NO_EXTENSION` naming a profile means it closed; tell the user, never carry on in another profile.
+- Your session stays in that profile; tab ids are only valid there. A `profile` naming another one fails. To move, call `browsers {action: "switch", profile: "personal"}`: the user approves it in that profile's side panel (no prompt in YOLO), your tabs in the old profile stay open but are no longer yours, and you start with no tabs. On `PERMISSION_DENIED` or `PROMPT_TIMEOUT` you stay where you were; tell the user, do not retry in a loop. `NO_EXTENSION` naming a profile means it closed; tell the user, never carry on in another profile.
 
 ## Tool profiles
 
