@@ -178,7 +178,7 @@ export function joinSessionsByPid(agents: Pick<AgentBase, "id" | "pid" | "starte
 
 /**
  * An agent with its link (null: not linked) and the route the bridge would pick now (AD6). `joined` (#237) is the
- * session found by process ancestry: it shows the agent's tabs but does not link it (no inbox, routes unchanged).
+ * session found by process ancestry or Codex tool timing: it shows the agent's tabs but does not link it (no inbox, routes unchanged).
  * A link's own session wins over it. `browserOf` names the Chrome profile that session is bound to.
  */
 export function toAgent(a: AgentBase, link: AgentLink | null = null, joined?: string, browserOf?: BrowserOf): Agent {
@@ -203,7 +203,7 @@ export function toAgent(a: AgentBase, link: AgentLink | null = null, joined?: st
 
 /**
  * Merge per-source lists: unique ids, newest first (stable for ties). `linkOf` marks linked agents; `sessionOf`
- * (#237) gives an agent its session by process ancestry.
+ * gives an agent its session by process ancestry or Codex tool timing.
  */
 export function mergeAgents(lists: AgentBase[][], linkOf: LinkOf = () => null, sessionOf: SessionOf = () => undefined, browserOf?: BrowserOf): Agent[] {
   const seen = new Set<string>();

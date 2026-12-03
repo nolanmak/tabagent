@@ -1,6 +1,7 @@
 // Discovery I/O (spec §5): `claude agents --json` and the Codex app-server. Decisions live in discovery.ts.
 import { execFile } from "node:child_process";
 import type { Agent, AgentSources } from "@tabagent/protocol";
+import { CodexSessionJoin } from "./codex-session-join";
 import { RolloutFinder } from "./codex-transcript";
 import { CodexRpc, defaultCodexSocket, loadedThreadIds, readThread } from "./codex";
 import { codexThreadToAgent, joinSessionsByPid, mergeAgents, parseAgentId, parseClaudeAgents, toAgent, type AgentBase, type BrowserOf, type LinkOf, type SessionProcs } from "./discovery";
@@ -29,6 +30,7 @@ export interface DiscoveryOpts {
   claudeSessionsDir?: string;
   /** #201: Codex home, for thread rollouts (chat history); default $CODEX_HOME, else ~/.codex. */
   codexHome?: string;
+  log?: (message: string) => void;
 }
 
 export interface AgentList {
@@ -63,6 +65,7 @@ export class AgentDiscovery {
   private titles: TitleReader;
   private remote: RemoteControlReader;
   private rollouts: RolloutFinder;
+  readonly codexSessions: CodexSessionJoin;
 
   constructor(o: DiscoveryOpts = {}) {
     this.claudeBin = o.claudeBin ?? defaultClaudeBin();
@@ -77,6 +80,7 @@ export class AgentDiscovery {
     this.titles = new TitleReader({ projectsDir: o.claudeProjectsDir });
     this.remote = new RemoteControlReader({ sessionsDir: o.claudeSessionsDir });
     this.rollouts = new RolloutFinder({ codexHome: o.codexHome });
+    this.codexSessions = new CodexSessionJoin(this.rollouts, this.now, o.log ?? (() => {}));
   }
 
   /**
@@ -125,9 +129,15 @@ export class AgentDiscovery {
     return this.linked(await this.sourcesFresh());
   }
 
-  private linked(l: SourceLists): AgentList {
-    const join = joinSessionsByPid(l.lists.flat(), this.sessionProcs());
-    return { agents: mergeAgents(l.lists, this.linkOf, (a) => join.get(a.id), this.browserOf), sources: l.sources };
+  private async linked(l: SourceLists): Promise<AgentList> {
+    const all = l.lists.flat();
+    const byPid = joinSessionsByPid(all, this.sessionProcs());
+    const threads = all.flatMap(({ id, startedAt }) => {
+      const parsed = parseAgentId(id);
+      return parsed?.vendor === "codex" ? [{ id, threadId: parsed.threadId, startedAt }] : [];
+    });
+    const byTiming = await this.codexSessions.join(threads, new Set(byPid.values()));
+    return { agents: mergeAgents(l.lists, this.linkOf, (a) => byPid.get(a.id) ?? byTiming.get(a.id), this.browserOf), sources: l.sources };
   }
 
   private async sourcesFresh(): Promise<SourceLists> {
@@ -148,7 +158,6 @@ export class AgentDiscovery {
     if (!rpc) return null;
     try {
       const a = codexThreadToAgent(await readThread(rpc, p.threadId));
-      // #237: a Codex thread has no pid, so it never joins by ancestry.
       return a ? toAgent(a, this.linkOf(a), undefined, this.browserOf) : null;
     } catch {
       return null;

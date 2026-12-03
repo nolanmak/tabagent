@@ -65,7 +65,7 @@ export const AgentSchema = z.object({
   /**
    * #164: the TabAgent session (SessionMeta.id) of the linked inbox stream: the id every command from this
    * agent carries, so the extension can find the tabs that session owns. #237: also set for an agent that is not
-   * linked but runs a plain MCP stdio proxy (`tabagent mcp`), joined by process ancestry. A link wins.
+   * linked but runs a plain MCP stdio proxy (`tabagent mcp`), joined by Claude process ancestry or Codex tool timing. A link wins.
    */
   tabagentSessionId: z.string().optional(),
   /** #237 multi-profile: the browserId that session is bound to, once it is bound (its tabs live there). */

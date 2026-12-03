@@ -25,6 +25,7 @@ import {
   ResultEnvelopeSchema,
   TabAgentError,
   TIMEOUTS,
+  toMcpName,
   toolsForProfiles,
   toTabAgentError,
   validateParams,
@@ -342,6 +343,7 @@ export class Daemon {
     this.port = cfg.port;
     this.agents = new AgentsBridge({
       now: this.now,
+      log: this.log,
       audit: this.audit,
       sendToExt: (m, browserId) => this.sendToBrowsers(m, browserId),
       bindForGrant: (sessionId, browserId) => this.bindForGrant(sessionId, browserId),
@@ -1398,6 +1400,7 @@ export class Daemon {
   }
 
   endSession(sessionId: string) {
+    this.agents.discovery.codexSessions.end(sessionId);
     this.liveHub.sessionEnded(sessionId);
     this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
@@ -1655,9 +1658,13 @@ export class Daemon {
     if (m && req.method === "POST") {
       const legacy = path.startsWith("/v1/call");
       const toolName = m[1] ?? body.tool;
-      if (!getTool(String(toolName ?? ""))) return this.err(res, "NOT_FOUND", `No tool "${toolName}"`);
+      const tool = getTool(String(toolName ?? ""));
+      if (!tool) return this.err(res, "NOT_FOUND", `No tool "${toolName}"`);
       const params = legacy ? (body.params ?? (m[1] ? body : {})) : body;
       const meta = this.restMeta(req, who, url, legacy ? body.session : undefined);
+      if (meta.id.startsWith("mcp:") && req.headers["x-tabagent-mcp"] === "1") {
+        this.agents.discovery.codexSessions.record(meta.id, toMcpName(tool.name), this.now());
+      }
       const out = await this.call(meta, String(toolName), params);
       // AD8: held panel messages ride on the session's next successful result, outside the PAGE_DATA wrapping.
       if (out.ok) this.attachHeld(res, this.restKey(req, who, url, legacy ? body.session : undefined), out);

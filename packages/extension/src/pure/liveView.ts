@@ -65,7 +65,7 @@ export function agentActiveAt(a: Pick<Agent, "id" | "activeAt" | "startedAt" | "
 }
 
 /**
- * Absent unless the agent has a TabAgent session: linked, or (#237) joined by process ancestry. Never another
+ * Absent unless the agent has a TabAgent session: linked or joined by the bridge. Never another
  * session's tabs. A session bound to another Chrome profile shows no tabs here, only that profile's name.
  */
 export function agentBrowser(a: Pick<Agent, "tabagentSessionId" | "tabagentBrowserId">, ctx: BrowserContext, now: number): AgentBrowser | undefined {
