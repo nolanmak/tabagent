@@ -474,6 +474,19 @@ export const TOOLS = [
     handledBy: "extension",
   }),
   def({
+    name: "form.details",
+    group: "form",
+    description: "The user's saved name, email, phone and address for form.fill. Empty: ask them to run `tabagent details setup`.",
+    params: z.object({}),
+    result: loose({ details: z.record(z.string(), z.string()), hint: z.string().optional() }),
+    level: "none",
+    pageContent: [],
+    // Not core (#30 budget); forms and auth (sign-up forms) list it.
+    profiles: ["forms", "auth"],
+    lite: "supported",
+    handledBy: "bridge",
+  }),
+  def({
     name: "form.blockers",
     group: "form",
     description: "Why a form can't submit: required fields empty or unchecked, invalid fields (with the page's error text), and whether the submit button is disabled.",

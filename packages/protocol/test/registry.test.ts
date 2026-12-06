@@ -123,6 +123,7 @@ const LEVELS: Record<string, string> = {
   "auth.confirm_link": "act",
   "auth.handoff": "read",
   "captcha.solve": "act",
+  "form.details": "none",
   "task.start": "none",
   browsers: "none",
   "task.end": "none",
@@ -186,22 +187,23 @@ describe("D18 static sensitivity", () => {
 const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers", "act.upload", "downloads.start", "site.clear_data"];
 const D29: Record<string, string[]> = {
   core: CORE,
-  forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check"],
+  forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check", "form.details"],
   data: [...CORE, "page.text", "page.find", "extract.links", "extract.schema", "extract.paginate", "downloads.list", "downloads.wait", "downloads.read"],
   dev: [...CORE, "js.eval", "console.list", "network.list", "network.get", "network.waitFor", "cookies.get", "storage.get"],
   // DA10: full is everything except the opt-in auth group.
   full: tools.filter((t) => t.group !== "auth").map((t) => t.name),
-  auth: [...CORE, "auth.status", "auth.login", "auth.signup", "auth.code", "auth.confirm_link", "auth.handoff", "captcha.solve"],
+  auth: [...CORE, "auth.status", "auth.login", "auth.signup", "auth.code", "auth.confirm_link", "auth.handoff", "captcha.solve", "form.details"],
 };
 // #233: downloads.start is in core (CORE above), so every profile has it.
 
 describe("D29 profiles", () => {
-  it("core has 19 tools, includes act.upload (#230), downloads.start (#233) and site.clear_data (#249), excludes form.describe", () => {
+  it("core has 19 tools, includes act.upload (#230), downloads.start (#233) and site.clear_data (#249), excludes form.describe and form.details", () => {
     expect(toolsForProfiles("core")).toHaveLength(19);
     expect(names(toolsForProfiles("core"))).toContain("site.clear_data");
     expect(names(toolsForProfiles("core"))).toContain("downloads.start");
     expect(names(toolsForProfiles("core"))).toContain("act.upload");
     expect(names(toolsForProfiles("core"))).not.toContain("form.describe");
+    expect(names(toolsForProfiles("core"))).not.toContain("form.details");
   });
   it.each(Object.entries(D29))("%s lists exactly the D29 tools", (p, want) => {
     expect(names(toolsForProfiles(p))).toEqual([...want].sort());
