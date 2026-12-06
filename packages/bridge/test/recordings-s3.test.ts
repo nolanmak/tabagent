@@ -27,7 +27,7 @@ import {
 import { findRecordingDir, recordingsS3Command } from "../src/recordings/s3-cli";
 import { normalisePrefix, readS3Config, S3_DEFAULTS, setS3Key, validateBucket, validateKmsKeyId, validateProfile, validateRegion, type S3Config } from "../src/recordings/s3-config";
 import { crc32, listFiles, writeZip } from "../src/recordings/zip";
-import { execRunner } from "../src/setup";
+import { execRunner, fallbackBinDirs, makeExecRunner, withFallbackDirs } from "../src/setup";
 import { getTool, MASKING_VERSION, toolsForProfiles } from "@tabagent/protocol";
 import { EXT_ID, FakeExt, pairedExt, startDaemon } from "./helpers";
 
@@ -354,7 +354,51 @@ describe("upload through a stub aws on PATH", () => {
   it("reports a missing AWS CLI", async () => {
     const dir = recording();
     process.env.PATH = "/nonexistent";
-    await expect(uploadRecording(dir, { cfg: cfg(), caller: "cli" }, deps())).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    // no fallback dirs: a machine with a real aws in /opt/homebrew/bin must not run it from this test
+    await expect(uploadRecording(dir, { cfg: cfg(), caller: "cli" }, { ...deps(), run: makeExecRunner({ extraDirs: [] }) })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+  });
+});
+
+// The daemon is started by launchd/systemd with a bare PATH (/usr/bin:/bin:/usr/sbin:/sbin), which leaves out
+// where Homebrew and the AWS installer put `aws`.
+describe("aws outside the daemon's bare PATH", () => {
+  // the stub is a `#!/usr/bin/env node` script, so node's own dir stays on PATH; the stub's dir does not
+  const barePath = () => `${dirname(process.execPath)}:/usr/bin:/bin`;
+
+  it("uploads with an aws that is only in a fallback bin dir", async () => {
+    const dir = recording();
+    process.env.PATH = barePath();
+    const r = await uploadRecording(dir, { cfg: cfg(), caller: "extension" }, { ...deps(), run: makeExecRunner({ extraDirs: [stubDir] }) });
+    expect(r.s3Uri).toBe("s3://my-replays/tabagent/sessions/s-1/rec-1/");
+    expect(cps()).toHaveLength(3);
+  });
+
+  it("still reports a missing AWS CLI when no fallback dir has it", async () => {
+    const dir = recording();
+    process.env.PATH = barePath();
+    await expect(uploadRecording(dir, { cfg: cfg(), caller: "extension" }, { ...deps(), run: makeExecRunner({ extraDirs: [join(stubDir, "nope")] }) })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+  });
+
+  it("prefers the PATH's own aws over a fallback dir", async () => {
+    const other = mkdtempSync(join(tmpdir(), "tabagent-aws-other-"));
+    writeFileSync(join(other, "aws"), "#!/bin/sh\nexit 9\n");
+    chmodSync(join(other, "aws"), 0o755);
+    const r = await makeExecRunner({ extraDirs: [other] })("aws", ["s3", "ls"]);
+    expect(r.code).not.toBe(9);
+    expect(calls()).toEqual([["s3", "ls"]]);
+  });
+
+  it("looks in Homebrew's and /usr/local's bin on macOS, /usr/local and snap on Linux, nowhere extra on Windows", () => {
+    expect(fallbackBinDirs("darwin")).toEqual(["/opt/homebrew/bin", "/usr/local/bin"]);
+    expect(fallbackBinDirs("linux")).toEqual(["/usr/local/bin", "/snap/bin"]);
+    expect(fallbackBinDirs("win32")).toEqual([]);
+  });
+
+  it("appends only the fallback dirs the PATH lacks", () => {
+    expect(withFallbackDirs("/usr/bin:/bin", ["/opt/homebrew/bin", "/usr/local/bin"])).toBe("/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin");
+    expect(withFallbackDirs("/usr/local/bin:/usr/bin", ["/opt/homebrew/bin", "/usr/local/bin"])).toBe("/usr/local/bin:/usr/bin:/opt/homebrew/bin");
+    expect(withFallbackDirs(undefined, ["/usr/local/bin"])).toBe("/usr/local/bin");
+    expect(withFallbackDirs("/usr/bin", [])).toBe("/usr/bin");
   });
 });
 
