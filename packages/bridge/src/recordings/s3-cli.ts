@@ -6,8 +6,8 @@ import { TabAgentError } from "@tabagent/protocol";
 import type { Flags } from "../args";
 import type { Out } from "../commands";
 import { home } from "../config";
-import { execRunner, type Runner } from "../setup";
-import { parseExpires, shareRecording, uploadRecording, type AuditSink } from "./s3";
+import type { Runner } from "../setup";
+import { awsRunner, parseExpires, shareRecording, uploadRecording, type AuditSink } from "./s3";
 import { readS3Config, S3_KEYS, setS3Key } from "./s3-config";
 
 const ok = (out: string[] = [], err: string[] = []): Out => ({ out, err, code: 0 });
@@ -68,7 +68,7 @@ export async function recordingsS3Command(rest: string[], f: Flags, deps: Record
   const dir = (deps.locate ?? ((x: string) => findRecordingDir(x, deps.root)))(id);
   if (!dir) return fail(`NOT_FOUND: No recording ${id}`);
   const cfg = readS3Config(deps.configPath);
-  const s3 = { run: deps.run ?? execRunner, audit: deps.audit, checkedPath: deps.checkedPath ?? join(home(), "replay-s3-checked.json"), now: deps.now };
+  const s3 = { run: deps.run ?? awsRunner, audit: deps.audit, checkedPath: deps.checkedPath ?? join(home(), "replay-s3-checked.json"), now: deps.now };
   try {
     if (sub === "upload") {
       const r = await uploadRecording(dir, { cfg, force, caller: "cli" }, s3);

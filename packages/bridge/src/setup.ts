@@ -2,7 +2,7 @@
 // links to the side panel, and prints what to do next. Only ever runs `claude` / `codex` through execFile.
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import type { Flags } from "./args";
 import type { Out } from "./commands";
 import { CHANNEL_MIN_CLAUDE_VERSION, DEFAULT_CHANNEL_NAME } from "./agents/channels";
@@ -26,14 +26,38 @@ export interface RunResult {
 }
 export type Runner = (cmd: string, args: string[], timeoutMs?: number) => Promise<RunResult>;
 
-/** execFile, never a shell. */
-export const execRunner: Runner = (cmd, args, timeoutMs = 60_000) =>
-  new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
-      const e = err as (NodeJS.ErrnoException & { code?: string | number }) | null;
-      resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout: String(stdout), stderr: String(stderr), missing: e?.code === "ENOENT" });
+/**
+ * Where package managers and installers put CLIs. A daemon started by launchd or systemd gets a bare PATH
+ * (/usr/bin:/bin:/usr/sbin:/sbin) without them, so a tool the user runs fine in a terminal looks missing.
+ */
+export function fallbackBinDirs(platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === "darwin") return ["/opt/homebrew/bin", "/usr/local/bin"];
+  if (platform === "win32") return [];
+  return ["/usr/local/bin", "/snap/bin"];
+}
+
+/** PATH with the dirs it lacks appended, so whatever PATH already resolves still wins. */
+export function withFallbackDirs(pathEnv: string | undefined, dirs: string[]): string {
+  const have = (pathEnv ?? "").split(delimiter).filter(Boolean);
+  return [...have, ...dirs.filter((d) => !have.includes(d))].join(delimiter);
+}
+
+/** execFile, never a shell. `extraDirs` are searched after PATH, for the program and for what it runs itself. */
+export function makeExecRunner(o: { extraDirs?: string[] } = {}): Runner {
+  const extra = o.extraDirs ?? [];
+  return (cmd, args, timeoutMs = 60_000) =>
+    new Promise((resolve) => {
+      // PATH is read per call; Windows (no extra dirs) keeps its own environment untouched
+      const env = extra.length ? { env: { ...process.env, PATH: withFallbackDirs(process.env.PATH, extra) } } : {};
+      execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 1 << 20, ...env }, (err, stdout, stderr) => {
+        const e = err as (NodeJS.ErrnoException & { code?: string | number }) | null;
+        resolve({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout: String(stdout), stderr: String(stderr), missing: e?.code === "ENOENT" });
+      });
     });
-  });
+}
+
+/** PATH only: `tabagent setup` runs in the user's terminal, and must not pick up a `claude` the shell would not. */
+export const execRunner: Runner = makeExecRunner();
 
 export interface SetupDeps {
   /** This bridge's dist/cli.js, the target of --local. */

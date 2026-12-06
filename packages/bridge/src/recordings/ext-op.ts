@@ -3,8 +3,8 @@
 import { join } from "node:path";
 import { RecordingUploadSchema, TabAgentError, type RecordingUploaded } from "@tabagent/protocol";
 import { home } from "../config";
-import { execRunner, type Runner } from "../setup";
-import { uploadRecording, type AuditSink } from "./s3";
+import type { Runner } from "../setup";
+import { awsRunner, uploadRecording, type AuditSink } from "./s3";
 import { findRecordingDir } from "./s3-cli";
 import { readS3Config } from "./s3-config";
 
@@ -35,7 +35,7 @@ export function onRecordingUploadMessage(msg: unknown, reply: (m: RecordingUploa
     return true;
   }
   inFlight.add(recordingId);
-  uploadRecording(dir, { cfg: readS3Config(), caller: "extension" }, { run: deps.run ?? execRunner, audit: deps.audit, checkedPath: join(home(), "replay-s3-checked.json") })
+  uploadRecording(dir, { cfg: readS3Config(), caller: "extension" }, { run: deps.run ?? awsRunner, audit: deps.audit, checkedPath: join(home(), "replay-s3-checked.json") })
     .then((result) => reply({ type: "recording.uploaded", id, ok: true, result: { id: result.id, s3Uri: result.s3Uri, bytes: result.bytes, zipBytes: result.zipBytes, warnings: result.warnings } }))
     .catch(fail)
     .finally(() => inFlight.delete(recordingId));
