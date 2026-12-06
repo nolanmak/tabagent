@@ -11,7 +11,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { MASKING_VERSION, TabAgentError } from "@tabagent/protocol";
-import type { Runner } from "../setup";
+import { fallbackBinDirs, makeExecRunner, type Runner } from "../setup";
 import { validateBucket, type S3Config } from "./s3-config";
 import { listFiles, writeZip } from "./zip";
 
@@ -194,6 +194,12 @@ function writeUploadState(dir: string, s: UploadState) {
 function short(s: string): string {
   return s.replace(/https?:\/\/\S+/g, "<url>").replace(/\s+/g, " ").trim().slice(0, 300);
 }
+
+/**
+ * Runs `aws` for uploads and share links. Also looks in the usual install dirs (Homebrew, /usr/local/bin): the
+ * daemon's launchd/systemd PATH leaves them out, and that is where the AWS CLI lives.
+ */
+export const awsRunner: Runner = makeExecRunner({ extraDirs: fallbackBinDirs() });
 
 async function aws(run: Runner, argv: string[], timeoutMs: number): Promise<string> {
   const r = await run("aws", argv, timeoutMs);
