@@ -9,7 +9,7 @@ per origin in the extension settings and never switches on its own; `session.inf
 - **degraded**: works, with a documented difference (for example synthetic events with `isTrusted=false`).
 - **unsupported**: returns `UNSUPPORTED` without touching the page.
 
-Totals: 53 supported, 4 degraded, 14 unsupported.
+Totals: 54 supported, 4 degraded, 14 unsupported.
 
 | Tool | Lite mode | Notes |
 |---|---|---|
@@ -37,6 +37,7 @@ Totals: 53 supported, 4 degraded, 14 unsupported.
 | `act.upload` | unsupported |  |
 | `form.describe` | supported |  |
 | `form.fill` | supported |  |
+| `form.details` | supported |  |
 | `form.blockers` | supported |  |
 | `form.submit` | supported |  |
 | `extract.table` | supported |  |

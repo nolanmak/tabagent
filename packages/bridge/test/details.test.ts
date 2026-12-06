@@ -128,6 +128,19 @@ describe("tabagent details", () => {
     expect(o.err.join(" ")).toMatch(/address1/);
     expect(readDetails()).toEqual({ "custom.loyaltyId": "X1", city: "Austin" });
   });
+  it("Ctrl+D or Ctrl+C mid-setup cancels cleanly and saves nothing", async () => {
+    tempHome();
+    setDetail("phone", "+1");
+    let n = 0;
+    const ask = async () => {
+      if (++n === 2) throw Object.assign(new Error("Aborted with Ctrl+D"), { name: "AbortError" });
+      return "Changed";
+    };
+    const o = await detailsCommand(["setup"], {}, { ask });
+    expect(o.code).toBe(1);
+    expect(o.err.join(" ")).toMatch(/cancelled.*nothing saved/i);
+    expect(readDetails()).toEqual({ phone: "+1" });
+  });
   it("setup without a terminal fails and says how to set values instead", async () => {
     tempHome();
     const o = await detailsCommand(["setup"], {});
@@ -144,10 +157,10 @@ describe("form.details tool", () => {
   });
 
   it("returns the saved details, answered by the bridge with no browser", async () => {
-    tempHome();
+    const home = tempHome();
     setDetail("phone", "+1 555 0100");
     setDetail("city", "Austin");
-    const s = await startDaemon();
+    const s = await startDaemon({}, home);
     d = s.d;
     const r = await rest(s.base, "/v1/form.details", s.cfg.secret, {});
     expect(r.status).toBe(200);
