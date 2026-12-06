@@ -183,7 +183,7 @@ describe("D18 static sensitivity", () => {
   });
 });
 
-const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers", "act.upload", "downloads.start", "site.clear_data"];
+const CORE = ["tabs", "nav.goto", "nav.wait", "page.snapshot", "page.screenshot", "act.click", "act.type", "act.press", "act.select", "form.fill", "extract.table", "page.markdown", "dialog.handle", "task.start", "task.end", "browsers", "act.upload", "downloads.start", "site.clear_data", "form.details"];
 const D29: Record<string, string[]> = {
   core: CORE,
   forms: [...CORE, "form.describe", "form.blockers", "form.submit", "act.fill", "act.check"],
@@ -196,8 +196,8 @@ const D29: Record<string, string[]> = {
 // #233: downloads.start is in core (CORE above), so every profile has it.
 
 describe("D29 profiles", () => {
-  it("core has 19 tools, includes act.upload (#230), downloads.start (#233) and site.clear_data (#249), excludes form.describe", () => {
-    expect(toolsForProfiles("core")).toHaveLength(19);
+  it("core has 20 tools, includes act.upload (#230), downloads.start (#233), site.clear_data (#249) and form.details, excludes form.describe", () => {
+    expect(toolsForProfiles("core")).toHaveLength(20);
     expect(names(toolsForProfiles("core"))).toContain("site.clear_data");
     expect(names(toolsForProfiles("core"))).toContain("downloads.start");
     expect(names(toolsForProfiles("core"))).toContain("act.upload");
