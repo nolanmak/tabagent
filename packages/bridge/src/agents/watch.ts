@@ -6,8 +6,9 @@ import { statSync } from "node:fs";
 import { AGENT_WATCH_MAX, AGENT_WATCH_POLL_MS, type AgentEntries } from "@tabagent/protocol";
 import { lineBoundary, readAppended } from "./transcript";
 
-/** The transcript path for a listed agent, or null (not listed, no transcript, or not Claude). */
-export type ResolveTranscript = (agentId: string) => Promise<string | null>;
+/** undefined = unavailable agent, null = listed but has no transcript yet. */
+export type ResolveTranscript = (agentId: string) => Promise<string | null | undefined>;
+type SendEntries = (m: AgentEntries) => void;
 
 export interface WatchOpts {
   resolve: ResolveTranscript;
@@ -19,12 +20,12 @@ export interface WatchOpts {
 
 interface Watch {
   agentId: string;
-  send: (m: AgentEntries) => void;
+  subscribers: Set<SendEntries>;
   path: string | null;
   ino: number;
   offset: number;
   skipping: boolean;
-  timer: ReturnType<typeof setInterval>;
+  timer?: ReturnType<typeof setInterval>;
   busy: boolean;
   lastResolve: number;
   stopped: boolean;
@@ -66,29 +67,37 @@ export class TranscriptWatchers {
     return !!this.watches.get(agentId)?.started;
   }
 
-  /** Start pushing for this agent (again a no-op when already watched). False when over the cap. */
-  async watch(agentId: string, send: (m: AgentEntries) => void): Promise<boolean> {
+  /** Register before discovery so an unsubscribe can cancel a pending watch. */
+  async watch(agentId: string, send: SendEntries): Promise<boolean> {
     const cur = this.watches.get(agentId);
     if (cur) {
-      cur.send = send;
+      cur.subscribers.add(send);
       return true;
     }
     if (this.watches.size >= this.max) return false;
-    const w: Watch = { agentId, send, path: null, ino: 0, offset: 0, skipping: false, timer: undefined as never, busy: false, lastResolve: Date.now(), stopped: false, started: false };
+    const w: Watch = { agentId, subscribers: new Set([send]), path: null, ino: 0, offset: 0, skipping: false, busy: false, lastResolve: Date.now(), stopped: false, started: false };
     this.watches.set(agentId, w);
-    w.path = await this.o.resolve(agentId).catch(() => null);
-    if (w.stopped) return true;
-    await this.startAt(w, w.path);
-    if (w.stopped) return true;
+    const path = await this.o.resolve(agentId).catch(() => undefined);
+    if (w.stopped) return false;
+    if (path === undefined) {
+      this.unwatch(agentId);
+      return false;
+    }
+    await this.startAt(w, path);
+    if (w.stopped) return false;
     w.started = true;
     w.timer = setInterval(() => void this.tick(w), this.pollMs);
     w.timer.unref?.();
     return true;
   }
 
-  unwatch(agentId: string) {
+  unwatch(agentId: string, send?: SendEntries) {
     const w = this.watches.get(agentId);
     if (!w) return;
+    if (send) {
+      w.subscribers.delete(send);
+      if (w.subscribers.size) return;
+    }
     w.stopped = true;
     clearInterval(w.timer);
     this.watches.delete(agentId);
@@ -99,8 +108,12 @@ export class TranscriptWatchers {
   }
 
   /** Multi-profile: stop only the watches a browser that left opened (they push through its `send`). */
-  stopFor(send: (m: AgentEntries) => void) {
-    for (const [id, w] of [...this.watches]) if (w.send === send) this.unwatch(id);
+  stopFor(send: SendEntries) {
+    for (const id of this.watches.keys()) this.unwatch(id, send);
+  }
+
+  private send(w: Watch, msg: AgentEntries) {
+    if (!w.stopped) for (const send of w.subscribers) send(msg);
   }
 
   /** Begin at the end of the last complete line, so only lines written from now on are pushed. */
@@ -131,12 +144,12 @@ export class TranscriptWatchers {
   private async pollOnce(w: Watch) {
     if (Date.now() - w.lastResolve >= this.resolveMs || !w.path) {
       w.lastResolve = Date.now();
-      const path = await this.o.resolve(w.agentId).catch(() => null);
+      const path = (await this.o.resolve(w.agentId).catch(() => null)) ?? null;
       if (w.stopped) return;
       if (path !== w.path) {
         // A new transcript (or the first one to appear): the page reloads history from it.
         await this.startAt(w, path);
-        if (path) w.send({ type: "agent.entries", agentId: w.agentId, entries: [], reset: true });
+        if (path) this.send(w, { type: "agent.entries", agentId: w.agentId, entries: [], reset: true });
         return;
       }
     }
@@ -149,7 +162,7 @@ export class TranscriptWatchers {
       w.offset = 0;
       w.skipping = false;
       w.offset = await lineBoundary(w.path, st.size).catch(() => st.size);
-      if (!w.stopped) w.send({ type: "agent.entries", agentId: w.agentId, entries: [], reset: true });
+      this.send(w, { type: "agent.entries", agentId: w.agentId, entries: [], reset: true });
       return;
     }
     if (st.size === w.offset) return;
@@ -157,6 +170,6 @@ export class TranscriptWatchers {
     if (!r || w.stopped) return;
     w.offset = r.next;
     w.skipping = r.skipping;
-    if (r.entries.length) w.send({ type: "agent.entries", agentId: w.agentId, entries: r.entries });
+    if (r.entries.length) this.send(w, { type: "agent.entries", agentId: w.agentId, entries: r.entries });
   }
 }

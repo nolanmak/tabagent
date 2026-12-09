@@ -41,16 +41,25 @@ const test = base.extend<{}, { w: W }>({
       const h = new Harness();
       try {
         await h.start();
+      } catch (error) {
+        claude.cleanup();
+        throw error;
       } finally {
         process.env.PATH = oldPath;
         delete process.env.TABAGENT_HOLD_TTL_MS;
         delete process.env.TABAGENT_CLAUDE_SESSIONS_DIR;
         delete process.env.TABAGENT_CLAUDE_PROJECTS_DIR;
       }
-      const panel = await h.openPanel();
-      await use({ h, claude, panel });
-      await h.stop();
-      claude.cleanup();
+      try {
+        const panel = await h.openPanel();
+        await use({ h, claude, panel });
+      } finally {
+        try {
+          await h.stop();
+        } finally {
+          claude.cleanup();
+        }
+      }
     },
     { scope: "worker", timeout: 90_000 },
   ],
@@ -78,12 +87,12 @@ async function agentUnderClaude(w: W, claudeArgs: string[] = []): Promise<{ clie
   const launcher = join(dir, "claude");
   symlinkSync(process.execPath, launcher);
   const pidFile = join(dir, "pid");
-  const env: Record<string, string> = { ...(process.env as Record<string, string>), TABAGENT_HOME: w.h.home, TA_NODE: process.execPath, TA_CLI: CLI, TA_PID_FILE: pidFile };
+  const env = w.h.cliEnv({ TA_NODE: process.execPath, TA_CLI: CLI, TA_PID_FILE: pidFile });
   const transport = new StdioClientTransport({ command: launcher, args: [TREE, "claude", ...claudeArgs, "--profile", "full"], env, stderr: "pipe" });
   const client = new Client({ name: "claude-code", version: "2.1.332" });
   const notes: { method: string; params?: any }[] = [];
   client.fallbackNotificationHandler = async (n) => void notes.push(n);
-  await client.connect(transport);
+  await w.h.connectMcp(client, transport);
   await expect.poll(() => existsSync(pidFile)).toBe(true);
   return { client, pid: Number(readFileSync(pidFile, "utf8")), notes };
 }

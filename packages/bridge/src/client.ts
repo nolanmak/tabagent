@@ -1,6 +1,6 @@
 // Talking to a running daemon: health probe, D6 detached spawn, REST calls (used by the CLI and the stdio MCP proxy).
 import { spawn } from "node:child_process";
-import { openSync } from "node:fs";
+import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { OutputResponse } from "@tabagent/protocol";
 import { home } from "./config";
@@ -27,14 +27,19 @@ export async function health(port: number, timeoutMs = 800): Promise<Health | nu
  */
 export async function ensureDaemon(port: number, cliPath: string, waitMs = 10_000): Promise<{ spawned: boolean; health: Health | null }> {
   const h = await health(port);
-  if (h) return { spawned: false, health: h };
+  // The E2E harness owns its bridge, including replacement on restart.
+  if (h || process.env.TABAGENT_E2E_MANAGED === "1") return { spawned: false, health: h };
   const log = openSync(join(home(), "bridge.log"), "a", 0o600);
-  const child = spawn(process.execPath, [...(process.allowedNodeEnvironmentFlags.has("--disable-sigusr1") ? ["--disable-sigusr1"] : []), cliPath, "serve", "--port", String(port)], {
-    detached: true,
-    stdio: ["ignore", log, log],
-    env: { ...process.env, NODE_OPTIONS: stripInspector(process.env.NODE_OPTIONS) },
-  });
-  child.unref();
+  try {
+    const child = spawn(process.execPath, [...(process.allowedNodeEnvironmentFlags.has("--disable-sigusr1") ? ["--disable-sigusr1"] : []), cliPath, "serve", "--port", String(port)], {
+      detached: true,
+      stdio: ["ignore", log, log],
+      env: { ...process.env, NODE_OPTIONS: stripInspector(process.env.NODE_OPTIONS) },
+    });
+    child.unref();
+  } finally {
+    closeSync(log);
+  }
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
     const hh = await health(port, 400);
