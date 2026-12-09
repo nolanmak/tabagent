@@ -1,10 +1,12 @@
 // #151: live chat entries. The watcher pushes lines appended to a transcript, leaves a partial line for the
 // next poll, and reports a truncated, replaced or moved transcript as `reset`.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEntries } from "@tabagent/protocol";
+import { AgentsBridge } from "../src/agents";
 import { TranscriptWatchers } from "../src/agents/watch";
 import { tx } from "./agents-fakes";
 
@@ -134,5 +136,83 @@ describe("TranscriptWatchers", () => {
     await w.watch("a", push);
     appendFileSync(file, line(tx.user("timed")));
     await expect.poll(() => got.length, { timeout: 2000 }).toBe(1);
+  });
+});
+
+describe("chat transcript subscriptions", () => {
+  const agentId = "claude:1:1";
+
+  it.each(["unwatch", "disconnect", "shutdown"])("cancels discovery after %s", async (reason) => {
+    const agents = new AgentsBridge({ watchPollMs: 60_000 });
+    const send = vi.fn();
+    let found!: (result: Awaited<ReturnType<typeof agents.discovery.transcriptOf>>) => void;
+    const discovery = new Promise<Awaited<ReturnType<typeof agents.discovery.transcriptOf>>>((resolve) => { found = resolve; });
+    const lookup = vi.spyOn(agents.discovery, "transcriptOf").mockReturnValue(discovery);
+    try {
+      agents.onExtMessage({ type: "agent.watch", agentId }, send);
+      if (reason === "unwatch") agents.onExtMessage({ type: "agent.unwatch", agentId }, send);
+      if (reason === "disconnect") agents.onExtGone(send);
+      if (reason === "shutdown") agents.stop();
+      found({ listed: true, vendor: "claude", path: null });
+      await setImmediate();
+      expect(agents.transcripts.size).toBe(0);
+      await agents.transcripts.poll(agentId);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      agents.stop();
+    }
+  });
+
+  it("keeps a new subscription when canceled discovery resolves out of order", async () => {
+    const agents = new AgentsBridge({ watchPollMs: 60_000 });
+    const send = vi.fn();
+    type Transcript = Awaited<ReturnType<typeof agents.discovery.transcriptOf>>;
+    let resolveOld!: (t: Transcript) => void;
+    let resolveCurrent!: (t: Transcript) => void;
+    const old = new Promise<Transcript>((resolve) => { resolveOld = resolve; });
+    const current = new Promise<Transcript>((resolve) => { resolveCurrent = resolve; });
+    vi.spyOn(agents.discovery, "transcriptOf").mockReturnValueOnce(old).mockReturnValueOnce(current);
+    try {
+      agents.onExtMessage({ type: "agent.watch", agentId }, send);
+      agents.onExtMessage({ type: "agent.unwatch", agentId }, send);
+      agents.onExtMessage({ type: "agent.watch", agentId }, send);
+      resolveOld({ listed: false, path: null });
+      await setImmediate();
+      expect(agents.transcripts.size).toBe(1);
+      expect(agents.transcripts.started(agentId)).toBe(false);
+      resolveCurrent({ listed: true, vendor: "claude", path: null });
+      await setImmediate();
+      expect(agents.transcripts.started(agentId)).toBe(true);
+    } finally {
+      agents.stop();
+    }
+  });
+
+  it("shares the poll between connections and preserves the other after unwatch", async () => {
+    const agents = new AgentsBridge({ watchPollMs: 60_000 });
+    const a = vi.fn();
+    const b = vi.fn();
+    writeFileSync(file, "");
+    vi.spyOn(agents.discovery, "transcriptOf").mockResolvedValue({ listed: true, vendor: "claude", path: file });
+    try {
+      agents.onExtMessage({ type: "agent.watch", agentId }, a);
+      agents.onExtMessage({ type: "agent.watch", agentId }, b);
+      await expect.poll(() => agents.transcripts.started(agentId)).toBe(true);
+      expect(agents.transcripts.size).toBe(1);
+      appendFileSync(file, line(tx.user("both")));
+      await agents.transcripts.poll(agentId);
+      expect(a).toHaveBeenCalledTimes(1);
+      expect(b).toHaveBeenCalledTimes(1);
+      agents.onExtMessage({ type: "agent.unwatch", agentId }, a);
+      appendFileSync(file, line(tx.user("still watching")));
+      await agents.transcripts.poll(agentId);
+      expect(a).toHaveBeenCalledTimes(1);
+      expect(b).toHaveBeenCalledTimes(2);
+      agents.onExtGone(b);
+      expect(agents.transcripts.size).toBe(0);
+    } finally {
+      agents.stop();
+    }
   });
 });

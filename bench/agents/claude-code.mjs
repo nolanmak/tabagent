@@ -25,8 +25,8 @@ export function promptFor(task, startUrl) {
   ].join("\n");
 }
 
-export function mcpConfigFor({ cli, profile, tabagentHome, node = process.execPath }) {
-  return { mcpServers: { tabagent: { command: node, args: [cli, "mcp", "--profile", profile], env: { TABAGENT_HOME: tabagentHome } } } };
+export function mcpConfigFor({ cli, profile, tabagentHome, tabagentEnv = {}, node = process.execPath }) {
+  return { mcpServers: { tabagent: { command: node, args: [cli, "mcp", "--profile", profile], env: { TABAGENT_HOME: tabagentHome, ...tabagentEnv } } } };
 }
 
 export function claudeArgs({ prompt, maxSteps, mcpConfig, model, skill = SKILL }) {

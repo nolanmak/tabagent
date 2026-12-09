@@ -133,7 +133,7 @@ export class AgentsBridge {
     this.transcripts = new TranscriptWatchers({ resolve: async (id) => {
         // Live watching reads Claude transcripts only; a Codex rollout is never watched.
         const t = await this.discovery.transcriptOf(id);
-        return t.vendor === "claude" ? t.path : null;
+        return t.listed && t.vendor === "claude" ? t.path : undefined;
       }, pollMs: o.watchPollMs });
   }
 
@@ -204,12 +204,12 @@ export class AgentsBridge {
     }
     if (type === "agent.watch") {
       const r = AgentWatchSchema.safeParse(msg);
-      if (r.success) void this.onWatch(r.data.agentId, send);
+      if (r.success && parseAgentId(r.data.agentId)?.vendor === "claude") void this.transcripts.watch(r.data.agentId, send);
       return true;
     }
     if (type === "agent.unwatch") {
       const r = AgentUnwatchSchema.safeParse(msg);
-      if (r.success) this.transcripts.unwatch(r.data.agentId);
+      if (r.success) this.transcripts.unwatch(r.data.agentId, send);
       return true;
     }
     return false;
@@ -246,13 +246,6 @@ export class AgentsBridge {
     } catch {
       fail("NO_TRANSCRIPT", "The conversation could not be read");
     }
-  }
-
-  private async onWatch(agentId: string, send: Send) {
-    if (parseAgentId(agentId)?.vendor !== "claude") return;
-    const t = await this.discovery.transcriptOf(agentId).catch(() => ({ listed: false, path: null }));
-    if (!t.listed) return;
-    await this.transcripts.watch(agentId, send);
   }
 
   private onGranted(msg: unknown, send: Send) {
