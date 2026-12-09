@@ -1,7 +1,7 @@
 // E2E harness: fixture servers + real bridge process + Chromium with the
 // unpacked extension + real pairing through the side panel + MCP stdio client.
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, extname } from "node:path";
@@ -10,6 +10,8 @@ import { chromium, type BrowserContext, type Page, type Worker } from "@playwrig
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { DEV_EXTENSION_ID, toMcpName, unwrapDeep } from "../packages/protocol/src/index";
+
+import { spawnBridge, stopBridge } from "./bridge-process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
@@ -104,7 +106,7 @@ export class Harness {
   clients: Client[] = [];
   /** In-process bridge (only with `inProcess`): tests inject seams the built CLI never exposes. */
   daemon: any = null;
-  private prevHome: string | undefined;
+  private restoreHome?: () => void;
 
   /**
    * `inProcess`: run the bridge in this test process from source, with injected DaemonOpts (e.g. a
@@ -115,7 +117,11 @@ export class Harness {
 
   private async startBridge() {
     if (this.o.inProcess) {
-      this.prevHome = process.env.TABAGENT_HOME;
+      const prevHome = process.env.TABAGENT_HOME;
+      this.restoreHome = () => {
+        if (prevHome === undefined) delete process.env.TABAGENT_HOME;
+        else process.env.TABAGENT_HOME = prevHome;
+      };
       process.env.TABAGENT_HOME = this.home;
       const { Daemon } = await import("../packages/bridge/src/daemon");
       const { loadConfig } = await import("../packages/bridge/src/config");
@@ -124,9 +130,17 @@ export class Harness {
       this.pairCode = this.daemon.pairCode;
       return;
     }
-    this.bridge = spawn(process.execPath, [CLI, "serve"], { env: { ...process.env, TABAGENT_HOME: this.home }, stdio: ["ignore", "pipe", "pipe"] });
+    const bridge = this.bridge = spawnBridge(CLI, this.home);
     this.pairCode = await new Promise<string>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("bridge did not start: " + this.bridgeLog)), 10000);
+      const t = setTimeout(() => fail(new Error("bridge did not start: " + this.bridgeLog)), 10000);
+      const fail = (error: Error) => {
+        clearTimeout(t);
+        reject(error);
+      };
+      bridge.once("error", fail);
+      bridge.once("exit", (code, signal) => {
+        fail(new Error(`bridge exited during startup (${signal ?? code}): ${this.bridgeLog}`));
+      });
       const on = (d: Buffer) => {
         this.bridgeLog += d.toString();
         const m = this.bridgeLog.match(/pairing code: ([A-Z0-9]{3}-[A-Z0-9]{3})/);
@@ -135,15 +149,25 @@ export class Harness {
           resolve(m[1]);
         }
       };
-      this.bridge.stdout!.on("data", on);
-      this.bridge.stderr!.on("data", on);
+      bridge.stdout!.on("data", on);
+      bridge.stderr!.on("data", on);
     });
   }
 
   async start() {
+    try {
+      await this.startResources();
+    } catch (error) {
+      await this.stop();
+      throw error;
+    }
+  }
+
+  private async startResources() {
     const a = await fixtureServer("localhost");
+    this.servers.push(a.server);
     const b = await fixtureServer("127.0.0.1");
-    this.servers.push(a.server, b.server);
+    this.servers.push(b.server);
     this.A = a.origin;
     this.B = b.origin;
     this.home = mkdtempSync(join(tmpdir(), "tabagent-e2e-"));
@@ -306,10 +330,7 @@ export class Harness {
    */
   async restartBridge() {
     if (this.o.inProcess) throw new Error("restartBridge works with a spawned bridge only");
-    const old = this.bridge;
-    const exited = new Promise<void>((r) => (old.exitCode !== null ? r() : old.once("exit", () => r())));
-    old.kill();
-    await exited;
+    await stopBridge(this.bridge);
     // The worker notices the closed socket first, so "connected" below means the new bridge.
     const t1 = Date.now();
     while ((await this.sw.evaluate(() => (globalThis as any).__tabagent.status())) === "connected" && Date.now() - t1 < 5_000) await new Promise((r) => setTimeout(r, 100));
@@ -325,12 +346,11 @@ export class Harness {
   async stop() {
     for (const c of this.clients) await c.close().catch(() => {});
     await this.ctx?.close().catch(() => {});
-    this.bridge?.kill();
-    if (this.daemon) {
-      await this.daemon.stop().catch(() => {});
-      if (this.prevHome === undefined) delete process.env.TABAGENT_HOME;
-      else process.env.TABAGENT_HOME = this.prevHome;
-    }
+    if (this.bridge) await stopBridge(this.bridge);
+    if (this.daemon) await this.daemon.stop().catch(() => {});
+    this.restoreHome?.();
+    this.restoreHome = undefined;
     for (const s of this.servers) s.close();
+    if (this.home) rmSync(this.home, { recursive: true, force: true });
   }
 }
