@@ -317,6 +317,49 @@ test("chrome-autofill (#32): Chrome pre-fills its saved password on the https pa
   noLeak(w, CHROME_PW);
 });
 
+test("auth.signup local QA asks outside YOLO and creates multiple accounts unattended in YOLO", async ({ w }) => {
+  const srv = await authServer();
+  try {
+    const origin = `http://127.0.0.1:${srv.port}`;
+    await w.h.setPolicies({ [origin]: "full" }, { paused: false, devAllowSensitive: true, sites: { [origin]: { auth: true, authAuto: true } } });
+    const c = await w.h.mcp({ profile: "core,auth" });
+    await w.h.ok(c, "nav.goto", { url: `${origin}/signup.html` });
+    const blocked = await call(w, c, "auth.signup", { email: "qa@example.test" });
+    expect(blocked.isError, blocked.text).toBe(true);
+    expect(srv.received).toEqual([]);
+
+    const { result, title } = await w.h.answerPrompt("once", () => call(w, c, "auth.signup", { email: "qa@example.test", localQa: true }));
+    const r = result as any;
+    expect(r.isError, r.text).toBe(false);
+    expect(title).toContain(origin);
+    expect(r.json).toMatchObject({ filled: true, submitted: true, source: "local-qa" });
+    expect(r.json.accountId).toBeUndefined();
+    const posted = srv.received.find((x) => x.path === "/auth/signup")?.fields;
+    expect(posted).toEqual({ email: "qa@example.test", password: expect.any(String), confirm: posted?.password });
+    expect(posted!.password.length).toBeGreaterThanOrEqual(24);
+    noLeak(w, posted!.password);
+
+    await w.h.setPolicies({}, { paused: false, yolo: true });
+    for (const email of ["qa+2@example.test", "qa+3@example.test"]) {
+      await w.h.ok(c, "nav.goto", { url: `${origin}/signup.html` });
+      const signedUp = await call(w, c, "auth.signup", { email, localQa: true });
+      expect(signedUp.isError, signedUp.text).toBe(false);
+      expect(signedUp.json).toMatchObject({ filled: true, submitted: true, source: "local-qa" });
+    }
+    expect(await w.h.pendingPrompts()).toEqual([]);
+    const signups = srv.received.filter((x) => x.path === "/auth/signup").map((x) => x.fields);
+    expect(signups.map((x) => x.email)).toEqual(["qa@example.test", "qa+2@example.test", "qa+3@example.test"]);
+    expect(new Set(signups.map((x) => x.password)).size).toBe(3);
+    for (const signup of signups) {
+      expect(signup.confirm).toBe(signup.password);
+      noLeak(w, signup.password);
+    }
+  } finally {
+    await w.h.setPolicies({}, { paused: false, yolo: false });
+    await srv.close();
+  }
+});
+
 test("auth.signup (#112): consent every time (Always does not skip it), Bitwarden creates the login, both password fields get it, the agent never sees it", async ({ w }) => {
   // Turn the Bitwarden provider on (config is read live) and unlock it through the admin route.
   const cfgPath = join(w.h.home, "config.json");

@@ -4,6 +4,7 @@
 import fc from "fast-check";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { checkAuthSite } from "../src/background/auth/pure/site";
 import type { FieldDesc } from "../src/background/auth/pure/fields";
 import { CODE_SINCE_SLACK_MS } from "@tabagent/protocol";
 import type { MailLink } from "../src/background/auth/pure/confirm-link";
@@ -89,10 +90,9 @@ function fakeEnv(o: EnvOpts = {}) {
   const env: AuthEnv = {
     cmdId: "cmd-1",
     tabId: 5,
-    async siteCheck(url) {
-      const origin = new URL(url).origin;
-      if (!url.startsWith("https:")) throw Object.assign(new Error("https only"), { code: "PERMISSION_DENIED" });
-      if (!(o.enabled ?? ["https://github.com"]).includes(origin)) throw Object.assign(new Error("Sign-in is not enabled"), { code: "PERMISSION_DENIED" });
+    async siteCheck(url, localQa) {
+      const sites = Object.fromEntries((o.enabled ?? ["https://github.com"]).map((origin) => [origin, { auth: true }]));
+      checkAuthSite({ sites, denylist: [], authDenyHosts: [] }, url, localQa);
     },
     async consent(url, who, summary) {
       calls.consent.push({ url, who, summary });
@@ -690,6 +690,67 @@ describe("auth.signup (#112)", () => {
     expect(e.filled).toEqual(["username:-", "password:secret"]);
     for (const h of [JSON.stringify(r), JSON.stringify(e.events), JSON.stringify(e.calls.consent), pg.snapshot()]) expect(h).not.toContain(PW);
     expect(e.events.at(-1)).toMatchObject({ name: "auth.signup", data: { origin: "https://github.com", provider: "bitwarden", account: "n•••@gmail.com", outcome: "filled" } });
+  });
+
+  it.each(["localhost", "127.0.0.1", "[::1]"])("local QA on %s uses a disposable password without a vault", async (host) => {
+    const origin = `http://${host}:4310`;
+    const pg = fakePage([{ url: `${origin}/signup`, fields: SIGNUP() }, { url: `${origin}/welcome`, fields: [] }]);
+    const e = senv({ enabled: [origin], providers: [] });
+    const r = await authSignup(e.env, pg.page, { email: "qa@example.test", localQa: true });
+    expect(r).toEqual({ created: true, account: "q•••@example.test", source: "local-qa", filled: true, submitted: true, next: "done" });
+    expect(e.calls.consent[0]).toMatchObject({ url: `${origin}/signup`, who: { signup: true, provider: "local-qa" } });
+    expect(e.calls.consent[0].summary).toContain(origin);
+    expect(e.calls).toMatchObject({ accounts: 0, create: [], secret: [] });
+    expect(pg.values.get("e1")).toBe("qa@example.test");
+    const password = pg.values.get("e2")!;
+    expect(password.length).toBeGreaterThanOrEqual(24);
+    expect(pg.values.get("e3")).toBe(password);
+    expect(e.filled).toEqual(["username:-", "password:secret"]);
+    expect(JSON.stringify([r, e.events, e.calls.consent, pg.snapshot()])).not.toContain(password);
+
+    const second = fakePage([{ url: `${origin}/signup`, fields: SIGNUP() }]);
+    const filled = await authSignup(e.env, second.page, { email: "qa@example.test", localQa: true, submit: false });
+    expect(filled).toMatchObject({ created: false, filled: true, submitted: false });
+    expect(second.order).not.toContain("submit e3");
+    expect(second.values.get("e2")).not.toBe(password);
+    expect(e.calls.consent).toHaveLength(2);
+  });
+
+  it.each([
+    ["http://localhost:4310", false],
+    ["http://localhost.example.test:4310", true],
+    ["http://localhost@remote.example.test:4310", true],
+    ["http://192.168.1.9:4310", true],
+    ["http://0.0.0.0:4310", true],
+    ["https://localhost:4310", true],
+  ])("refuses %s with localQa=%s before consent or vault access", async (origin, localQa) => {
+    const pg = fakePage([{ url: `${origin}/signup`, fields: SIGNUP() }]);
+    const e = senv({ enabled: [origin] });
+    await expect(authSignup(e.env, pg.page, { email: "qa@example.test", localQa })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(e.calls).toMatchObject({ accounts: 0, create: [], secret: [], consent: [] });
+    expect(pg.values.size).toBe(0);
+  });
+
+  it("local QA still needs site permission, an explicit test identity and approval", async () => {
+    const origin = "http://localhost:4310";
+    const pg = fakePage([{ url: `${origin}/signup`, fields: SIGNUP() }]);
+    const deniedSite = senv({ enabled: [] });
+    const deniedPrompt = senv({ enabled: [origin], deny: true });
+    await expect(authSignup(deniedSite.env, pg.page, { email: "qa@example.test", localQa: true })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    await expect(authSignup(deniedPrompt.env, pg.page, { localQa: true })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(deniedPrompt.calls.consent).toHaveLength(0);
+    await expect(authSignup(deniedPrompt.env, pg.page, { email: "qa@example.test", localQa: true })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(deniedPrompt.calls.consent).toHaveLength(1);
+    expect(pg.values.size).toBe(0);
+  });
+
+  it("local QA refuses to fill after navigation to another loopback port", async () => {
+    const origin = "http://localhost:4310";
+    const pg = fakePage([{ url: `${origin}/signup`, fields: SIGNUP() }]);
+    const e = senv({ enabled: [origin], onConsent: () => pg.navigate("http://localhost:4311/signup") });
+    await expect(authSignup(e.env, pg.page, { email: "qa@example.test", localQa: true })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(e.calls.consent).toHaveLength(1);
+    expect(pg.values.size).toBe(0);
   });
 
   it("consent is asked every time, even after the user said Always for that account", async () => {

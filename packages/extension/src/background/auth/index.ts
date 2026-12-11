@@ -273,12 +273,15 @@ function envFor(c: Ctx, tabId: number): AuthEnv {
   return {
     cmdId: c.cmdId,
     tabId,
-    async siteCheck(url) {
+    async siteCheck(url, localQa) {
       const s = await getSettings();
-      checkAuthSite({ sites: s.sites as any, denylist: s.denylist, authDenyHosts: AUTH_DENY_HOSTS, yolo: !!s.yolo }, url);
+      checkAuthSite({ sites: s.sites as any, denylist: s.denylist, authDenyHosts: AUTH_DENY_HOSTS, yolo: !!s.yolo }, url, localQa);
     },
     async consent(url, who, summary) {
-      const via = await requireSensitive(c.meta, url, "g", c.tool.name, summary, [who.signup ? "Bitwarden generates and saves a new password; the agent never sees it" : "Sign-in uses a saved credential; the agent never sees it"], { auth: who, tabId });
+      const reason = who.provider === "local-qa"
+        ? "TabAgent generates a disposable password without saving it in a vault"
+        : who.signup ? "Bitwarden generates and saves a new password; the agent never sees it" : "Sign-in uses a saved credential; the agent never sees it";
+      const via = await requireSensitive(c.meta, url, "g", c.tool.name, summary, [reason], { auth: who, tabId });
       if (via === "authAuto") c.auditNote?.({ authAuto: true });
       return via;
     },

@@ -271,6 +271,18 @@ describe("sign in without asking: authAuto (#131)", () => {
   it("never applies to a sign-up (#112), which asks every time", () => {
     expect(resolve(auto(), req({ sensitive: "g", signup: true }))).toMatchObject({ decision: "ask", category: "g" });
   });
+  it("YOLO skips confirmation only for disposable loopback HTTP signups", () => {
+    const url = "http://localhost:4310/signup";
+    const qa = req({ url, level: null, sensitive: "g", signup: true, localQaSignup: true });
+    expect(resolve(base({ yolo: true }), qa)).toMatchObject({ decision: "allow" });
+    expect(resolve(base({ sites: { "http://localhost:4310": { auth: true, authAuto: true } } }), qa)).toMatchObject({ decision: "ask", category: "g" });
+    expect(resolve(base({ yolo: true, denylist: ["localhost"] }), qa)).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true, sites: { "http://localhost:4310": { auth: false } } }), qa)).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true, sites: { "http://localhost:4310": { policy: "deny" } } }), qa)).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true }), { ...qa, url: "http://localhost.evil.test/signup" })).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true }), { ...qa, url: "https://localhost:4310/signup" })).toMatchObject({ decision: "deny" });
+    expect(resolve(auto({}, { yolo: true }), req({ sensitive: "g", signup: true }))).toMatchObject({ decision: "ask", category: "g" });
+  });
   it("an Always grant for that account still allows, without claiming authAuto", () => {
     expect(resolve(auto({ authAlways: ["code-source:sms"] }), req({ sensitive: "g", accountId: "code-source:sms" }))).toEqual({ decision: "allow", origin: A });
   });

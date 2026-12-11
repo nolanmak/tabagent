@@ -896,15 +896,16 @@ MCP name `auth_login` · level act · profiles auth · lite unsupported · handl
 
 ### auth.signup
 
-Create an account on this sign-up page: Bitwarden generates and saves a new password; fills email/username + password (asks you every time), optionally submits. Never returns the password.
+Create an account using Bitwarden, or use a disposable loopback HTTP password for local QA. Local QA runs unattended in YOLO. Never returns the password.
 
 MCP name `auth_signup` · level act · profiles auth · lite unsupported · handled by both
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `tabId` | integer |  | Tab id; default: the session's active tab |
-| `email` | string |  | Default: the Bitwarden account email |
+| `email` | string |  | Default in Bitwarden mode: the vault account email |
 | `username` | string |  | For forms with a username field |
+| `localQa` | boolean |  | Disposable password for HTTP localhost, 127.0.0.1 or [::1]. Pass a test email or username. |
 | `submit` | boolean |  | Default true |
 
 ### auth.code

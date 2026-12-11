@@ -509,11 +509,12 @@ export const AUTH_TOOLS = [
   {
     name: "auth.signup",
     group: "auth",
-    description: "Create an account on this sign-up page: Bitwarden generates and saves a new password; fills email/username + password (asks you every time), optionally submits. Never returns the password.",
+    description: "Create an account using Bitwarden, or use a disposable loopback HTTP password for local QA. Local QA runs unattended in YOLO. Never returns the password.",
     params: z.object({
       tabId,
-      email: z.string().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/).optional().describe("Default: the Bitwarden account email"),
+      email: z.string().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/).optional().describe("Default in Bitwarden mode: the vault account email"),
       username: z.string().min(1).max(128).optional().describe("For forms with a username field"),
+      localQa: z.boolean().optional().describe("Disposable password for HTTP localhost, 127.0.0.1 or [::1]. Pass a test email or username."),
       submit: z.boolean().optional().describe("Default true"),
     }),
     result: z.strictObject({
@@ -521,7 +522,7 @@ export const AUTH_TOOLS = [
       account: maskedAccount().optional(),
       /** The new item: pass to auth.login account= later. */
       accountId: accountIdString().optional(),
-      source: z.enum(["bitwarden"]).optional(),
+      source: z.enum(["bitwarden", "local-qa"]).optional(),
       filled: z.boolean(),
       submitted: z.boolean(),
       next: z.enum(["done", "code_required", "handoff_required", "unknown"]),

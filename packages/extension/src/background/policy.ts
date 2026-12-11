@@ -63,8 +63,10 @@ export interface PolicyRequest {
   sensitive?: SensitiveCategory;
   /** Category g: the account being signed in with. */
   accountId?: string;
-  /** Category g: a sign-up (#112). Asked every time; neither Always nor authAuto skips it. */
+  /** Category g: a sign-up (#112). Neither Always nor authAuto skips it. */
   signup?: boolean;
+  /** Category g: a disposable sign-up credential, eligible for loopback HTTP in YOLO. */
+  localQaSignup?: boolean;
 }
 
 export type DenyCode = "PERMISSION_DENIED" | "KILLED";
@@ -148,6 +150,17 @@ export function originOf(url: string): string | null {
     if (u.protocol === "http:" || u.protocol === "https:") return u.origin;
     if (u.protocol === "file:") return "file://";
     return null;
+  } catch {
+    return null;
+  }
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function loopbackHttpOrigin(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname) && !u.username && !u.password ? u.origin : null;
   } catch {
     return null;
   }
@@ -303,7 +316,14 @@ function sensitiveStep(state: PolicyState, req: PolicyRequest, origin: string | 
     if (AUTH_DENY_HOSTS.some((g) => hostMatches(g, hostOf(req.url)))) return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `TabAgent never signs in on ${hostOf(req.url)}` };
     const e = state.sites[origin];
     if (!authEnabled(e, origin, state.yolo)) return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `Sign-in is not enabled for ${origin}`, hint: "The user can enable sign-in for this site in the TabAgent side panel." };
-    if (req.signup) return { decision: "ask", kind: "sensitive", origin, category: "g" };
+    if (req.signup) {
+      if (req.localQaSignup) {
+        if (e?.policy === "deny") return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `${origin} is set to deny` };
+        if (!loopbackHttpOrigin(req.url)) return { decision: "deny", code: "PERMISSION_DENIED", origin, message: "Local QA signup requires HTTP on localhost, 127.0.0.1 or [::1]" };
+        if (state.yolo) return { decision: "allow", origin };
+      }
+      return { decision: "ask", kind: "sensitive", origin, category: "g" };
+    }
     if (req.accountId && e?.authAlways?.includes(req.accountId)) return { decision: "allow", origin };
     if (authAutoAllowed(e, req.url, state.denylist)) return { decision: "allow", origin, via: "authAuto" };
     return { decision: "ask", kind: "sensitive", origin, category: "g" };
