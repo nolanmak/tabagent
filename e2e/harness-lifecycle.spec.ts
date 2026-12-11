@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +11,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { expect, test } from "@playwright/test";
 import { stopBridge } from "./bridge-process";
 import { Harness } from "./harness";
+import { authServer } from "./fixtures/auth/server";
 
 const CLI = fileURLToPath(new URL("../packages/bridge/dist/cli.js", import.meta.url));
 const TREE = fileURLToPath(new URL("./stubs/agent-tree.mjs", import.meta.url));
@@ -33,6 +34,25 @@ function pidIsAlive(pid: number) {
     throw error;
   }
 }
+
+test("the auth fixture closes even when a client leaves a request open", async () => {
+  const fixture = await authServer();
+  const socket = createConnection(fixture.port, "127.0.0.1");
+  const socketClosed = once(socket, "close");
+  const requestStarted = once(fixture.server, "request");
+  socket.write("POST /auth/signup HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nemail=");
+  let closing: Promise<void> | undefined;
+  try {
+    await requestStarted;
+    let stopped = false;
+    closing = fixture.close().then(() => { stopped = true; });
+    await expect.poll(() => stopped, { timeout: 1_000 }).toBe(true);
+  } finally {
+    socket.destroy();
+    await socketClosed;
+    await (closing ?? fixture.close());
+  }
+});
 
 test("the bridge exits when its harness worker is killed", async () => {
   test.skip(process.platform === "win32", "requires POSIX SIGKILL and PID probing");

@@ -379,7 +379,12 @@ built-in lists, and the gate re-checks the host every time, so adding a site to 
 stops it at once. Banks are on the seeded denylist, so they cannot have it until the user removes the
 bank from the denylist (#100); after that a bank can have it like any other site, and that is where the
 payment warning matters most. A code consent that `authAuto` allowed is not cached, so turning it off also
-applies at once. Sign-ups (`auth.signup`) still ask every time. YOLO does not turn it on.
+applies at once. Bitwarden sign-ups (`auth.signup`) still ask every time. YOLO does not turn on the saved-credential setting.
+
+Local QA sign-up (`auth.signup` with `localQa: true`) accepts a test email or username on
+HTTP `localhost`, `127.0.0.1`, or `[::1]`. Each call generates a disposable password in the
+extension and discards it after filling. An explicit site denial or denylist entry still applies.
+The sign-up asks for approval outside YOLO mode and runs unattended in YOLO mode.
 
 ### Google sign-in (#79)
 

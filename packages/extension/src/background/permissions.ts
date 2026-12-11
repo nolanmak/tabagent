@@ -119,7 +119,7 @@ export interface GateRequest {
   reasons: string[];
   tabId?: number;
   onDecision?: (promptId: string, outcome: PromptOutcome) => void;
-  /** Category g only. `signup` (#112): asked every time; "Always" neither skips nor is stored. */
+  /** Category g only. For signups (#112), "Always" neither skips the prompt nor is stored. */
   auth?: { accountId: string; accountMasked: string; provider: string; signup?: boolean };
 }
 
@@ -133,7 +133,8 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
     const st = await policyState();
     const signup = !!g.auth?.signup;
     // #112 D1: a sign-up has no saved account to be "Always" for, and authAuto never skips it either.
-    const d = resolve(st, { sessionId: meta.id, cap: (meta.cap as Level) ?? "full", sites: meta.sites ?? [], url: g.url, level: g.level, sensitive: g.sensitive, accountId: signup ? undefined : g.auth?.accountId, signup });
+    const localQaSignup = signup && g.tool === "auth.signup" && g.auth?.provider === "local-qa";
+    const d = resolve(st, { sessionId: meta.id, cap: (meta.cap as Level) ?? "full", sites: meta.sites ?? [], url: g.url, level: g.level, sensitive: g.sensitive, accountId: signup ? undefined : g.auth?.accountId, signup, localQaSignup });
     if (d.decision === "allow") return d.via;
     if (d.decision === "deny") throw err(d.code, d.message, d.hint);
     if (d.kind === "sensitive" && !signup && held.has(`${meta.id}|${d.origin}|${d.category}`)) return undefined;
