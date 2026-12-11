@@ -3,7 +3,7 @@
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
 import { buildIdOf, EXTENSION_RELOAD_FEATURE } from "@tabagent/protocol";
 import { BROWSER_SWITCH_FEATURE, BrowserSwitchAskSchema, BROWSERS_FEATURE, BrowsersListSchema, SessionReleaseSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, TASK_TAB_CLEANUP_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
@@ -36,7 +36,7 @@ import { mirrorMessage, onBridgeAnswer } from "../pure/promptMirror";
 import { isPanelSender } from "../pure/uiSender";
 import { createRouter } from "./router";
 import { attachTarget, sessionHandlers } from "./sessionTools";
-import { endAllHandoffs, endHandoff, endSession, getSession, sessionById, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, setSessionViewLookups, type Session } from "./sessions";
+import { endAllHandoffs, endHandoff, endSession, finishTaskTabs, getSession, sessionById, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, setSessionViewLookups, type Session } from "./sessions";
 import { createRecorder, type ActiveRecording } from "./recorder";
 import { captureLiveFrame, captureMaskedFrame, livePlaceholderFrame, placeholderFrame } from "./recordCapture";
 import { createLiveCapture } from "./live";
@@ -54,7 +54,7 @@ import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCapture
 const VERSION = chrome.runtime.getManifest().version;
 /** #224: set at build time in version_name; `tabagent extension version` shows it. */
 const BUILD_ID = buildIdOf(chrome.runtime.getManifest().version_name);
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, BROWSER_SWITCH_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, TASK_TAB_CLEANUP_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, BROWSER_SWITCH_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
 /** #248: feed ids for profile-switch entries, apart from the router's own sequence. */
 const SWITCH_FEED_BASE = 1_000_000_000;
 let switchFeedSeq = 0;
@@ -389,7 +389,8 @@ export const router = createRouter<Session>({
   getTool: (n) => getTool(n) as any,
   validate: (t, p) => validateParams(t as any, p),
   isPaused,
-  getSession: (m) => getSession(m as SessionMeta),
+  getSession: (m, taskId) => getSession(m as SessionMeta, taskId),
+  finishTaskTabs,
   resolveTab: (s, id) => resolveTab(s, id),
   tabUrl,
   attachTarget: (m, id) => attachTarget(m as SessionMeta, id),

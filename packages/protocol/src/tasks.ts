@@ -5,6 +5,7 @@ import { z } from "zod";
 
 /** Advertised in hello `features` by the extension and in welcome `features` by the bridge. */
 export const TASKS_FEATURE = "tasks";
+export const TASK_TAB_CLEANUP_FEATURE = "task.tabs.cleanup";
 
 export const TASK_OUTCOMES = ["success", "failed", "abandoned", "unknown"] as const;
 export type TaskOutcome = (typeof TASK_OUTCOMES)[number];

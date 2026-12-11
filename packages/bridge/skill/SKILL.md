@@ -66,7 +66,7 @@ Stuck half signed in (every page redirects to the same step, logout does nothing
 - `KILLED`: the user pressed the kill switch. Stop and wait for them to resume.
 - Don't type passwords, card numbers or codes yourself. Use the sign-in tools below, which fill them without showing you the secret.
 - CAPTCHA (with `--profile auth`): call `captcha.solve`. It clicks the checkbox, then uses the solver the user configured. `CAPTCHA_UNSOLVED` names a reason; follow its hint (usually `auth.handoff`). Never try to get past ID, selfie or passkey checks yourself.
-- Close tabs you opened (`tabs {action: "close"}`) or call `session.end` when done.
+- `task.end` closes tabs opened during the task. Pass `keepTabs: true` if the user wants them left open.
 
 ## Dialogs, tabs, downloads
 

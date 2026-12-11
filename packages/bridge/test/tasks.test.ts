@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { TASK_TAB_CLEANUP_FEATURE } from "@tabagent/protocol";
 import { AuditWriter } from "../src/audit";
 import type { Daemon } from "../src/daemon";
 import { auditFiles, parseAuditText, TaskLog, taskLogFromFiles, TaskTracker, type AuditLine } from "../src/tasks";
@@ -273,6 +274,30 @@ describe("daemon: timed tasks", () => {
     const again = await rest(r.base, "/v1/task.end", r.cfg.secret, { outcome: "failed" }, hdr("A"));
     expect(again.body.error.code).toBe("NOT_FOUND");
     expect(lines(join(r.home, "audit.jsonl")).filter((l) => l.event === "task.started")).toHaveLength(1);
+    e.close();
+  });
+
+  it("waits for an in-flight tab open before ending the task", async () => {
+    const r = await startDaemon();
+    daemons.push(r.d);
+    const e = await pairedExt(r.d, undefined, [TASK_TAB_CLEANUP_FEATURE]);
+    const started = await rest(r.base, "/v1/task.start", r.cfg.secret, { goal: "Open a tab" }, hdr("concurrent"));
+    const taskId = started.body.result.taskId;
+    const opening = rest(r.base, "/v1/tabs", r.cfg.secret, { action: "new" }, hdr("concurrent"));
+    const command = await e.next("command");
+    expect(command).toMatchObject({ taskId, tool: "tabs" });
+
+    const ending = r.d.dispatchRaw(command.session, "task.end", { outcome: "success" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(e.msgs.filter((m) => m.type === "command").map((m) => m.tool)).toEqual(["tabs"]);
+
+    e.send({ type: "result", id: command.id, ...okEnvelope({ tabId: 17 }, "tabs") });
+    const cleanup = await e.next("command");
+    expect(cleanup).toMatchObject({ taskId, tool: "task.end" });
+    e.send({ type: "result", id: cleanup.id, ...okEnvelope({ closedTabs: 1 }, "task.end") });
+    expect((await opening).body.result).toEqual({ tabId: 17 });
+    expect(await ending).toMatchObject({ ok: true, result: { taskId, closedTabs: 1, callCount: 1 } });
+    expect(lines(join(r.home, "audit.jsonl")).filter((l) => l.tool).map((l) => l.tool)).toEqual(["tabs"]);
     e.close();
   });
 

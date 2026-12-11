@@ -27,7 +27,7 @@ export const navHandlers: Record<string, Handler> = {
     noteAction(c.meta.id);
     // D16: the target origin is checked before navigating.
     await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`);
-    const tabId = await resolveTab(c.s, c.p.tabId, true);
+    const tabId = await resolveTab(c.s, c.p.tabId, true, c.taskId);
     return withTabLock(tabId, async () => {
       assertNoDialog(tabId, c.tool.name);
       const drv = await driverFor(tabId, target);

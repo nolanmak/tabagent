@@ -841,7 +841,7 @@ MCP name `task_start` · level none · profiles core · lite supported · handle
 
 ### task.end
 
-End the open task.
+End the task and close tabs it opened. Set keepTabs to leave them open.
 
 MCP name `task_end` · level none · profiles core · lite supported · handled by bridge
 
@@ -849,6 +849,7 @@ MCP name `task_end` · level none · profiles core · lite supported · handled 
 |---|---|---|---|
 | `outcome` | "success" \| "failed" \| "abandoned" | yes |  |
 | `note` | string |  |  |
+| `keepTabs` | boolean |  |  |
 
 ## settings
 

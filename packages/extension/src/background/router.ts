@@ -31,6 +31,7 @@ export interface CommandLike {
   session: SessionMetaLike;
   tool: string;
   params: unknown;
+  taskId?: string | null;
 }
 
 export interface ErrorJson {
@@ -86,7 +87,8 @@ export interface RouterDeps<S = unknown> {
   /** Throws a BAD_REQUEST error on invalid params; returns parsed params. */
   validate(tool: ToolLike, params: unknown): Record<string, unknown>;
   isPaused(): boolean | Promise<boolean>;
-  getSession(meta: SessionMetaLike): Promise<S>;
+  getSession(meta: SessionMetaLike, taskId?: string | null): Promise<S>;
+  finishTaskTabs?(sessionId: string, taskId: string, keepTabs: boolean): Promise<number>;
   /** Session tab for this command; throws NOT_FOUND / TAB_BUSY. */
   resolveTab(session: S, tabId: number | undefined): Promise<number>;
   tabUrl(tabId: number): Promise<string>;
@@ -96,7 +98,7 @@ export interface RouterDeps<S = unknown> {
   authorize(req: AuthorizeRequest): Promise<unknown>;
   /** Mark a static sensitive approval as valid for the duration of this command. */
   holdApproval?(sessionId: string, origin: string, category: SensitiveCategory): () => void;
-  handler(name: string): ((ctx: { s: S; meta: SessionMetaLike; p: any; tool: any; tabId?: number; url?: string; cmdId: string; policySnapshot?: string; denylistReview?: DenylistReview; assertActive: () => void; auditNote: (n: AuditNote) => void }) => Promise<unknown>) | undefined;
+  handler(name: string): ((ctx: { s: S; meta: SessionMetaLike; p: any; tool: any; tabId?: number; url?: string; cmdId: string; taskId?: string; policySnapshot?: string; denylistReview?: DenylistReview; assertActive: () => void; auditNote: (n: AuditNote) => void }) => Promise<unknown>) | undefined;
   /**
    * DA1 (review H1): runs before authorize; throws to refuse a credential read on a tab
    * TabAgent typed a secret into. Nothing (YOLO, pre-approval) overrides it.
@@ -308,7 +310,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         };
       }
       deps.feed?.({ ...feedBase(), params: audit.params, status: ok ? "ok" : audit.outcome === "denied" ? "denied" : "error", errorCode: err?.code, ms, resultSummary: audit.resultSummary });
-      if (deps.afterCommand) {
+      if (deps.afterCommand && toolName !== "task.end") {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const hook = Promise.resolve()
           .then(() => deps.afterCommand!({ meta: cmd.session, tool: toolName, ...(action ? { action } : {}), ...(cmdTab != null ? { tabId: cmdTab } : {}), outcome: audit.outcome, ...(err?.code ? { errorCode: err.code } : {}), ms }))
@@ -345,10 +347,15 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         setInflight();
         return await finish(true, await deps.killAll(cmd.session));
       }
-      if (await deps.isPaused()) throw new RouterError("KILLED", "The user stopped all agents with the TabAgent kill switch", "Ask the user to press Resume in the TabAgent side panel.");
+      const paused = await deps.isPaused();
+      if (tool.name === "task.end" && cmd.taskId && deps.finishTaskTabs) {
+        const closedTabs = await deps.finishTaskTabs(cmd.session.id, cmd.taskId, paused || params.keepTabs === true);
+        return await finish(true, { closedTabs });
+      }
+      if (paused) throw new RouterError("KILLED", "The user stopped all agents with the TabAgent kill switch", "Ask the user to press Resume in the TabAgent side panel.");
 
       const req: Requirements = requirementsFor(tool, params);
-      const session = await deps.getSession(cmd.session);
+      const session = await deps.getSession(cmd.session, cmd.taskId);
       const run = async () => {
         let tabId: number | undefined;
         let url = "";
@@ -415,7 +422,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         const h = deps.handler(tool.name);
         if (!h) throw new RouterError("UNSUPPORTED", `No handler for ${tool.name} in this extension version`);
         assertActive();
-        const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, policySnapshot, denylistReview, assertActive, auditNote });
+        const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, taskId: cmd.taskId ?? undefined, policySnapshot, denylistReview, assertActive, auditNote });
         await deps.recordWorkflowStep?.(captured, result);
         // nav.goto and tabs new find or open their tab inside the handler.
         if (deps.afterCommand && (tool.name === "tabs" || tool.name.startsWith("nav."))) {
