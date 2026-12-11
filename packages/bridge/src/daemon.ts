@@ -36,6 +36,7 @@ import {
   type SessionMeta,
   TASK_LIMITS,
   TASKS_FEATURE,
+  TASK_TAB_CLEANUP_FEATURE,
   RECORDING_UPLOAD_FEATURE,
   TasksLabelSchema,
   TasksListSchema,
@@ -312,6 +313,8 @@ export class Daemon {
   /** MP7: recent takeovers of a healthy connection, per browserId. */
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
+  private taskCalls = new Map<string, Set<Promise<OutputResponse>>>();
+  private endingTasks = new Set<string>();
   /** #248: profile-switch questions waiting for the target browser's answer, by ask id. */
   /** #248: sessions that moved away from a profile while it was offline; it releases them when it reconnects. */
   private pendingReleases = new Map<string, Set<string>>();
@@ -641,19 +644,41 @@ export class Daemon {
     this.liveHub.settingsChanged();
   }
 
-  /** #158: tools the bridge answers itself (task.start / task.end). */
-  private bridgeTool(meta: SessionMeta, tool: string, params: Record<string, unknown>): OutputResponse {
+  /** #158: tools that derive their result from bridge state. */
+  private async bridgeTool(meta: SessionMeta, tool: string, params: Record<string, unknown>): Promise<OutputResponse> {
     const who = { caller: meta.label, session: meta.id };
     switch (tool) {
       case "task.start":
         return { ok: true, result: this.tasks.start(who, String(params.goal ?? "")) };
       case "task.end":
-        return { ok: true, result: this.tasks.end(who, { outcome: params.outcome as TaskOutcome, note: params.note as string | undefined }) };
+        return this.endTask(meta, params);
       case "browsers":
         // D2: never binds; `bound` is this session's browser, if it has one yet.
         return { ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(meta.id) ?? null } };
     }
     throw new TabAgentError("UNSUPPORTED", `${tool} is not handled by the bridge`);
+  }
+
+  private async endTask(meta: SessionMeta, params: Record<string, unknown>): Promise<OutputResponse> {
+    const taskId = this.tasks.openTask(meta.id)?.taskId;
+    if (!taskId) throw new TabAgentError("NOT_FOUND", "This session has no open task", "Call task.start first.");
+    if (this.endingTasks.has(taskId)) throw new TabAgentError("BAD_REQUEST", "This task is already ending");
+    this.endingTasks.add(taskId);
+    try {
+      // A command already started in the task can still open a tab before it returns.
+      await Promise.allSettled(this.taskCalls.get(taskId) ?? []);
+      const conn = this.conns.get(this.bindings.get(meta.id) ?? "");
+      let closedTabs = 0;
+      if (this.live(conn) && conn.features.has(TASK_TAB_CLEANUP_FEATURE)) {
+        const cleanup = await this.send(meta, "task.end", params, conn, taskId);
+        if (!cleanup.ok) return cleanup;
+        closedTabs = (cleanup.result as { closedTabs: number }).closedTabs;
+      }
+      const result = this.tasks.end({ caller: meta.label, session: meta.id }, { taskId, outcome: params.outcome as TaskOutcome, note: params.note as string | undefined });
+      return { ok: true, result: { ...result, closedTabs } };
+    } finally {
+      this.endingTasks.delete(taskId);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1418,6 +1443,11 @@ export class Daemon {
     this.pending.delete(raw.id);
     clearTimeout(p.timer);
     this.handoff.commandEnded(raw.id);
+    // The task's own start/end events are its audit records.
+    if (p.tool === "task.end") {
+      p.resolve(raw.ok ? { ok: true, result: raw.result } : { ok: false, error: TabAgentError.from(raw.error ?? {}).toJSON() });
+      return;
+    }
     const who = this.whoFor(p.meta, p.browserId);
     const env = ResultEnvelopeSchema.safeParse(raw);
     if (env.success) this.audit.record({ ...env.data.audit, durationMs: env.data.audit.durationMs ?? Math.max(0, this.now() - p.startedAt) }, who);
@@ -1473,24 +1503,37 @@ export class Daemon {
       if (!tool) throw new TabAgentError("BAD_REQUEST", `Unknown tool "${toolName}"`, "GET /v1/tools lists tools.");
       const params = validateParams(tool, rawParams);
       if (tool.name === "browsers" && params.action === "switch") return await this.switchBrowser(meta, params);
-      if (tool.handledBy === "bridge") return this.bridgeTool(meta, tool.name, params);
+      if (tool.handledBy === "bridge") return await this.bridgeTool(meta, tool.name, params);
       if (tool.name === "session.kill_all") return await this.killAll(meta, params);
-      // D2: the session's own browser (bound on its first routed call); never another one.
-      const conn = await this.route(meta, tool.name, params);
-      // #218 A4: follow=active watches the session that acted last.
-      this.liveHub.acted(meta.id);
-      // Legacy extensions can't ask for path validation after approval; validate up front for them only.
-      if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
-      const resp = await this.send(meta, tool.name, params, conn);
-      if (resp.ok && tool.name === "session.end") this.tasks.sessionEnded(meta.id);
-      // #248: a result that lands after the session switched profiles must not re-add the old profile's download ids.
-      if (resp.ok) return this.afterResult(meta, tool.name, resp, this.bindings.get(meta.id) !== conn.browserId);
-      return resp;
+      const task = this.tasks.openTask(meta.id);
+      const taskId = task?.explicit && !this.endingTasks.has(task.taskId) ? task.taskId : null;
+      const call = this.dispatchBrowser(meta, tool.name, params, taskId);
+      if (!taskId) return await call;
+      let calls = this.taskCalls.get(taskId);
+      if (!calls) this.taskCalls.set(taskId, (calls = new Set()));
+      calls.add(call);
+      try {
+        return await call;
+      } finally {
+        calls.delete(call);
+        if (calls.size === 0) this.taskCalls.delete(taskId);
+      }
     } catch (e) {
       const err = toTabAgentError(e);
       this.audit.minimal(tool?.name ?? String(toolName).slice(0, 64), err.code === "PERMISSION_DENIED" ? "denied" : "error", this.whoFor(meta), err.code, undefined, this.now() - started);
       return { ok: false, error: err.toJSON() };
     }
+  }
+
+  private async dispatchBrowser(meta: SessionMeta, tool: string, params: Record<string, unknown>, taskId: string | null): Promise<OutputResponse> {
+    // D2: the session's own browser (bound on its first routed call); never another one.
+    const conn = await this.route(meta, tool, params);
+    this.liveHub.acted(meta.id);
+    if (tool === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
+    const resp = await this.send(meta, tool, params, conn, conn.features.has(TASK_TAB_CLEANUP_FEATURE) ? taskId : undefined);
+    if (resp.ok && tool === "session.end") this.tasks.sessionEnded(meta.id);
+    // #248: a result after a profile switch must not re-add the old profile's download ids.
+    return resp.ok ? this.afterResult(meta, tool, resp, this.bindings.get(meta.id) !== conn.browserId) : resp;
   }
 
   /** Wrapped response for the output edge (D21). MCP, REST and CLI all go through here. */
@@ -1530,7 +1573,7 @@ export class Daemon {
     return TIMEOUTS.prompt + Math.min(t, TIMEOUTS.max) + 15_000 + extra + (meta ? captchaExtraTimeout(tool, meta) : 0);
   }
 
-  private send(meta: SessionMeta, tool: string, params: Record<string, unknown>, conn: ExtConn): Promise<OutputResponse> {
+  private send(meta: SessionMeta, tool: string, params: Record<string, unknown>, conn: ExtConn, taskId?: string | null): Promise<OutputResponse> {
     const id = randomUUID();
     const ms = this.commandTimeoutMs(tool, params, meta);
     const ws = conn.ws;
@@ -1541,7 +1584,7 @@ export class Daemon {
         resolve({ ok: false, error: { code: "TIMEOUT", message: `${tool} did not finish in ${Math.round(ms / 1000)}s` } });
       }, ms);
       this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now(), browserId: conn.browserId });
-      this.sendTo(ws, { type: "command", id, session: meta, tool, params });
+      this.sendTo(ws, { type: "command", id, session: meta, tool, params, taskId });
     });
   }
 

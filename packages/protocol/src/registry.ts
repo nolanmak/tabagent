@@ -987,9 +987,9 @@ export const TOOLS = [
   def({
     name: "task.end",
     group: "task",
-    description: "End the open task.",
-    params: z.object({ outcome: z.enum(TASK_END_OUTCOMES), note: z.string().max(TASK_LIMITS.note).optional() }),
-    result: loose({ taskId: z.string(), durationMs: z.number(), callCount: z.number() }),
+    description: "End the task and close tabs it opened. Set keepTabs to leave them open.",
+    params: z.object({ outcome: z.enum(TASK_END_OUTCOMES), note: z.string().max(TASK_LIMITS.note).optional(), keepTabs: z.boolean().optional() }),
+    result: loose({ taskId: z.string(), durationMs: z.number(), callCount: z.number(), closedTabs: z.number().optional() }),
     level: "none",
     pageContent: [],
     profiles: ["core"],

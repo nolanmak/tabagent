@@ -16,6 +16,9 @@ export interface Session {
   tabIds: number[];
   /** Tabs adopted with tabs attach: ungrouped and left open on session end. */
   attached: number[];
+  /** Task that opened each agent-created tab, and the running task for newly adopted popups. */
+  tabTasks?: Record<number, string>;
+  activeTask?: string;
   active?: number;
   groupId?: number;
   color: GroupColor;
@@ -54,6 +57,7 @@ export function restoreSessions(): Promise<void> {
       }
       s.tabIds = live;
       s.attached = (s.attached ?? []).filter((t) => live.includes(t));
+      if (s.tabTasks) s.tabTasks = Object.fromEntries(Object.entries(s.tabTasks).filter(([id]) => live.includes(Number(id))));
       if (s.active != null && !live.includes(s.active)) s.active = live[live.length - 1];
       sessions.set(s.meta.id, s);
       for (const id of live) owner.set(id, s.meta.id);
@@ -181,17 +185,22 @@ export function updateBadge() {
   onChange?.();
 }
 
-export async function getSession(meta: SessionMeta): Promise<Session> {
+export async function getSession(meta: SessionMeta, taskId?: string | null): Promise<Session> {
   await restoreSessions();
   let s = sessions.get(meta.id);
   if (!s) {
     const index = nextIndex++;
     s = { meta, tabIds: [], attached: [], color: COLORS[index % COLORS.length], index, created: Date.now(), lastUsed: Date.now() };
+    if (taskId) s.activeTask = taskId;
     sessions.set(meta.id, s);
     await persist();
   } else {
     s.meta = meta;
     s.lastUsed = Date.now();
+    if (taskId !== undefined && s.activeTask !== (taskId ?? undefined)) {
+      s.activeTask = taskId ?? undefined;
+      await persist();
+    }
     // #189: a tool call is activity: the panel moves this session up (throttled).
     activityBroadcast();
   }
@@ -235,11 +244,14 @@ async function groupTab(s: Session, tabId: number) {
   }
 }
 
-export async function addTab(s: Session, tabId: number, opts: { attached?: boolean; makeActive?: boolean } = {}) {
+export async function addTab(s: Session, tabId: number, opts: { attached?: boolean; makeActive?: boolean; taskId?: string } = {}) {
   if (privateTabs.has(tabId)) throw new TabAgentError("PERMISSION_DENIED", `Tab ${tabId} is a private sign-in tab`);
   const o = owner.get(tabId);
   if (o && o !== s.meta.id) throw new TabAgentError("TAB_BUSY", `Tab ${tabId} belongs to another agent session (${sessions.get(o)?.meta.label ?? o})`);
-  if (!s.tabIds.includes(tabId)) s.tabIds.push(tabId);
+  if (!s.tabIds.includes(tabId)) {
+    s.tabIds.push(tabId);
+    if (opts.taskId && !opts.attached) (s.tabTasks ??= {})[tabId] = opts.taskId;
+  }
   if (opts.attached && !s.attached.includes(tabId)) s.attached.push(tabId);
   owner.set(tabId, s.meta.id);
   if (opts.makeActive !== false) s.active = tabId;
@@ -247,7 +259,7 @@ export async function addTab(s: Session, tabId: number, opts: { attached?: boole
   await persist();
 }
 
-export async function newTab(s: Session, url = "about:blank"): Promise<chrome.tabs.Tab> {
+export async function newTab(s: Session, url = "about:blank", taskId?: string): Promise<chrome.tabs.Tab> {
   let windowId: number | undefined;
   const ref = s.tabIds[s.tabIds.length - 1];
   if (ref != null) {
@@ -264,7 +276,7 @@ export async function newTab(s: Session, url = "about:blank"): Promise<chrome.ta
   }
   // D10: never bring a tab or window to the front.
   const tab = await chrome.tabs.create({ url, active: false, windowId });
-  await addTab(s, tab.id!);
+  await addTab(s, tab.id!, { taskId });
   return tab;
 }
 
@@ -293,6 +305,7 @@ export async function markPrivateTab(tabId: number) {
     if (s) {
       s.tabIds = s.tabIds.filter((t) => t !== tabId);
       s.attached = s.attached.filter((t) => t !== tabId);
+      if (s.tabTasks) delete s.tabTasks[tabId];
       if (s.active === tabId) s.active = s.tabIds[s.tabIds.length - 1];
       await persist();
     }
@@ -343,7 +356,7 @@ function refusePrivateOrHandoff(tabId: number) {
 export const NO_TABS_HINT = "call tabs new (tabs action=new), or nav.goto with a url";
 
 /** Resolve the tab a command should act on (D9, D10). */
-export async function resolveTab(s: Session, tabId?: number, create = false): Promise<number> {
+export async function resolveTab(s: Session, tabId?: number, create = false, taskId?: string): Promise<number> {
   await restoreSessions();
   if (tabId != null) {
     refusePrivateOrHandoff(tabId);
@@ -361,7 +374,7 @@ export async function resolveTab(s: Session, tabId?: number, create = false): Pr
     refusePrivateOrHandoff(s.active);
     return s.active;
   }
-  if (create) return (await newTab(s)).id!;
+  if (create) return (await newTab(s, "about:blank", taskId)).id!;
   throw new TabAgentError("NOT_FOUND", "This session has no tabs yet", NO_TABS_HINT);
 }
 
@@ -389,6 +402,7 @@ export async function removeTab(tabId: number) {
   if (!s) return;
   s.tabIds = s.tabIds.filter((t) => t !== tabId);
   s.attached = s.attached.filter((t) => t !== tabId);
+  if (s.tabTasks) delete s.tabTasks[tabId];
   if (s.active === tabId) s.active = s.tabIds[s.tabIds.length - 1];
   await persist();
 }
@@ -404,6 +418,34 @@ export async function releaseAttachedTab(sessionId: string, tabId: number): Prom
   await removeTab(tabId);
   await chrome.tabs.ungroup(tabId).catch(() => {});
   return true;
+}
+
+/** Release the task's tabs, closing only those the session still owns. */
+export async function finishTaskTabs(sessionId: string, taskId: string, keepTabs: boolean): Promise<number> {
+  await restoreSessions();
+  const s = sessions.get(sessionId);
+  if (!s) return 0;
+  if (s.activeTask === taskId) s.activeTask = undefined;
+  let closed = 0;
+  try {
+    for (const tabId of s.tabIds.slice()) {
+      if (s.tabTasks?.[tabId] !== taskId) continue;
+      if (!keepTabs && owner.get(tabId) === sessionId && !s.attached.includes(tabId) && !inHandoff(tabId)) {
+        try {
+          await chrome.tabs.remove(tabId);
+          closed++;
+        } catch {
+          if (owner.get(tabId) === sessionId && await chrome.tabs.get(tabId).catch(() => null)) {
+            throw new TabAgentError("INTERNAL", `Could not close tab ${tabId}`, "Retry task.end to close the remaining tabs.");
+          }
+        }
+      }
+      delete s.tabTasks[tabId];
+    }
+  } finally {
+    await persist();
+  }
+  return closed;
 }
 
 /** #171: told about every session that ends, whichever way (panel, session.end, the bridge). */
@@ -476,7 +518,7 @@ export async function adoptOpened(openerTabId: number | undefined, tabId: number
   if (!sid || owner.has(tabId) || privateTabs.has(tabId) || privateTabs.has(openerTabId)) return;
   const s = sessions.get(sid);
   if (!s) return;
-  await addTab(s, tabId, { makeActive: false });
+  await addTab(s, tabId, { makeActive: false, taskId: s.activeTask });
 }
 
 /** The user dragged a tab out of the session's group: it leaves the session (D9). */
