@@ -1,0 +1,70 @@
+// @vitest-environment happy-dom
+// #68: agent and manual capture describe a target with the same in-page function, so the same
+// control yields the same locator evidence whichever source recorded it.
+import { describe, expect, it } from "vitest";
+import { workflowTarget } from "../src/pagelib/workflowTarget";
+
+function load(html: string) {
+  document.open();
+  document.write(html);
+  document.close();
+}
+const PORTAL = `
+<header><nav aria-label="Primary"><a href="/">Home</a></nav></header>
+<main>
+  <h1>Reports</h1>
+  <form aria-label="Report search">
+    <label>Search <input id="q" type="search" name="q"></label>
+    <label for="report">Report</label>
+    <select id="report" name="report"><option value="q3">Q3</option><option value="q4">Q4</option></select>
+    <label>Access code <input id="otp" autocomplete="one-time-code" name="code"></label>
+    <label>Password <input id="pw" type="password" name="p"></label>
+    <label>Card <input id="cc" autocomplete="cc-number" name="x"></label>
+    <label>Attach <input id="file" type="file" name="f"></label>
+  </form>
+  <section aria-label="Downloads"><h2>Monthly</h2><button class="btn primary" data-testid="dl">Download CSV</button></section>
+</main>`;
+
+const el = (sel: string) => document.querySelector(sel)!;
+
+describe("workflowTarget locator evidence (#68)", () => {
+  it("records role, accessible name, landmark/heading context and a selector fingerprint", () => {
+    load(PORTAL);
+    expect(workflowTarget(el("#q"))).toEqual({ role: "searchbox", name: "Search", context: "Report search", selector: "#q" });
+    expect(workflowTarget(el("#report"))).toEqual({ role: "combobox", name: "Report", context: "Report search", selector: "#report" });
+    expect(workflowTarget(el('[data-testid="dl"]'))).toEqual({ role: "button", name: "Download CSV", context: "Downloads › Monthly", text: "Download CSV", selector: '[data-testid="dl"]' });
+  });
+
+  it("is deterministic: the same control in an equivalent document gives identical evidence", () => {
+    load(PORTAL);
+    const first = [workflowTarget(el("#q")), workflowTarget(el("#report")), workflowTarget(el('[data-testid="dl"]'))];
+    load(PORTAL.replace('class="btn primary"', 'class="btn-v2 accent"'));
+    expect([workflowTarget(el("#q")), workflowTarget(el("#report")), workflowTarget(el('[data-testid="dl"]'))]).toEqual(first);
+  });
+
+  it("never carries a typed value and flags password, one-time-code and card fields as sensitive", () => {
+    load(PORTAL);
+    (el("#q") as HTMLInputElement).value = "widgets";
+    (el("#otp") as HTMLInputElement).value = "123456";
+    expect(JSON.stringify(workflowTarget(el("#q")))).not.toContain("widgets");
+    expect(workflowTarget(el("#otp"))).toMatchObject({ name: "Access code", sensitive: true });
+    expect(workflowTarget(el("#pw"))).toMatchObject({ sensitive: true });
+    expect(workflowTarget(el("#cc"))).toMatchObject({ sensitive: true });
+    expect(JSON.stringify(workflowTarget(el("#otp")))).not.toContain("123456");
+    expect(workflowTarget(el("#q")).sensitive).toBeUndefined();
+  });
+
+  it("marks a file input so replay can stop before an upload", () => {
+    load(PORTAL);
+    expect(workflowTarget(el("#file"))).toMatchObject({ role: "button", file: true });
+  });
+
+  it("falls back to the landmark role when no label or heading exists, and bounds long text", () => {
+    load(`<main><button>${"x".repeat(400)}</button></main>`);
+    const t = workflowTarget(el("button"));
+    expect(t.context).toBe("main");
+    expect(t.name.length).toBeLessThanOrEqual(120);
+    expect(t.text!.length).toBeLessThanOrEqual(120);
+    expect(t.selector).toBe("button");
+  });
+});

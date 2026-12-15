@@ -1,14 +1,21 @@
 /** Browser-independent recipe capture, redaction, and bounded locator healing. */
 import { TabAgentError } from "@tabagent/protocol";
-export type Locator = { role?: string; name?: string; label?: string; text?: string; selector?: string; context?: string };
+/**
+ * Semantic locator evidence (#68): role/name, surrounding landmark/heading context, visible text,
+ * and a selector fingerprint as a fallback. `sensitive` marks a password, MFA or card field and
+ * `file` a file input; both come from the page (pagelib/workflowTarget), never from a value.
+ */
+export type Locator = { role?: string; name?: string; label?: string; text?: string; selector?: string; context?: string; sensitive?: true; file?: true };
 export type InputValue = { kind: "fixed"; value: string } | { kind: "parameter"; placeholder: string } | { kind: "secret-ref"; placeholder: string } | { kind: "omit" };
 /** Metadata-only expectation for a download. Names, URLs, and file contents never enter a recipe. */
 export type DownloadExpectation = { extension?: string; mime?: string; bytes?: number };
-export type WorkflowStep = { kind: "navigate" | "wait" | "click" | "input" | "select" | "press" | "download" | "check" | "scroll"; url?: string; checked?: boolean; dx?: number; dy?: number; locator?: Locator; value?: InputValue; options?: string[]; key?: string; waitFor?: "load" | "networkidle" | "selector" | "text" | "url"; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
+export type WorkflowStep = { kind: "navigate" | "wait" | "click" | "input" | "select" | "press" | "download" | "check" | "scroll" | "upload"; url?: string; checked?: boolean; dx?: number; dy?: number; locator?: Locator; value?: InputValue; options?: string[]; key?: string; waitFor?: "load" | "networkidle" | "selector" | "text" | "url"; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
 export type WorkflowAssertion = { kind: "url_includes"; value: string };
-export type CaptureEvent = { kind: WorkflowStep["kind"]; url?: string; checked?: boolean; dx?: number; dy?: number; target?: Locator & { value?: string }; values?: string[]; key?: string; waitFor?: WorkflowStep["waitFor"]; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
+export type CaptureEvent = { kind: WorkflowStep["kind"]; url?: string; /** nav.back/forward/reload: the URL comes from the command result. */ fromResult?: true; checked?: boolean; dx?: number; dy?: number; target?: Locator & { value?: string }; values?: string[]; key?: string; waitFor?: WorkflowStep["waitFor"]; waitValue?: string; timeoutMs?: number; download?: DownloadExpectation };
 export type LocatorCandidate = Required<Pick<Locator, "role" | "name" | "selector">> & Pick<Locator, "label" | "text" | "context">;
-export type WorkflowRecipe = { version: 1; id: string; name: string; createdAt: number; source: "agent" | "manual" | "mixed"; status: "draft" | "reviewed"; steps: WorkflowStep[]; assertions?: WorkflowAssertion[]; stopRules: string[]; /** Human-reviewed key identifying an artifact/outcome that must not repeat. */ dedupeKey?: string };
+/** A value a run must be given (parameter) or that only a person can supply (secret-ref). */
+export type InputSpec = { name: string; kind: "parameter" | "secret-ref" };
+export type WorkflowRecipe = { version: 1; id: string; name: string; createdAt: number; source: "agent" | "manual" | "mixed"; status: "draft" | "reviewed"; inputs?: InputSpec[]; steps: WorkflowStep[]; assertions?: WorkflowAssertion[]; stopRules: string[]; /** Human-reviewed key identifying an artifact/outcome that must not repeat. */ dedupeKey?: string };
 export type RunState = "queued" | "running" | "succeeded" | "skipped" | "blocked" | "failed" | "cancelled";
 export type WorkflowRunReason = "NO_EXTENSION" | "AUTH_REQUIRED" | "AMBIGUOUS_TARGET" | "POLICY_DENIED" | "ASSERTION_FAILED" | "SENSITIVE_ACTION";
 
@@ -31,8 +38,8 @@ export function resolveReplayInput(value: InputValue | undefined, inputs: Record
 
 function locator(target: CaptureEvent["target"]): Locator | undefined {
   if (!target) return undefined;
-  const { role, name, label, text, selector, context } = target;
-  const out = { role, name, label, text, selector, context };
+  const { role, name, label, text, selector, context, sensitive, file } = target;
+  const out: Locator = { role, name, label, text, selector, context, ...(sensitive === true ? { sensitive } : {}), ...(file === true ? { file } : {}) };
   return Object.values(out).some(Boolean) ? out : undefined;
 }
 
@@ -52,6 +59,14 @@ export function agentCaptureEvent(tool: string, params: Record<string, unknown>,
   switch (tool) {
     case "nav.goto":
       return typeof params.url === "string" ? { kind: "navigate", url: params.url } : undefined;
+    case "nav.reload":
+    case "nav.back":
+    case "nav.forward":
+      // Represented, not dropped (#68): replay navigates to the page the command landed on.
+      return { kind: "navigate", url, fromResult: true };
+    case "act.upload":
+      // The file paths are never recorded; replay always stops at this step for a person.
+      return hasRef ? { kind: "upload", url, target: t } : undefined;
     case "nav.wait":
       if (!WAIT_KINDS.has(String(params.for))) return undefined;
       return { kind: "wait", waitFor: params.for as WorkflowStep["waitFor"], ...(typeof params.value === "string" ? { waitValue: params.value } : {}), timeoutMs: typeof params.timeout === "number" ? params.timeout : undefined };
@@ -77,6 +92,24 @@ export function agentCaptureEvent(tool: string, params: Record<string, unknown>,
   return undefined;
 }
 
+/** Fill a navigation event's URL from its command result; undefined when there is no web page to replay. */
+export function completeAgentEvent(event: CaptureEvent, result: unknown): CaptureEvent | undefined {
+  if (!event.fromResult) return event;
+  const url = (result as { url?: unknown } | null)?.url;
+  return typeof url === "string" && /^https?:\/\//i.test(url) ? { kind: "navigate", url } : undefined;
+}
+
+const sameControl = (a: CaptureEvent["target"], b: CaptureEvent["target"]) => !!a && !!b && a.selector === b.selector && a.name === b.name && a.role === b.role;
+/**
+ * Manual capture (#68): consecutive changes to the same select or field collapse to the last
+ * one, so keyboard selection that steps through options records the option the user settled on.
+ */
+export function appendManualEvent(events: readonly CaptureEvent[], event: CaptureEvent): CaptureEvent[] {
+  const last = events.at(-1);
+  if (last && (event.kind === "select" || event.kind === "input") && last.kind === event.kind && last.url === event.url && sameControl(last.target, event.target)) return [...events.slice(0, -1), event];
+  return [...events, event];
+}
+
 /** Among several find() matches, the single one whose name equals the locator's name. */
 export function exactNameMatch<M extends { name?: string; role?: string }>(wanted: Locator, matches: readonly M[]): M | null {
   const want = norm(wanted.name ?? wanted.label ?? wanted.text);
@@ -90,7 +123,12 @@ export function normalizeCaptureEvent(event: CaptureEvent): WorkflowStep {
   if (event.kind === "navigate") return { kind: "navigate", url: event.url };
   if (event.kind === "wait") return { kind: "wait", waitFor: event.waitFor, ...(typeof event.waitValue === "string" ? { waitValue: event.waitValue } : {}), timeoutMs: event.timeoutMs };
   if (event.kind === "download") return { kind: "download", download: event.download, timeoutMs: event.timeoutMs };
-  if (event.kind === "input") return { kind: "input", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), value: classifyInput(event.target?.name ?? event.target?.label ?? "input", event.target?.value ?? "") };
+  if (event.kind === "input") {
+    // A field the page marks sensitive is omitted whatever its label says; its value never enters the step.
+    const value: InputValue = event.target?.sensitive === true ? { kind: "omit" } : classifyInput(event.target?.name ?? event.target?.label ?? "input", event.target?.value ?? "");
+    return { kind: "input", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), value };
+  }
+  if (event.kind === "upload") return { kind: "upload", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}) };
   if (event.kind === "select") return { kind: "select", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), options: (event.values ?? []).filter((value) => typeof value === "string").map((value) => value.slice(0, 300)).slice(0, 20) };
   if (event.kind === "press") return { kind: "press", ...(event.url ? { url: event.url } : {}), key: event.key ?? "", ...(target ? { locator: target } : {}) };
   if (event.kind === "check") return { kind: "check", ...(event.url ? { url: event.url } : {}), ...(target ? { locator: target } : {}), checked: event.checked !== false };
@@ -112,13 +150,20 @@ export function buildRecipe(id: string, name: string, source: WorkflowRecipe["so
 }
 
 const UNSAFE = /delete|remove|destroy|send|submit|pay|purchase|buy|transfer|withdraw|deposit|wire|upload|invite|share|account|password|sign.?in|log.?in|mfa|otp|verify/i;
-const STEP_KINDS = new Set<WorkflowStep["kind"]>(["navigate", "wait", "click", "input", "select", "press", "download", "check", "scroll"]);
+const STEP_KINDS = new Set<WorkflowStep["kind"]>(["navigate", "wait", "click", "input", "select", "press", "download", "check", "scroll", "upload"]);
+const labelText = (step: WorkflowStep) => [step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" ");
+/** A password, MFA, card or similar field: its value may only be omitted or a secret reference. */
+export function isSensitiveStep(step: WorkflowStep) {
+  return step.locator?.sensitive === true || OMIT.test(labelText(step));
+}
+const CARD_LIKE = (value: string) => /^\d{13,19}$/.test(value.replace(/[ -]/g, ""));
 /** A replay recipe is deliberately narrower than interactive agent actions. */
 export function replayBlockReason(step: WorkflowStep): string | null {
   if (!STEP_KINDS.has(step.kind)) return "unknown workflow step kind";
+  if (step.kind === "upload" || step.locator?.file === true) return "uploading a file needs a person to choose it";
   if (step.kind === "input" && !step.value) return "input has no value";
   if (step.kind === "input" && (step.value?.kind === "secret-ref" || step.value?.kind === "omit")) return "input needs a secret, or was intentionally omitted";
-  if (step.kind === "input" && OMIT.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "input target looks sensitive, so its value cannot be replayed";
+  if (step.kind === "input" && isSensitiveStep(step)) return "input target looks sensitive, so its value cannot be replayed";
   if ((step.kind === "click" || step.kind === "check") && UNSAFE.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "target looks like a sensitive or irreversible action";
   if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check") && !step.locator) return "step has no semantic target";
   if (step.kind === "scroll" && !step.dx && !step.dy && !step.locator) return "scroll step has no distance or target";
@@ -127,6 +172,35 @@ export function replayBlockReason(step: WorkflowStep): string | null {
   if (step.kind === "download" && !step.download?.extension && !step.download?.mime) return "download has no safe metadata expectation";
   if (step.kind === "navigate" && !step.url && step.value?.kind !== "parameter") return "navigation has no URL";
   return null;
+}
+
+/**
+ * Schema check for a recipe about to be saved (#68). Returns problems, empty when valid:
+ * unknown step kinds, and any literal or run-time value for a sensitive field or that looks
+ * like a card number. A high-risk value may only be omitted or a secret reference.
+ */
+export function validateRecipe(recipe: WorkflowRecipe): string[] {
+  const problems: string[] = [];
+  if (recipe.version !== 1) problems.push(`unsupported recipe version ${String(recipe.version)}`);
+  recipe.steps.forEach((step, i) => {
+    const at = `step ${i + 1}`;
+    if (!STEP_KINDS.has(step.kind)) return void problems.push(`${at}: unknown step kind ${JSON.stringify(step.kind)}`);
+    const value = step.value;
+    if (!value) return;
+    if (value.kind === "fixed" && CARD_LIKE(value.value)) problems.push(`${at}: a literal that looks like a card number cannot be saved`);
+    else if ((value.kind === "fixed" || value.kind === "parameter") && isSensitiveStep(step)) problems.push(`${at}: a sensitive field can only be omitted or a secret reference`);
+  });
+  return problems;
+}
+
+/** The inputs a reviewed recipe declares, in first-use order. */
+export function recipeInputs(recipe: Pick<WorkflowRecipe, "steps">): InputSpec[] {
+  const out: InputSpec[] = [];
+  for (const step of recipe.steps) {
+    const value = step.value;
+    if ((value?.kind === "parameter" || value?.kind === "secret-ref") && !out.some((input) => input.name === value.placeholder)) out.push({ name: value.placeholder, kind: value.kind });
+  }
+  return out;
 }
 
 export function hasParameterizedNavigation(steps: readonly WorkflowStep[]) {
@@ -153,8 +227,9 @@ export function resolveReplayUrl(step: WorkflowStep, inputs: Record<string, stri
 /** Machine-readable counterpart to replayBlockReason for history, CLI and notifications. */
 export function replayBlockCode(step: WorkflowStep): WorkflowRunReason | null {
   if (!STEP_KINDS.has(step.kind)) return "SENSITIVE_ACTION";
+  if (step.kind === "upload" || step.locator?.file === true) return "SENSITIVE_ACTION";
   if (step.kind === "input" && (!step.value || step.value.kind === "secret-ref" || step.value.kind === "omit")) return "SENSITIVE_ACTION";
-  if (step.kind === "input" && OMIT.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "SENSITIVE_ACTION";
+  if (step.kind === "input" && isSensitiveStep(step)) return "SENSITIVE_ACTION";
   if ((step.kind === "click" || step.kind === "check") && UNSAFE.test([step.locator?.name, step.locator?.label, step.locator?.text].filter(Boolean).join(" "))) return "SENSITIVE_ACTION";
   if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check") && !step.locator) return "AMBIGUOUS_TARGET";
   return null;
@@ -218,8 +293,10 @@ export function chooseLocatorCandidate(wanted: Locator, candidates: readonly Loc
 // The side panel (ui.workflow.remove_step / parameterize_step) and the agent tool
 // workflow.edit_draft both go through applyDraftEdits, so the two paths cannot drift.
 
-export type DraftEditOp = { op: "remove_step"; index: number } | { op: "parameterize"; index: number; name: string };
-export type AppliedDraftEdit = { op: "remove_step"; index: number; kind: WorkflowStep["kind"] } | { op: "parameterize"; index: number; kind: "input" | "navigate"; placeholder: string };
+/** #68 review: how a person classifies one typed value. */
+export type ValueClass = "fixed" | "parameter" | "secret" | "omit";
+export type DraftEditOp = { op: "remove_step"; index: number } | { op: "parameterize"; index: number; name: string } | { op: "classify"; index: number; as: ValueClass; name?: string };
+export type AppliedDraftEdit = { op: "remove_step"; index: number; kind: WorkflowStep["kind"] } | { op: "parameterize"; index: number; kind: "input" | "navigate"; placeholder: string } | { op: "classify"; index: number; kind: "input"; as: ValueClass; placeholder?: string };
 /** Parameter names become the `{{NAME}}` replay input key. */
 export const PARAMETER_NAME = /^[A-Z0-9][A-Z0-9_]{0,79}$/;
 const REVIEW_HINT = "Reviewed recipes are immutable. Capture the task again for a new draft, edit that, then have the user review it in the TabAgent side panel.";
@@ -254,7 +331,7 @@ export function applyDraftEdits(recipe: WorkflowRecipe, ops: readonly DraftEditO
   ops.forEach((op, i) => {
     const where = `op ${i + 1} (${String((op as { op?: unknown }).op)})`;
     const index = (op as { index?: unknown }).index;
-    if (op.op !== "remove_step" && op.op !== "parameterize") throw badEdit(`${where}: unknown op; use remove_step or parameterize`);
+    if (op.op !== "remove_step" && op.op !== "parameterize" && op.op !== "classify") throw badEdit(`${where}: unknown op; use remove_step or parameterize`);
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= steps.length) {
       throw badEdit(`${where}: no step at index ${String(index)}; the draft has ${steps.length} steps at this point`, "Indices are 0-based and refer to the step list after the previous ops in this call.");
     }
@@ -262,6 +339,10 @@ export function applyDraftEdits(recipe: WorkflowRecipe, ops: readonly DraftEditO
     if (op.op === "remove_step") {
       steps.splice(index, 1);
       applied.push({ op: "remove_step", index, kind: step.kind });
+      return;
+    }
+    if (op.op === "classify") {
+      applied.push(classifyStep(step, index, op, where, steps, opts));
       return;
     }
     if (typeof op.name !== "string" || !PARAMETER_NAME.test(op.name)) throw badEdit(`${where}: parameter name ${JSON.stringify(op.name)} must be UPPER_SNAKE letters, digits and _ (max 80)`);
@@ -281,6 +362,28 @@ export function applyDraftEdits(recipe: WorkflowRecipe, ops: readonly DraftEditO
   delete next.dedupeKey;
   delete next.assertions;
   return { recipe: next, applied };
+}
+
+function classifyStep(step: WorkflowStep, index: number, op: Extract<DraftEditOp, { op: "classify" }>, where: string, steps: WorkflowStep[], opts: { sharedParameters?: boolean }): AppliedDraftEdit {
+  if (step.kind !== "input") throw badEdit(`${where}: step ${index} is a ${step.kind}; only input steps hold a typed value to classify`);
+  if (!["fixed", "parameter", "secret", "omit"].includes(op.as)) throw badEdit(`${where}: classify as fixed, parameter, secret or omit`);
+  if ((op.as === "fixed" || op.as === "parameter") && isSensitiveStep(step)) throw badEdit(`${where}: step ${index} is a sensitive field; it can only be a secret reference or omitted`);
+  if (op.as === "omit") {
+    step.value = { kind: "omit" };
+    return { op: "classify", index, kind: "input", as: "omit" };
+  }
+  if (op.as === "fixed") {
+    if (step.value?.kind !== "fixed") throw badEdit(`${where}: step ${index} has no captured value to keep as fixed`, "Capture the task again to record a new value.");
+    return { op: "classify", index, kind: "input", as: "fixed" };
+  }
+  const name = op.name ?? panelParameterName(step);
+  if (!PARAMETER_NAME.test(name)) throw badEdit(`${where}: name ${JSON.stringify(name)} must be UPPER_SNAKE letters, digits and _ (max 80)`);
+  const placeholder = `{{${name}}}`;
+  if (!opts.sharedParameters && steps.some((other) => other !== step && (other.value?.kind === "parameter" || other.value?.kind === "secret-ref") && other.value.placeholder === placeholder)) {
+    throw badEdit(`${where}: ${placeholder} is already used by another step; pick a different name`);
+  }
+  step.value = op.as === "parameter" ? { kind: "parameter", placeholder } : { kind: "secret-ref", placeholder };
+  return { op: "classify", index, kind: "input", as: op.as, placeholder };
 }
 
 /** One line per step, as the side panel shows it. */

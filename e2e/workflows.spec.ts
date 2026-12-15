@@ -276,3 +276,122 @@ test("reviewed profile replay uses a runtime URL and keeps it out of workflow hi
   const history = await h.ok(c, "workflow.runs", { id });
   expect(JSON.stringify(history.json)).not.toContain(profileUrl);
 });
+
+// ---------------- #68: one format for both sources, reviewed and redacted before it is saved ----------------
+const locatorOf = (s: any) => ({ kind: s.kind, role: s.locator?.role, name: s.locator?.name, context: s.locator?.context, selector: s.locator?.selector });
+const interactive = (steps: any[]) => steps.filter((s) => ["input", "select", "click"].includes(s.kind)).map(locatorOf);
+
+test("#68 agent and manual capture of the portal task produce the same redacted recipe format", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "workflow-portal" });
+  const portal = `${h.A}/workflow-portal.html`;
+
+  // Agent capture: navigate, search, select a report, type an access code, reload, download.
+  const agentTab = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  const started = await h.ok(c, "workflow.capture_start", { tabId: agentTab, source: "agent", name: "portal report" });
+  expect(started.json.captureId).toMatch(/^[0-9a-f-]{36}$/);
+  await h.ok(c, "nav.goto", { tabId: agentTab, url: portal });
+  let snap = await h.ok(c, "page.snapshot", { tabId: agentTab });
+  await h.ok(c, "act.type", { tabId: agentTab, ref: Harness.ref(snap.text, /searchbox "Search"/), text: "zebra-ledger" });
+  await h.ok(c, "act.select", { tabId: agentTab, ref: Harness.ref(snap.text, /combobox "Report"/), values: ["q4"] });
+  await h.ok(c, "act.type", { tabId: agentTab, ref: Harness.ref(snap.text, /textbox "Access code"/), text: "424242" });
+  await h.ok(c, "nav.reload", { tabId: agentTab });
+  snap = await h.ok(c, "page.snapshot", { tabId: agentTab });
+  await h.ok(c, "act.click", { tabId: agentTab, ref: Harness.ref(snap.text, /link "Download CSV"/) });
+  await h.ok(c, "downloads.wait", { timeout: 15000 });
+  const agent = (await h.ok(c, "workflow.capture_stop", { captureId: started.json.captureId })).json.recipe;
+  expect(agent.steps.map((s: any) => s.kind)).toEqual(["navigate", "input", "select", "input", "navigate", "click", "download"]);
+  expect(agent.steps[2]).toMatchObject({ options: ["q4"], locator: { role: "combobox", name: "Report", context: "Report search" } });
+  expect(agent.steps[3].value).toEqual({ kind: "omit" });
+  expect(agent.steps[4].url).toBe(portal);
+  expect(JSON.stringify(agent)).not.toContain("424242");
+
+  // Manual capture of the same task in an armed tab.
+  const manualTab = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "nav.goto", { tabId: manualTab, url: portal });
+  const panel = await h.openPanel();
+  let manual: any;
+  try {
+    await Harness.openSection(panel, "workflows");
+    await panel.locator("#manualCaptureTab").selectOption(String(manualTab));
+    await panel.locator("#manualCaptureStart").click();
+    await expect(panel.locator("#manualCaptureState")).toContainText(`Recording tab ${manualTab}`);
+    const page = h.ctx.pages().filter((p) => p.url().includes("/workflow-portal.html")).at(-1)!;
+    await page.locator("#q").fill("zebra-ledger");
+    await page.locator("#q").press("Tab");
+    // A script-dispatched change (Playwright's selectOption) is not a user event and is not recorded;
+    // the user's keyboard selection is. Typeahead steps through Q3 to Q4; only the last change is kept.
+    await page.locator("#report").selectOption("q3");
+    await page.locator("#report").selectOption("");
+    await page.locator("#report").focus();
+    await page.keyboard.type("Q4");
+    await page.locator("#otp").fill("424242");
+    await page.locator("#otp").press("Tab");
+    await page.reload();
+    await page.waitForTimeout(300); // the listener is re-armed when the reloaded document completes
+    await Promise.all([page.waitForEvent("download"), page.click("#csv")]);
+    await page.waitForTimeout(300);
+    await panel.locator("#manualCaptureStop").click();
+    await expect(panel.locator("#workflows")).toContainText("Manual browser task");
+    manual = (await h.ok(c, "workflow.list", {})).json.workflows.at(-1);
+    expect(manual.source).toBe("manual");
+    // The select step survives manual capture (#212 dropped it), and events after the reload are still recorded.
+    expect(manual.steps.filter((s: any) => s.kind !== "press").map((s: any) => s.kind)).toEqual(["input", "select", "input", "navigate", "click", "download"]);
+    expect(interactive(manual.steps)).toEqual(interactive(agent.steps));
+    expect(manual.steps.find((s: any) => s.kind === "input" && s.locator.name === "Access code").value).toEqual({ kind: "omit" });
+    expect(JSON.stringify(manual)).not.toContain("424242");
+
+    // Drafts are not written to persistent storage before review.
+    const persisted = JSON.stringify(await h.sw.evaluate(() => chrome.storage.local.get(null)));
+    expect(persisted).not.toContain(manual.id);
+    expect(persisted).not.toContain("zebra-ledger");
+
+    // Review: the search term becomes a run-time parameter; the access code may only be secret or omitted.
+    const search = manual.steps.findIndex((s: any) => s.kind === "input" && s.locator.name === "Search");
+    const code = manual.steps.findIndex((s: any) => s.kind === "input" && s.locator.name === "Access code");
+    const codeChoice = panel.locator(`select[data-classify-workflow-step="${manual.id}"][data-step-index="${code}"] option`);
+    await expect(codeChoice).toHaveText(["Secret reference", "Omit"]);
+    await panel.locator(`select[data-classify-workflow-step="${manual.id}"][data-step-index="${search}"]`).selectOption("parameter");
+    await expect(panel.locator("#workflows")).toContainText("{{SEARCH}}");
+    await panel.locator(`button[data-review-workflow="${manual.id}"]`).click();
+    await expect(panel.locator(`button[data-review-workflow="${manual.id}"]`)).toHaveCount(0);
+  } finally {
+    await panel.close();
+  }
+  const saved = (await h.ok(c, "workflow.list", {})).json.workflows.find((w: any) => w.id === manual.id);
+  expect(saved).toMatchObject({ version: 1, status: "reviewed", inputs: [{ name: "{{SEARCH}}", kind: "parameter" }] });
+  const persisted = JSON.stringify(await h.sw.evaluate(() => chrome.storage.local.get(null)));
+  expect(persisted).toContain(manual.id);
+  expect(persisted).not.toMatch(/zebra-ledger|424242/);
+});
+
+test("#68 capture is visible per tab, discarded on tab close or by the user, and audited", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "workflow-capture-lifecycle" });
+  const before = (await h.ok(c, "workflow.list", {})).json.workflows.length;
+  const closing = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "workflow.capture_start", { tabId: closing, source: "agent", name: "closed mid-capture" });
+  await h.ok(c, "nav.goto", { tabId: closing, url: `${h.A}/workflow-portal.html` });
+  const panel = await h.openPanel();
+  try {
+    await Harness.openSection(panel, "workflows");
+    await expect(panel.locator("#manualCaptureState")).toContainText(`Recording tab ${closing} (agent)`);
+    await h.ok(c, "tabs", { action: "close", tabId: closing });
+    await expect(panel.locator("#manualCaptureState")).not.toContainText(`Recording tab ${closing}`);
+    expect((await h.ok(c, "workflow.list", {})).json.workflows).toHaveLength(before);
+
+    const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+    await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: "discard me" });
+    await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-portal.html` });
+    const draft = (await h.ok(c, "workflow.capture_stop", { tabId })).json.recipe;
+    await panel.locator(`button[data-delete-workflow="${draft.id}"]`).click();
+    await expect(panel.locator(`button[data-delete-workflow="${draft.id}"]`)).toHaveCount(0);
+  } finally {
+    await panel.close();
+  }
+  expect((await h.ok(c, "workflow.list", {})).json.workflows).toHaveLength(before);
+  await expect.poll(() => readFileSync(join(h.home, "audit.jsonl"), "utf8")).toMatch(/"event":"workflow\.capture".*"action":"deleted"/);
+  const audit = readFileSync(join(h.home, "audit.jsonl"), "utf8");
+  expect(audit).toMatch(new RegExp(`"event":"workflow\\.capture".*"action":"discarded".*"tabId":${closing}`));
+  expect(audit).not.toContain("424242");
+});

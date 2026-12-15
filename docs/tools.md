@@ -704,13 +704,14 @@ MCP name `workflow_capture_start` · level act · profiles full only · lite sup
 
 ### workflow.capture_stop
 
-Stop a capture and save a draft recipe. Review it before any replay or schedule.
+Stop a capture (by captureId or tab) and return its draft recipe. The user reviews it before any replay.
 
 MCP name `workflow_capture_stop` · level act · profiles full only · lite supported · handled by extension
 
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `tabId` | number |  |  |
+| `captureId` | string |  |  |
 
 ### workflow.list
 

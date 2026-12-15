@@ -1,7 +1,9 @@
 // Extension-owned capture state and local recipe store. Recipes are drafts until the user reviews
 // them; no credentials, cookies, raw DOM, or sensitive input values are persisted.
+// #68: a draft lives only in chrome.storage.session (memory, gone with the browser session) until a
+// person reviews it; only the reviewed, validated recipe is written to chrome.storage.local.
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, hasParameterizedNavigation, isReadOnlyNavigationRecipe, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
+import { agentCaptureEvent, appendManualEvent, completeAgentEvent, recipeInputs, validateRecipe, type ValueClass, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, hasParameterizedNavigation, isReadOnlyNavigationRecipe, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
 import { driverFor } from "./driver";
 import { setCheckState } from "./handlers/check";
 import { downloadAfter, downloadsFromTabSince } from "./downloads";
@@ -11,7 +13,7 @@ import { getSession, resolveTab } from "./sessions";
 import { pollUntil, urlMatcher } from "./wait";
 
 type CaptureSource = "agent" | "manual";
-type ActiveCapture = { source: CaptureSource; name: string; events: CaptureEvent[]; startedAt: number; sessionId?: string };
+type ActiveCapture = { captureId: string; source: CaptureSource; name: string; events: CaptureEvent[]; startedAt: number; sessionId?: string };
 const active = new Map<number, ActiveCapture>();
 let recipes: WorkflowRecipe[] | null = null;
 export type WorkflowRun = { id: string; recipeId: string; startedAt: number; endedAt?: number; state: RunState; step?: number; reason?: string; reasonCode?: WorkflowRunReason; dedupeKey?: string; repairs: { id: string; step: number; from: Locator; to: Locator; decision?: "accept" | "reject" }[] };
@@ -23,11 +25,18 @@ let schedules: WorkflowSchedule[] | null = null;
 let scheduleTick: Promise<WorkflowRun[]> | null = null;
 
 async function load() {
-  if (!recipes) recipes = ((await chrome.storage.local.get("workflows")).workflows as WorkflowRecipe[] | undefined) ?? [];
+  if (!recipes) {
+    const saved = ((await chrome.storage.local.get("workflows")).workflows as WorkflowRecipe[] | undefined) ?? [];
+    const drafts = ((await chrome.storage.session.get("workflowDrafts")).workflowDrafts as WorkflowRecipe[] | undefined) ?? [];
+    recipes = [...saved, ...drafts.filter((draft) => !saved.some((r) => r.id === draft.id))];
+  }
   return recipes;
 }
+/** Reviewed recipes persist; drafts (which may still hold captured literals) stay in session memory. */
 async function save() {
-  await chrome.storage.local.set({ workflows: recipes ?? [] });
+  const all = recipes ?? [];
+  await chrome.storage.local.set({ workflows: all.filter((r) => r.status === "reviewed") });
+  await chrome.storage.session.set({ workflowDrafts: all.filter((r) => r.status !== "reviewed") });
 }
 async function loadSchedules() { if (!schedules) schedules = ((await chrome.storage.local.get("workflowSchedules")).workflowSchedules as WorkflowSchedule[] | undefined) ?? []; return schedules; }
 async function saveSchedules() { await chrome.storage.local.set({ workflowSchedules: schedules ?? [] }); }
@@ -40,8 +49,23 @@ function sourceFor(c: ActiveCapture): WorkflowRecipe["source"] {
 
 export async function startCapture(tabId: number, source: CaptureSource, name: string, sessionId?: string) {
   if (active.has(tabId)) throw new Error("A workflow capture is already active for this tab");
-  active.set(tabId, { source, name, events: [], startedAt: Date.now(), sessionId });
+  const captureId = crypto.randomUUID();
+  active.set(tabId, { captureId, source, name, events: [], startedAt: Date.now(), sessionId });
   if (source === "manual") await installManualListener(tabId);
+  emitCapture({ action: "started", tabId, source, captureId });
+  return { captureId };
+}
+
+/** The tab a capture id is recording, for workflow.capture_stop { captureId }. */
+export function captureTab(captureId: string) {
+  for (const [tabId, capture] of active) if (capture.captureId === captureId) return tabId;
+  return undefined;
+}
+
+/** A manual capture's tab finished loading a new document (navigation or reload): re-arm its listener. */
+export async function manualPageReady(tabId: number) {
+  if (active.get(tabId)?.source !== "manual") return;
+  await installManualListener(tabId).catch(() => {});
 }
 
 export async function stopCapture(tabId: number): Promise<WorkflowRecipe> {
@@ -73,33 +97,47 @@ export async function stopCapture(tabId: number): Promise<WorkflowRecipe> {
   const all = await load();
   recipes = [...all, recipe];
   await save();
+  emitCapture({ action: "stopped", tabId, source: capture.source, captureId: capture.captureId, recipeId: recipe.id, steps: recipe.steps.length });
   return recipe;
 }
 
 export function recordManual(tabId: number, event: CaptureEvent) {
   const capture = active.get(tabId);
-  if (capture?.source === "manual") capture.events.push(event);
+  if (capture?.source === "manual") capture.events = appendManualEvent(capture.events, event);
 }
 
 /** Navigation is part of manual capture even though the old document's listeners are gone. */
 export function recordManualNavigation(tabId: number, url: string) {
   const capture = active.get(tabId);
-  if (capture?.source === "manual" && /^https?:/i.test(url)) capture.events.push({ kind: "navigate", url });
+  if (capture?.source !== "manual" || !/^https?:/i.test(url)) return;
+  const last = capture.events.at(-1);
+  if (last?.kind === "navigate" && last.url === url) return; // one navigation reported twice
+  capture.events.push({ kind: "navigate", url });
 }
 
+export type WorkflowCaptureEvent = { action: "started" | "stopped" | "discarded" | "deleted"; tabId?: number; source?: CaptureSource; captureId?: string; recipeId?: string; steps?: number; reason?: string };
+const captureListeners = new Set<(e: WorkflowCaptureEvent) => void>();
+/** The service worker forwards capture lifecycle changes to the bridge audit log. */
+export function onWorkflowCapture(fn: (e: WorkflowCaptureEvent) => void) {
+  captureListeners.add(fn);
+  return () => captureListeners.delete(fn);
+}
+const emitCapture = (e: WorkflowCaptureEvent) => { for (const fn of captureListeners) fn(e); };
+
 /** Kill/tab close discards armed, unsaved capture material. */
-export async function discardCapture(tabId: number) {
+export async function discardCapture(tabId: number, reason = "tab closed") {
   const capture = active.get(tabId);
   if (!capture) return false;
   active.delete(tabId);
   if (capture.source === "manual") await removeManualListener(tabId).catch(() => {});
+  emitCapture({ action: "discarded", tabId, source: capture.source, reason });
   return true;
 }
-export async function discardAllCaptures() { await Promise.all([...active.keys()].map(discardCapture)); }
+export async function discardAllCaptures(reason = "kill switch") { await Promise.all([...active.keys()].map((tabId) => discardCapture(tabId, reason))); }
 
 /** Minimal capture state for the extension UI; events themselves stay private until stopped. */
 export function listActiveCaptures() {
-  return [...active.entries()].map(([tabId, capture]) => ({ tabId, source: capture.source, name: capture.name, startedAt: capture.startedAt }));
+  return [...active.entries()].map(([tabId, capture]) => ({ tabId, captureId: capture.captureId, source: capture.source, name: capture.name, startedAt: capture.startedAt }));
 }
 
 export async function captureAgentStep(tabId: number | undefined, tool: string, params: Record<string, unknown>, url: string, sessionId: string): Promise<{ tabId: number; event?: CaptureEvent; download?: true } | undefined> {
@@ -114,8 +152,8 @@ export async function captureAgentStep(tabId: number | undefined, tool: string, 
   let target: Locator | undefined;
   if (typeof params.ref === "string" && tool.startsWith("act.")) {
     const ref = params.ref;
-    const info = (await driverFor(tabId, url).then((d) => d.call("info", [], { ref })).catch(() => null)) as { role?: string; name?: string; label?: string; selector?: string } | null;
-    if (info) target = { role: info.role, name: info.name, label: info.label, selector: info.selector };
+    // The same in-page description manual capture uses, so both sources give equal evidence.
+    target = ((await driverFor(tabId, url).then((d) => d.call("workflowTarget", [], { ref })).catch(() => null)) as Locator | null) ?? undefined;
   }
   const event = agentCaptureEvent(tool, params, url, target);
   return event ? { tabId, event } : undefined;
@@ -125,7 +163,8 @@ export function recordAgent(captured: unknown, result?: unknown) {
   const item = captured as { tabId?: number; event?: CaptureEvent; download?: boolean } | undefined;
   const capture = item?.tabId == null ? undefined : active.get(item.tabId);
   if (!capture || capture.source !== "agent") return;
-  if (item?.event) capture.events.push(item.event);
+  const event = item?.event && completeAgentEvent(item.event, result);
+  if (event) capture.events.push(event);
   if (item?.download) {
     const event = downloadCaptureEvent(result);
     if (event) capture.events.push(event);
@@ -150,7 +189,11 @@ export async function reviewWorkflow(id: string, approve: boolean, dedupeKey?: s
   const recipe = all.find((r) => r.id === id);
   if (!recipe) throw new Error(`No workflow recipe "${id}"`);
   if (approve) {
+    // Nothing is saved unless the whole recipe passes the schema check: no literal secrets.
+    const problems = validateRecipe(recipe);
+    if (problems.length) throw new TabAgentError("BAD_REQUEST", `This recipe cannot be saved: ${problems.join("; ")}`);
     recipe.status = "reviewed";
+    recipe.inputs = recipeInputs(recipe);
     const key = dedupeKey?.trim().slice(0, 200);
     if (key) recipe.dedupeKey = key;
     else delete recipe.dedupeKey;
@@ -194,6 +237,27 @@ export async function editDraftWorkflow(id: string, ops: DraftEditOp[], sessionI
 /** Side panel: the user trims a draft before review. */
 export async function removeWorkflowStep(id: string, index: number) {
   return (await editDraft(id, () => [{ op: "remove_step", index }], "panel")).recipe;
+}
+
+/** Side panel (#68): classify one typed value as fixed, parameter, secret reference or omit. */
+export async function classifyWorkflowStep(id: string, index: number, as: ValueClass) {
+  return (await editDraft(id, () => [{ op: "classify", index, as }], "panel", { sharedParameters: true })).recipe;
+}
+
+/** Side panel: discard a draft (all of its capture material) or delete a reviewed recipe and its schedules. */
+export async function deleteWorkflow(id: string) {
+  const all = await load();
+  const recipe = all.find((r) => r.id === id);
+  if (!recipe) throw new TabAgentError("NOT_FOUND", `No workflow recipe "${id}"`);
+  recipes = all.filter((r) => r.id !== id);
+  await save();
+  const before = await loadSchedules();
+  if (before.some((s) => s.recipeId === id)) {
+    schedules = before.filter((s) => s.recipeId !== id);
+    await saveSchedules();
+  }
+  emitCapture({ action: "deleted", recipeId: id });
+  return { deleted: true };
 }
 
 /** Side panel: replace a saved draft literal with a placeholder named after the step's label. */
@@ -363,23 +427,27 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
 }
 
 async function installManualListener(tabId: number) {
+  // pagelib's workflowTarget describes targets exactly as agent capture does (#68).
+  const [probe] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => !!(globalThis as any).__ta?.workflowTarget });
+  if (!probe?.result) await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["pagelib.js"] });
   await chrome.scripting.executeScript({
-    target: { tabId },
+    target: { tabId, frameIds: [0] },
     func: () => {
       const key = "__tabagentWorkflowCapture";
       if ((window as any)[key]) return;
-      const target = (el: Element) => {
-        const html = el as HTMLElement;
-        const control = el as HTMLInputElement;
-        const label = control.labels?.[0]?.textContent?.trim();
-        const name = el.getAttribute("aria-label") || label || el.getAttribute("name") || html.innerText?.trim().slice(0, 120) || undefined;
-        const role = el.getAttribute("role") || (el.matches("button") ? "button" : el.matches("a") ? "link" : el.matches("input,textarea") ? "textbox" : undefined);
-        const id = el.id ? `#${CSS.escape(el.id)}` : el.getAttribute("data-testid") ? `[data-testid=${JSON.stringify(el.getAttribute("data-testid"))}]` : undefined;
-        return { role, name, label, selector: id, value: control.value };
+      const lib = (globalThis as any).__ta;
+      // The value of a sensitive field (password, one-time code, card) never leaves the page.
+      const target = (el: Element, withValue = false) => {
+        const evidence = lib.workflowTarget(el);
+        return withValue && !evidence.sensitive ? { ...evidence, value: String((el as HTMLInputElement).value ?? "").slice(0, 1000) } : evidence;
       };
       const send = (event: unknown) => chrome.runtime.sendMessage({ type: "workflow.manual_event", event });
+      // Only trusted (user-generated) events are recorded; a page script cannot forge steps.
       const click = (e: Event) => {
-        if (!(e.target instanceof Element)) return;
+        if (!e.isTrusted || !(e.target instanceof Element)) return;
+        // A click on a form field's own text box is a focus, not a step; select/inputs record on change.
+        // Checkboxes, radios and file inputs record their change (check/upload steps) instead.
+        if (e.target.matches("select, option, textarea, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=image])")) return;
         send({ kind: "click", url: location.href, target: target(e.target) });
         // Direct download anchors expose an extension without retaining their href or name.
         // Response-triggered downloads are additionally collected from chrome.downloads at stop.
@@ -389,13 +457,17 @@ async function installManualListener(tabId: number) {
         if (extension) send({ kind: "download", download: { extension } });
       };
       const change = (e: Event) => {
-        if (!(e.target instanceof Element)) return;
+        if (!e.isTrusted || !(e.target instanceof Element)) return;
         if (e.target instanceof HTMLSelectElement) {
           const values = Array.from(e.target.selectedOptions).map((option) => option.value || option.textContent || "").filter(Boolean);
           send({ kind: "select", url: location.href, target: target(e.target), values });
-        } else send({ kind: "input", url: location.href, target: target(e.target) });
+        } else if (e.target instanceof HTMLInputElement && (e.target.type === "checkbox" || e.target.type === "radio")) {
+          send({ kind: "check", url: location.href, target: target(e.target), checked: e.target.checked });
+        } else if (e.target instanceof HTMLInputElement && e.target.type === "file") {
+          send({ kind: "upload", url: location.href, target: target(e.target) });
+        } else send({ kind: "input", url: location.href, target: target(e.target, true) });
       };
-      const keydown = (e: KeyboardEvent) => ["Enter", "Escape", "Tab"].includes(e.key) && send({ kind: "press", url: location.href, key: e.key });
+      const keydown = (e: KeyboardEvent) => e.isTrusted && ["Enter", "Escape", "Tab"].includes(e.key) && send({ kind: "press", url: location.href, key: e.key });
       document.addEventListener("click", click, true);
       document.addEventListener("change", change, true);
       document.addEventListener("keydown", keydown, true);
