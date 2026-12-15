@@ -79,7 +79,7 @@ function http(port: number, method: string, path: string, o: { host?: string; or
     const headers: Record<string, string> = { host: o.host ?? RP };
     if (method !== "GET" && o.origin !== null) headers.origin = o.origin ?? ORIGIN;
     if (o.header !== false && method !== "GET") headers["x-tabagent-approve"] = "1";
-    if (o.header !== false && method === "GET" && path !== "/approve" && !path.startsWith("/pair/")) headers["x-tabagent-approve"] = "1";
+    if (o.header !== false && method === "GET" && path !== "/approve" && !/^\/pair\/[^/]+$/.test(path)) headers["x-tabagent-approve"] = "1";
     if (o.cookie) headers.cookie = o.cookie;
     if (data) Object.assign(headers, { "content-type": "application/json", "content-length": String(data.length) });
     const r = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {

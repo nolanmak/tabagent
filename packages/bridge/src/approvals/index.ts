@@ -29,7 +29,7 @@ import { readHandoffConfig, type HandoffConfig } from "../handoff/config";
 import { HandoffRegistry, type HandoffEntry } from "../handoff/registry";
 import { DEFAULT_SOURCE, PendingPrompts } from "./mirror";
 import { notifyPayload, notifyText, postNotify as realPostNotify } from "./notify";
-import { NONCE_MAX_MS, PairedPhones, SESSION_TTL_MS, type PairedPhonesOpts, type VerifyFail } from "./paired";
+import { NONCE_MAX_MS, PairedPhones, type PairState, type PairedPhonesOpts, type VerifyFail } from "./paired";
 import { tailscaleServeCommand, validatePhoneName, type PairedPhone } from "./phones";
 import { PresenceGate, type PresenceProvider, type PresencePurpose } from "./presence";
 
@@ -333,7 +333,7 @@ export class ApprovalsBridge {
   // Stage 0a: paired phones (CLI side: /v1/approvals/phones*, bridge secret only)
   // -------------------------------------------------------------------------
   /** Pair a phone: the pair-phone presence check, then a one-time https pairing URL (10 minutes). */
-  async pairPhoneWithPresence(rawName: unknown): Promise<{ ok: boolean; url?: string; expiresAt?: number; outcome?: ApproveOutcome; error?: ApproveResult["error"] }> {
+  async pairPhoneWithPresence(rawName: unknown): Promise<{ ok: boolean; url?: string; pairingId?: string; expiresAt?: number; outcome?: ApproveOutcome; error?: ApproveResult["error"] }> {
     let name: string;
     try {
       name = validatePhoneName(rawName);
@@ -362,19 +362,49 @@ export class ApprovalsBridge {
       return { ok: false, outcome: "no_extension", error: { code: "UNSUPPORTED", message: `The approvals page could not start: ${(e as Error).message}` } };
     }
     this.audit("approval.phone.pair", { name, outcome: "url" });
-    return { ok: true, url: `https://${cfg.publicName}/pair/${t.ticket}`, expiresAt: t.expiresAt };
+    return { ok: true, url: `https://${cfg.publicName}/pair/${t.ticket}`, pairingId: t.pairingId, expiresAt: t.expiresAt };
   }
 
-  /** The pairing page's registration result (the ticket is used up by this one attempt). */
-  finishPairing(ticket: string, body: unknown): { ok: true; name: string } | { ok: false; status: number; message: string } {
+  /**
+   * The pairing page's registration result. One finisher per ticket, one attempt. A verified passkey is held
+   * until the owner confirms the code at the machine (confirmPairing); nothing is stored here.
+   */
+  finishPairing(ticket: string, body: unknown): { ok: true; code: string } | { ok: false; status: number; message: string } {
     const r = this.paired.finishPairing(ticket, body);
     if (!r.ok) {
       if (r.status !== 404) this.audit("approval.phone.pair", { outcome: `refused:${r.reason}` });
-      return { ok: false, status: r.status, message: r.status === 404 ? "This pairing link has expired or was already used" : "The passkey could not be paired" };
+      const message =
+        r.status === 404
+          ? pairEndedText(undefined)
+          : r.reason === "used"
+            ? r.state === "finished"
+              ? "Another device already finished pairing with this link. If that was not you, answer n at the machine."
+              : pairEndedText(r.state)
+            : r.reason === "already_paired"
+              ? "This passkey is already paired with this machine."
+              : "The passkey could not be paired (it did not pass the checks). Run tabagent approve --pair-phone again.";
+      return { ok: false, status: r.status, message };
+    }
+    this.audit("approval.phone.pair", { name: r.phone.name, outcome: "finished", credentialId: r.phone.credentialId.slice(0, 8), backupEligible: r.phone.backupEligible });
+    return { ok: true, code: r.code };
+  }
+
+  /** The CLI at the machine waits on this. */
+  pairStatus(pairingId: unknown) {
+    const s = this.paired.pairStatus(pairingId);
+    return s ? { ok: true as const, ...s } : { ok: false as const, state: "unknown", error: { code: "NOT_FOUND" as ErrorCode, message: "No such pairing" } };
+  }
+
+  /** The owner's y (or anything else) at the machine. Only now is the phone stored. */
+  async confirmPairing(pairingId: unknown, confirm: unknown): Promise<{ ok: boolean; state?: string; phone?: { name: string; backupEligible: boolean }; error?: ApproveResult["error"] }> {
+    const r = this.paired.confirmPairing(pairingId, confirm === true);
+    await this.o.syncPublic?.().catch(() => {});
+    if (!r.ok) {
+      this.audit("approval.phone.pair", { outcome: r.state === "refused" ? "refused_at_machine" : `not_confirmed:${r.state}` });
+      return { ok: false, state: r.state, error: { code: "PERMISSION_DENIED", message: r.state === "refused" ? "Not paired: refused at the machine." : `Not paired (${r.state}).` } };
     }
     this.audit("approval.phone.paired", { name: r.phone.name, credentialId: r.phone.credentialId.slice(0, 8), backupEligible: r.phone.backupEligible, rpId: r.phone.rpId });
-    void this.o.syncPublic?.().catch(() => {});
-    return { ok: true, name: r.phone.name };
+    return { ok: true, state: "paired", phone: { name: r.phone.name, backupEligible: r.phone.backupEligible } };
   }
 
   listPhones() {
@@ -408,14 +438,25 @@ export class ApprovalsBridge {
   // -------------------------------------------------------------------------
   // Stage 0a: the approvals page backend (public.ts)
   // -------------------------------------------------------------------------
-  login(body: unknown): { ok: true; cookie: string; maxAgeSec: number } | { ok: false } {
+  login(body: unknown): { ok: true; cookie: string; maxAgeSec: number } | { ok: false; message: string } {
     const r = this.paired.login(body);
     if (!r.ok) {
       this.passkeyFailed("login", r, (body as { credentialId?: unknown } | null)?.credentialId);
-      return { ok: false };
+      const why = r.outcome === "invalid" ? r.reason : r.outcome;
+      const message =
+        why === "no_phone"
+          ? "This phone is no longer paired with this machine (it was revoked). Pair it again with tabagent approve --pair-phone."
+          : why === "rp_changed"
+            ? "The machine's approvals name changed, so this phone's passkey no longer matches. Pair it again."
+            : why === "expired"
+              ? "The sign-in took too long. Try again."
+              : why === "unknown"
+                ? "The machine does not know this sign-in request (TabAgent may have restarted). Try again."
+                : "The passkey sign-in was not valid.";
+      return { ok: false, message };
     }
     this.audit("approval.passkey", { purpose: "login", outcome: "ok", phone: r.phone.name });
-    return { ok: true, cookie: r.cookie, maxAgeSec: SESSION_TTL_MS / 1000 };
+    return { ok: true, cookie: r.cookie, maxAgeSec: Math.round(this.paired.sessionMs / 1000) };
   }
 
   /** A nonce bound to (promptId, answer), living min(60 s, time left on the prompt). Needs a page session. */
@@ -535,5 +576,42 @@ export function approveStatus(r: { ok: boolean; outcome?: ApproveOutcome }): num
       return 503;
     default:
       return 500;
+  }
+}
+
+/** What the phone page says about a pairing link that can no longer be used. */
+export function pairEndedText(state: PairState | undefined, name?: string): string {
+  const again = "Run tabagent approve --pair-phone at the machine for a new link.";
+  switch (state) {
+    case "paired":
+      return `This pairing link was already used: it paired “${name ?? "a phone"}”. A link works once.`;
+    case "finished":
+      return "This pairing link was already used by a device and is waiting for confirmation at the machine.";
+    case "refused":
+      return `This pairing link was already used, and the pairing was refused at the machine. ${again}`;
+    case "failed":
+      return `This pairing link was already used, but the passkey did not pass the checks, so nothing was paired. ${again}`;
+    case "expired":
+      return `This pairing link expired (links last 10 minutes, and a finished pairing waits 2 minutes for confirmation at the machine). ${again}`;
+    case "open":
+      return "This pairing link is still open.";
+    default:
+      return `This pairing link is not known to TabAgent on this machine: TabAgent restarted since it was made, or it was never valid. ${again}`;
+  }
+}
+
+/** What the approvals page says when it has no session. */
+export function sessionEndedText(reason: string): string {
+  switch (reason) {
+    case "expired":
+      return "Your 5-minute session ended. Sign in again.";
+    case "revoked":
+      return "This phone was unpaired at the machine (tabagent approve --revoke-phone), so its session ended. Pair it again to use it.";
+    case "rp_changed":
+      return "The machine's approvals name changed, so this phone's passkey no longer matches. Pair it again.";
+    case "unknown":
+      return "This session is not known to the machine: TabAgent restarted since you signed in. Sign in again.";
+    default:
+      return "Sign in with your passkey.";
   }
 }

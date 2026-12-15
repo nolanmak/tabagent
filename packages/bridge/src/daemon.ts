@@ -197,6 +197,8 @@ export interface DaemonOpts {
   approvalsListen?: (handler: RequestListener) => Promise<PublicListener>;
   /** Stage 0a: tests capture the prompt notification instead of posting to Discord. */
   postNotify?: (url: string, body: unknown) => Promise<void>;
+  /** Stage 0a: tests shorten the pairing, confirmation, session and login-challenge timings. */
+  approvalsTimings?: { pairingMs?: number; confirmMs?: number; sessionMs?: number; loginTtlMs?: number };
   /** #158: idle gap that ends an implicit task (default: config taskIdleMin, else 5 min). */
   taskIdleMs?: number;
   /** #171: where recordings are written (default ~/.tabagent/recordings). */
@@ -412,6 +414,7 @@ export class Daemon {
       log: this.log,
       now: this.now,
       syncPublic: () => this.syncApprovalsListener(),
+      phones: Object.fromEntries(Object.entries(opts.approvalsTimings ?? {}).filter(([, v]) => v !== undefined)),
       // The page's Stop button does what the kill switch does, on every connected browser.
       kill: async () => {
         const r = await this.killAll({ id: "approvals:paired-phone", label: "paired phone", cap: "full", sites: [] }, {});
@@ -1845,6 +1848,15 @@ export class Daemon {
         // Only the name is read: the bridge runs the pair-phone presence check itself.
         const r = await this.approvals.pairPhoneWithPresence(body?.name);
         return this.sendJson(res, r.ok ? 200 : approveStatus({ ok: false, outcome: r.outcome ?? "bad_request" }), r);
+      }
+      if (path === "/v1/approvals/phones/pair/status" && req.method === "POST") {
+        const r = this.approvals.pairStatus(body?.pairingId);
+        return this.sendJson(res, r.ok ? 200 : 404, r);
+      }
+      if (path === "/v1/approvals/phones/pair/confirm" && req.method === "POST") {
+        // Sent by `tabagent approve --pair-phone` after the owner typed y (or anything else) at the machine.
+        const r = await this.approvals.confirmPairing(body?.pairingId, body?.confirm);
+        return this.sendJson(res, 200, r);
       }
       if (path === "/v1/approvals/phones/revoke" && req.method === "POST") {
         const r = await this.approvals.revokePhone(body?.name);

@@ -173,16 +173,29 @@ approves**, here a passkey signature made after the phone's own Face ID or passc
 - **Pairing is gated at the machine.** `tabagent approve --pair-phone --name <phone>` runs the presence
   check (purpose `pair-phone`: Touch ID or the login password, which also works over remote desktop).
   Only then does the bridge hand out a one-time `https://<approvals.publicName>/pair/<ticket>` URL: a
-  256-bit ticket, valid 10 minutes, used up by its first registration attempt. On a machine without a
-  presence provider (Linux) pairing is refused; a side-panel "Pair a phone" button (stage 0b) is not built
-  yet. The passkey must be a platform credential with user verification; attestation is `none`, so the
-  key is trusted because it arrived through that URL.
+  256-bit ticket, valid 10 minutes. On a machine without a presence provider (Linux) pairing is refused;
+  a side-panel "Pair a phone" button (stage 0b) is not built yet. The passkey must be a platform credential
+  with user verification.
+- **Pairing is confirmed at the machine.** Attestation is `none`, so a script that gets hold of the URL
+  (it often travels to the phone through iMessage or Discord, which agents can read) could register a
+  software key without any phone. So the first device to finish wins the ticket and every later finisher is
+  refused, but nothing is stored yet. The command waits at the machine and shows a 6-digit code derived
+  from the ticket and the new credential id. The phone page shows the same code and "waiting for
+  confirmation at the machine". The phone is stored only after the owner types `y` in that terminal (stdin
+  must be a terminal, not a pipe) within 2 minutes. Anything else, or no answer, stores nothing. If a
+  script finished first, the owner's phone is refused and shows no matching code, so the owner answers no.
+  The command prints whether the stored passkey is synced (`backupEligible`).
 - **Serving.** The page has its own listener on `127.0.0.1:47617`, open only while a phone is paired or a
   pairing URL is live. `tailscale serve` publishes it over HTTPS on the machine's tailnet name, which is
   also the passkey RP ID; requests with any other `Host` get 403. API routes need `x-tabagent-approve: 1`,
   and POSTs need `Origin: https://<name>`. The listener serves no `/v1`, `/mcp`, `/ext` or phone-link
   route and takes no bearer token. If the tailnet name changes, the stored passkeys no longer match and
   each phone must pair again.
+- **Login challenges cost nothing to ask for.** `POST /approve/login/options` needs no session, so its
+  challenge is stateless: an HMAC (key in bridge memory) over the purpose, the expiry and random bytes.
+  Only a login that verified is remembered, until its 60-second challenge expires, so the assertion cannot
+  be replayed. Answer and stop nonces need a session and live in their own pools, which login traffic never
+  touches. Every challenge carries its own expiry under the MAC, so expired ones are dropped at once.
 - **Each answer is its own signature.** A login assertion gives a 5-minute `HttpOnly; Secure;
   SameSite=Strict` session that can only list prompts and ask for nonces. To answer, the page asks for a
   nonce bound to `(promptId, answer)`, valid `min(60 s, time left on the prompt)`, and the phone signs it

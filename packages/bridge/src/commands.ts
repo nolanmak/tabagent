@@ -562,7 +562,8 @@ Usage:
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
   tabagent approve --phone [--ttl 60]  One-time phone page for prompts (Touch ID first; needs handoff.remote)
   tabagent approve --pair-phone --name <phone>   Pair a phone: it approves prompts with its passkey (Face ID)
-                                       from https://<approvals.publicName>/approve (Touch ID first; macOS)
+                                       from https://<approvals.publicName>/approve (Touch ID first; macOS).
+                                       Waits for the phone, then you confirm its code here with y
   tabagent approve --list-phones | --revoke-phone <name>   Paired phones
   tabagent setup claude [--scope user|project|local] [--profile P] [--channels] [--dry-run] [--local]
                                        Point Claude Code's tabagent MCP server at the latest TabAgent
@@ -617,6 +618,11 @@ export interface ApproveDeps {
   /** Authenticated call to the running bridge (local owner). */
   api: (path: string, method?: string, body?: unknown) => Promise<any>;
   now?: () => number;
+  /** Stage 0a --pair-phone: print a line now (the URL, before waiting for the phone). */
+  say?: (line: string) => void;
+  /** Stage 0a --pair-phone: ask the owner at this terminal; absent when stdin is not a terminal. */
+  ask?: (question: string) => Promise<string>;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const CLI_ORDER: PromptAnswer[] = ["once", "always", "deny"];
@@ -653,14 +659,39 @@ async function phonesCommand(f: Flags, d: ApproveDeps): Promise<Out> {
   if (d.platform !== "darwin") return fail(NO_PAIR);
   const name = typeof f.name === "string" ? f.name : "";
   if (!name) return fail("Usage: tabagent approve --pair-phone --name <phone>");
+  // The owner confirms at the machine, so this needs a terminal to answer in (not a pipe).
+  if (!d.ask) return fail("tabagent approve --pair-phone needs an interactive terminal at the machine: you confirm the pairing there.");
+  const say = d.say ?? (() => {});
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const r = await d.api("/v1/approvals/phones/pair", "POST", { name });
   if (!r?.ok) return fail(`Not paired: ${r?.error?.message ?? "the bridge refused"}${r?.error?.hint ? `\n${r.error.hint}` : ""}`);
+  say(r.url);
+  say(`Open it on the phone within 10 minutes (until ${new Date(r.expiresAt).toLocaleTimeString()}) and create the passkey. One-time: the first device to finish gets it.`);
+  say("Waiting for the phone…");
+  let st: any;
+  for (;;) {
+    st = await d.api("/v1/approvals/phones/pair/status", "POST", { pairingId: r.pairingId });
+    if (!st?.ok || st.state !== "open") break;
+    await sleep(1000);
+  }
+  if (st?.state !== "finished") return fail(PAIR_END_TEXT[st?.state] ?? "Not paired: the pairing ended.");
+  const kind = st.backupEligible ? "synced passkey (iCloud Keychain or similar: any of your devices holding it can approve)" : "device-bound passkey";
+  const answer = await d.ask(`A device finished pairing as “${st.name}” with a ${kind}.\nCode: ${st.code}\nDoes the phone show the same code? Type y to pair it, anything else to refuse: `);
+  const yes = answer === "y";
+  const c = await d.api("/v1/approvals/phones/pair/confirm", "POST", { pairingId: r.pairingId, confirm: yes });
+  if (!yes) return fail("Not paired: refused here. Nothing was stored.");
+  if (!c?.ok) return fail(`Not paired: ${c?.error?.message ?? PAIR_END_TEXT[c?.state] ?? "the bridge refused"}`);
   return ok([
-    r.url,
-    `Open it on the phone within 10 minutes (until ${new Date(r.expiresAt).toLocaleTimeString()}) and create the passkey. One-time: it works for one pairing attempt.`,
-    "Anyone who opens this URL first can pair their device: do not paste it anywhere an agent can read.",
+    `Paired “${c.phone.name}” (${c.phone.backupEligible ? "synced passkey" : "device-bound passkey"}). It approves prompts at https://${String(r.url).split("/")[2]}/approve.`,
   ]);
 }
+
+const PAIR_END_TEXT: Record<string, string> = {
+  expired: "Not paired: no phone finished within 10 minutes (or the confirmation timed out). Nothing was stored.",
+  failed: "Not paired: the bridge refused the passkey (it failed the checks). Nothing was stored.",
+  refused: "Not paired: refused. Nothing was stored.",
+  unknown: "Not paired: the bridge no longer knows this pairing (did it restart?). Nothing was stored.",
+};
 
 const OUTCOME_TEXT: Record<string, string> = {
   expired: "The prompt expired before the answer arrived; nothing was applied.",

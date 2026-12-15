@@ -16,14 +16,14 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from "node:http";
 import { toTabAgentError } from "@tabagent/protocol";
-import type { ApprovalsBridge } from "./index";
+import { pairEndedText, sessionEndedText, type ApprovalsBridge } from "./index";
 import { TICKET_RE } from "./paired";
 import { phoneApprovalsPage, phoneGonePage, phonePairPage } from "./phone-page";
 import { APPROVALS_PORT } from "./phones";
 
 export const SESSION_COOKIE = "tabagent_phone";
 const MAX_BODY = 16_384;
-const PAIR_ROUTE = /^\/pair\/([A-Za-z0-9_-]{43})(?:\/(options|finish))?$/;
+const PAIR_ROUTE = /^\/pair\/([A-Za-z0-9_-]{43})(?:\/(options|finish|status))?$/;
 
 export interface PublicListener {
   port: number;
@@ -90,7 +90,11 @@ export function createPublicApprovalsHandler(o: { bridge: ApprovalsBridge; log?:
     const pm = PAIR_ROUTE.exec(path);
     if (path === "/approve" || (pm && !pm[2])) {
       if (req.method !== "GET") return notFound(res);
-      if (pm) return b.paired.ticketValid(pm[1]) ? html(res, 200, phonePairPage) : html(res, 404, phoneGonePage);
+      if (pm) {
+        if (b.paired.ticketValid(pm[1])) return html(res, 200, phonePairPage);
+        const info = b.paired.ticketInfo(pm[1]);
+        return html(res, info ? 410 : 404, (n) => phoneGonePage(n, pairEndedText(info?.state, info?.name)));
+      }
       return html(res, 200, phoneApprovalsPage);
     }
     if (!pm && !path.startsWith("/approve/")) return notFound(res);
@@ -99,18 +103,36 @@ export function createPublicApprovalsHandler(o: { bridge: ApprovalsBridge; log?:
 
     if (pm) {
       const [, ticket, action] = pm;
-      if (req.method !== "POST" || !TICKET_RE.test(ticket)) return notFound(res);
+      if (!TICKET_RE.test(ticket)) return notFound(res);
+      if (action === "status") {
+        if (req.method !== "GET") return notFound(res);
+        // The phone that finished polls this while the owner confirms the code at the machine.
+        const info = b.paired.ticketInfo(ticket);
+        return json(res, info ? 200 : 404, { state: info?.state ?? "unknown", message: info?.state === "finished" ? "Waiting for confirmation at the machine." : pairEndedText(info?.state, info?.name) });
+      }
+      if (req.method !== "POST") return notFound(res);
       if (action === "options") {
-        const opts = b.paired.registrationOptions(ticket);
-        return opts ? json(res, 200, opts) : notFound(res);
+        const r = b.paired.registrationOptions(ticket);
+        if (r.ok) return json(res, 200, r.options);
+        return json(res, r.state ? 409 : 404, { ok: false, state: r.state ?? "unknown", error: { code: r.state ? "BAD_REQUEST" : "NOT_FOUND", message: pairEndedText(r.state) } });
       }
       const body = await readJson(req);
       const r = b.finishPairing(ticket, body);
-      return r.ok ? json(res, 200, { ok: true, name: r.name }) : json(res, r.status, { ok: false, error: { code: r.status === 404 ? "NOT_FOUND" : "PERMISSION_DENIED", message: r.message } });
+      return r.ok
+        ? json(res, 202, { ok: true, state: "finished", code: r.code })
+        : json(res, r.status, { ok: false, error: { code: r.status === 404 ? "NOT_FOUND" : "PERMISSION_DENIED", message: r.message } });
     }
 
-    const session = () => b.paired.session(cookieOf(req, SESSION_COOKIE));
-    const unauth = () => json(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Sign in with your passkey" } });
+    const sess = () => b.paired.session(cookieOf(req, SESSION_COOKIE));
+    const session = () => {
+      const x = sess();
+      return "phone" in x ? x : null;
+    };
+    const unauth = () => {
+      const x = sess();
+      const reason = "ended" in x ? x.ended : "none";
+      return json(res, 401, { ok: false, reason, error: { code: "UNAUTHORIZED", message: sessionEndedText(reason) } });
+    };
 
     if (path === "/approve/login/options" && req.method === "POST") {
       const n = b.paired.issue("login", "login");
@@ -118,7 +140,7 @@ export function createPublicApprovalsHandler(o: { bridge: ApprovalsBridge; log?:
     }
     if (path === "/approve/login" && req.method === "POST") {
       const r = b.login(await readJson(req));
-      if (!r.ok) return json(res, 403, { ok: false, error: { code: "PERMISSION_DENIED", message: "The passkey sign-in was not valid" } });
+      if (!r.ok) return json(res, 403, { ok: false, error: { code: "PERMISSION_DENIED", message: r.message } });
       return send(res, 204, "", { "set-cookie": `${SESSION_COOKIE}=${r.cookie}; Path=/approve; HttpOnly; Secure; SameSite=Strict; Max-Age=${r.maxAgeSec}` });
     }
     if (path === "/approve/prompts" && req.method === "GET") {

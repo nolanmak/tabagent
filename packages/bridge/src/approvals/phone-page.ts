@@ -99,7 +99,7 @@ export function phoneApprovalsPage(nonce: string): string {
     clearTimeout(timer);
     try {
       const r = await fetch("/approve/prompts", { headers: H, credentials: "same-origin" });
-      if (r.status === 401) return showSignin("Your session ended. Sign in again.");
+      if (r.status === 401) { const j = await r.json().catch(() => ({})); return showSignin(j.reason === "none" ? "" : (j.error && j.error.message) || "Your session ended. Sign in again."); }
       if (!r.ok) { status("The machine did not answer (" + r.status + ")."); }
       else { const j = await r.json(); skew = Date.now() - j.now; signin.hidden = true; stopBtn.hidden = false; render(j.prompts); }
     } catch { status("Offline? Retrying…"); }
@@ -112,7 +112,7 @@ export function phoneApprovalsPage(nonce: string): string {
       if (!o.ok) return status(o.status === 404 ? "No phone is paired." : "Could not start sign-in (" + o.status + ").");
       const { publicKey } = await o.json();
       const r = await post("/approve/login", await sign(publicKey, retry));
-      if (r.status !== 204) return status("Sign-in was refused.");
+      if (r.status !== 204) { const j = await r.json().catch(() => ({})); return status((j.error && j.error.message) || "Sign-in was refused."); }
       status("");
       poll();
     } catch (e) { status("Sign-in cancelled."); }
@@ -125,7 +125,7 @@ export function phoneApprovalsPage(nonce: string): string {
     try {
       const c = await post("/approve/challenge", { promptId: p.promptId, answer: a });
       const cj = await c.json().catch(() => ({}));
-      if (c.status === 401) return showSignin("Your session ended. Sign in again.");
+      if (c.status === 401) return showSignin((cj.error && cj.error.message) || "Your session ended. Sign in again.");
       if (!c.ok) { status(OUTCOME[cj.outcome] || (cj.error && cj.error.message) || "Could not answer."); return; }
       const s = await sign(cj.publicKey, retry);
       const r = await post("/approve/answer", { promptId: p.promptId, answer: a, credentialId: s.credentialId, assertion: s });
@@ -146,7 +146,7 @@ export function phoneApprovalsPage(nonce: string): string {
     status("Confirm with Face ID to stop TabAgent…");
     try {
       const c = await post("/approve/stop/challenge");
-      if (c.status === 401) return showSignin("Your session ended. Sign in again.");
+      if (c.status === 401) { const j = await c.json().catch(() => ({})); return showSignin((j.error && j.error.message) || "Your session ended. Sign in again."); }
       if (!c.ok) return status("Could not start the stop (" + c.status + ").");
       const { publicKey } = await c.json();
       const s = await sign(publicKey, retry);
@@ -183,7 +183,7 @@ export function phonePairPage(nonce: string): string {
     status("Waiting for Face ID…");
     try {
       const o = await post(base + "/options");
-      if (!o.ok) { status(o.status === 404 ? "This pairing link has expired or was already used. Run tabagent approve --pair-phone again." : "Could not start pairing (" + o.status + ")."); return; }
+      if (!o.ok) { const j = await o.json().catch(() => ({})); status((j.error && j.error.message) || "Could not start pairing (" + o.status + ")."); return; }
       const { publicKey: pk } = await o.json();
       const cred = await navigator.credentials.create({ publicKey: { ...pk, challenge: u2b(pk.challenge), user: { ...pk.user, id: u2b(pk.user.id) }, excludeCredentials: (pk.excludeCredentials || []).map((c) => ({ ...c, id: u2b(c.id) })) } });
       const r = cred.response;
@@ -191,8 +191,23 @@ export function phonePairPage(nonce: string): string {
       const key = r.getPublicKey();
       if (!key) { status("This passkey uses a key type TabAgent does not support."); return; }
       const f = await post(base + "/finish", { id: b2u(cred.rawId), clientDataJSON: b2u(r.clientDataJSON), authenticatorData: b2u(r.getAuthenticatorData()), publicKey: b2u(key), publicKeyAlgorithm: r.getPublicKeyAlgorithm() });
-      if (f.ok) { document.querySelector("main").textContent = ""; document.querySelector("main").append(el("div", "gone", "Paired. Open https://" + location.host + "/approve when TabAgent asks.")); status(""); }
-      else status("Pairing was refused (" + f.status + "). Run tabagent approve --pair-phone again.");
+      const fj = await f.json().catch(() => ({}));
+      if (f.status !== 202) { status((fj.error && fj.error.message) || "Pairing was refused (" + f.status + ")."); return; }
+      const main = document.querySelector("main");
+      main.textContent = "";
+      main.append(el("div", "gone", "Code: " + fj.code), el("p", "muted", "Waiting for confirmation at the machine. Check that the terminal there shows the same code, then type y there. Nothing is paired until you do."));
+      status("");
+      const done = { paired: "Paired. Open https://" + location.host + "/approve when TabAgent asks.", refused: "Refused at the machine: nothing was paired.", expired: "Not confirmed at the machine in time: nothing was paired. Run tabagent approve --pair-phone again.", failed: "Nothing was paired. Run tabagent approve --pair-phone again." };
+      const wait = async () => {
+        try {
+          const r = await fetch(base + "/status", { headers: H, credentials: "same-origin" });
+          const j = await r.json().catch(() => ({}));
+          if (j.state === "finished") return setTimeout(wait, 1500);
+          main.textContent = "";
+          main.append(el("div", "gone", done[j.state] || j.message || "This pairing ended."));
+        } catch { status("Lost contact with the machine. Check the terminal there."); setTimeout(wait, 3000); }
+      };
+      setTimeout(wait, 1500);
     } catch (e) {
       status("Cancelled. This link may still work until it expires; if not, run tabagent approve --pair-phone again.");
       go.disabled = false;
@@ -203,8 +218,11 @@ export function phonePairPage(nonce: string): string {
 </script></body></html>`;
 }
 
-export function phoneGonePage(nonce: string): string {
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** A pairing link that can no longer be used, with what happened to it (bridge-written text, escaped). */
+export function phoneGonePage(nonce: string, message: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>TabAgent</title><style nonce="${nonce}">${STYLE}</style></head>
-<body><div class="gone">This pairing link has expired or was already used. Run <code>tabagent approve --pair-phone</code> on the machine for a new one.</div></body></html>`;
+<body><div class="gone">${esc(message)}</div></body></html>`;
 }

@@ -8,7 +8,8 @@ the same version (see [docs/release.md](docs/release.md)).
 ### Approve prompts from a paired phone
 
 - `tabagent approve --pair-phone --name <phone>` (Touch ID or the login password first, macOS) prints a one-time
-  pairing URL. The phone creates a passkey; after that it approves prompts from `https://<approvals.publicName>/approve`
+  pairing URL and waits. The phone creates a passkey, both show the same 6-digit code, and the phone is paired
+  only when you type `y` at the machine; after that it approves prompts from `https://<approvals.publicName>/approve`
   with Face ID, with nobody at the machine. Each answer signs its own single-use nonce. `--list-phones` and
   `--revoke-phone <name>` manage phones.
 - The page has its own listener on `127.0.0.1:47617`, published with

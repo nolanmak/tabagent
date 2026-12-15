@@ -467,7 +467,11 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
   with purpose `pair-phone` (macOS; elsewhere the command refuses until the
   side-panel "Pair a phone" button of stage 0b exists), then hands out a
   one-time `https://<approvals.publicName>/pair/<ticket>` URL (10 minutes, one
-  attempt). The phone creates a platform passkey (`userVerification:
+  finisher). The command waits for the phone, shows a 6-digit code from
+  HMAC(ticket, credentialId) that the phone page also shows, and stores the
+  phone only after the owner types `y` at the machine (2 minutes). Login
+  challenges are stateless (HMAC over purpose, expiry and random bytes);
+  answer and stop nonces have their own session-gated pools. The phone creates a platform passkey (`userVerification:
   "required"`, attestation `none`, ES256 or RS256); `approvals.phones` in
   config.json stores `{name, credentialId, publicKey (SPKI), signCount, rpId,
   backupEligible, createdAt, lastUsedAt?}`. Synced passkeys are accepted. The
