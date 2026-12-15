@@ -396,7 +396,10 @@ async function refIsSensitive(tabId: number, url: string, ref: string): Promise<
   const drv = await driverFor(tabId, url);
   const inf = (await Promise.race([drv.call("info", [], { ref }), new Promise((r) => setTimeout(() => r(null), 800))])) as { type?: string; name?: string; inputType?: string } | null;
   if (!inf) return true; // unknown: mask
-  return inf.type === "password" || inf.inputType === "password" || SENSITIVE_NAME.test(inf.name ?? "");
+  if (inf.type === "password" || inf.inputType === "password" || SENSITIVE_NAME.test(inf.name ?? "")) return true;
+  // #68: one-time-code, card and similar fields by their autocomplete/type, as workflow capture sees them.
+  const target = (await Promise.race([drv.call("workflowTarget", [], { ref }).catch(() => null), new Promise((r) => setTimeout(() => r(null), 800))])) as { sensitive?: boolean } | null;
+  return target == null || target.sensitive === true;
 }
 
 export const router = createRouter<Session>({
