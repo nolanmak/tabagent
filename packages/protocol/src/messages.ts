@@ -196,6 +196,7 @@ export const CommandSchema = z.object({
   session: SessionMetaSchema,
   tool: z.string().min(1),
   params: z.unknown(),
+  taskId: z.string().nullable().optional(),
 });
 export type Command<P = unknown> = Omit<z.infer<typeof CommandSchema>, "params"> & { params: P };
 

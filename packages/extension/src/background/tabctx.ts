@@ -17,6 +17,7 @@ export interface Ctx {
   meta: SessionMeta;
   p: any;
   tool: ToolDef;
+  taskId?: string;
   denylistReview?: DenylistReview;
   assertActive?: () => void;
   /** The router's per-command signal: aborted when the bridge stops waiting (command.cancel) or on kill. */
