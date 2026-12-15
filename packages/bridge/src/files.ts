@@ -1,5 +1,7 @@
 // D31 local file rules. The bridge is the enforcement point for paths (D1).
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { TabAgentError } from "@tabagent/protocol";
@@ -55,6 +57,38 @@ export interface DownloadContent {
   encoding: "utf8" | "base64";
   text?: string;
   data?: string;
+}
+
+/**
+ * #69: SHA-256 of a completed workflow download, for the run manifest and artifact dedupe. Only
+ * the digest leaves this function. Refuses a relative path, a symlink (O_NOFOLLOW), anything but a
+ * regular file, a size other than the one Chrome reported, and a file that changes while read.
+ */
+export async function hashDownload(path: string, expectedBytes?: number): Promise<string> {
+  if (!isAbsolute(path)) throw new TabAgentError("BAD_REQUEST", "Download path must be absolute");
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => {
+    throw new TabAgentError("BAD_REQUEST", "Download cannot be hashed");
+  });
+  try {
+    const before = await file.stat();
+    if (!before.isFile() || (expectedBytes !== undefined && before.size !== expectedBytes)) throw new TabAgentError("BAD_REQUEST", "Download cannot be hashed");
+    const hash = createHash("sha256");
+    const buf = Buffer.alloc(Math.max(1, Math.min(before.size, 64 * 1024)));
+    for (let offset = 0; offset < before.size; ) {
+      const { bytesRead } = await file.read(buf, 0, Math.min(buf.length, before.size - offset), offset);
+      if (!bytesRead) throw new TabAgentError("BAD_REQUEST", "Download changed while hashing");
+      hash.update(buf.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    const after = await file.stat();
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new TabAgentError("BAD_REQUEST", "Download changed while hashing");
+    return hash.digest("hex");
+  } catch (e) {
+    if (e instanceof TabAgentError) throw e;
+    throw new TabAgentError("BAD_REQUEST", "Download cannot be hashed");
+  } finally {
+    await file.close();
+  }
 }
 
 /** Read a completed download: > maxBytes is TOO_LARGE; UTF-8 text as text, anything else base64. */

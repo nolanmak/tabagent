@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, Harness } from "./fixture";
@@ -394,4 +395,122 @@ test("#68 capture is visible per tab, discarded on tab close or by the user, and
   const audit = readFileSync(join(h.home, "audit.jsonl"), "utf8");
   expect(audit).toMatch(new RegExp(`"event":"workflow\\.capture".*"action":"discarded".*"tabId":${closing}`));
   expect(audit).not.toContain("424242");
+});
+
+// ---------------- #69: replay safety, bounded self-heal, schedule with idempotency ----------------
+async function captureReviewed(h: Harness, c: any, tabId: number, url: string, linkOrButton: RegExp, opts: { download?: boolean; dedupeKey?: string } = {}) {
+  await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: `fixture ${url}` });
+  await h.ok(c, "nav.goto", { tabId, url });
+  const snap = await h.ok(c, "page.snapshot", { tabId });
+  await h.ok(c, "act.click", { tabId, ref: Harness.ref(snap.text, linkOrButton) });
+  if (opts.download) await h.ok(c, "downloads.wait", { timeout: 15000 });
+  const recipe = (await h.ok(c, "workflow.capture_stop", { tabId })).json.recipe;
+  const panel = await h.openPanel();
+  try {
+    if (opts.dedupeKey) await panel.locator(`input[data-dedupe-key="${recipe.id}"]`).fill(opts.dedupeKey);
+    await panel.locator(`button[data-review-workflow="${recipe.id}"]`).click();
+    await expect(panel.locator(`button[data-review-workflow="${recipe.id}"]`)).toHaveCount(0);
+  } finally {
+    await panel.close();
+  }
+  return recipe;
+}
+const fixturePage = (h: Harness, path: string) => h.ctx.pages().filter((p) => p.url().includes(path)).at(-1)!;
+const setStorage = (h: Harness, path: string, values: Record<string, string>) => fixturePage(h, path).evaluate((v) => { for (const [k, x] of Object.entries(v)) localStorage.setItem(k, x); }, values);
+
+test("#69 replay stops before acting on sign-in, MFA, upload and transfer pages, even in YOLO mode", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "workflow-guard" });
+  const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-guard.html` });
+  await setStorage(h, "/workflow-guard.html", { "wf-clicks": "0", "wf-guard": "normal" });
+  const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-guard.html`, /button "Continue"/);
+  await setStorage(h, "/workflow-guard.html", { "wf-clicks": "0", "wf-guard": "normal" });
+  expect((await h.ok(c, "workflow.run", { id: recipe.id, tabId })).json.run.state).toBe("succeeded");
+  const clicks = () => fixturePage(h, "/workflow-guard.html").evaluate(() => Number(localStorage.getItem("wf-clicks")));
+  expect(await clicks()).toBe(1);
+  const cases: [string, string][] = [["login", "AUTH_REQUIRED"], ["mfa", "AUTH_REQUIRED"], ["upload", "SENSITIVE_ACTION"], ["transfer", "SENSITIVE_ACTION"]];
+  try {
+    for (const yolo of [false, true]) {
+      await h.sw.evaluate((on) => (globalThis as any).__tabagent.updateSettings({ yolo: on }), yolo);
+      for (const [mode, code] of cases) {
+        await setStorage(h, "/workflow-guard.html", { "wf-guard": mode });
+        const run = (await h.ok(c, "workflow.run", { id: recipe.id, tabId })).json.run;
+        expect(run, `${mode} yolo=${yolo}`).toMatchObject({ state: "blocked", reasonCode: code });
+        expect(await clicks(), `${mode} yolo=${yolo}`).toBe(1);
+      }
+    }
+  } finally {
+    await h.sw.evaluate(() => (globalThis as any).__tabagent.updateSettings({ yolo: false }));
+  }
+  const history = (await h.ok(c, "workflow.runs", { id: recipe.id })).json.runs;
+  expect(history.map((r: any) => r.reasonCode ?? r.state)).toEqual(["succeeded", "AUTH_REQUIRED", "AUTH_REQUIRED", "SENSITIVE_ACTION", "SENSITIVE_ACTION", "AUTH_REQUIRED", "AUTH_REQUIRED", "SENSITIVE_ACTION", "SENSITIVE_ACTION"]);
+  await expect.poll(() => readFileSync(join(h.home, "audit.jsonl"), "utf8")).toMatch(/"event":"workflow\.run".*"reasonCode":"SENSITIVE_ACTION"/);
+});
+
+test("#69 self-heal: a restyle needs no repair, a relabel is verified and proposed, twins pause", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "workflow-heal" });
+  const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-statement.html` });
+  await setStorage(h, "/workflow-statement.html", { "wf-mode": "normal", "wf-period": "2026-10" });
+  const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-statement.html`, /link "Download statement"/, { download: true });
+  expect(recipe.steps.map((s: any) => s.kind)).toEqual(["navigate", "click", "download"]);
+  const run = async (mode: string) => {
+    await setStorage(h, "/workflow-statement.html", { "wf-mode": mode, "wf-period": "2026-10" });
+    return (await h.ok(c, "workflow.run", { id: recipe.id, tabId })).json.run;
+  };
+  // An irrelevant CSS class change is not even a repair: the semantic locator still matches exactly.
+  expect(await run("restyled")).toMatchObject({ state: "succeeded", repairs: [] });
+  // Two equally similar renamed controls: pause rather than guess.
+  expect(await run("twins")).toMatchObject({ state: "blocked", reasonCode: "AMBIGUOUS_TARGET", repairs: [] });
+  // A relabelled control: repaired, verified by the download, and only proposed.
+  const healed = await run("relabeled");
+  expect(healed).toMatchObject({ state: "succeeded", repairs: [expect.objectContaining({ step: 1, to: expect.objectContaining({ name: "Download statement now" }) })] });
+  const trusted = (await h.ok(c, "workflow.list", {})).json.workflows.find((w: any) => w.id === recipe.id);
+  expect(trusted.steps[1].locator.name).toBe("Download statement");
+  // Accepting needs the person's approval in the side panel.
+  await h.answerPrompt("once", () => h.ok(c, "workflow.review_repair", { recipeId: recipe.id, repairId: healed.repairs[0].id, decision: "accept" }));
+  const accepted = (await h.ok(c, "workflow.list", {})).json.workflows.find((w: any) => w.id === recipe.id);
+  expect(accepted.steps[1].locator.name).toBe("Download statement now");
+  expect(await run("relabeled")).toMatchObject({ state: "succeeded", repairs: [] });
+});
+
+test("#69 a scheduled statement workflow downloads only a newer statement and skips the duplicate", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "workflow-schedule" });
+  const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  // The fixture's variant lives in localStorage, shared with earlier tests on this origin: reset it first.
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-statement.html` });
+  await setStorage(h, "/workflow-statement.html", { "wf-mode": "normal", "wf-period": "2026-10" });
+  const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-statement.html`, /link "Download statement"/, { download: true, dedupeKey: "statement-{{ARTIFACT_SHA256}}" });
+  await h.ok(c, "workflow.schedule", { id: recipe.id, tabId, cron: "* * * * *", timeZone: "UTC" });
+  const sha = (period: string) => createHash("sha256").update(`period,balance\n${period},100\n`).digest("hex");
+  const base = Date.UTC(2030, 0, 1, 9, 0);
+  const tick = (minute: number) => h.sw.evaluate((t) => (globalThis as any).__tabagent.workflowAlarm(new Date(t)), base + minute * 60_000);
+  const runs = async () => (await h.ok(c, "workflow.runs", { id: recipe.id })).json.runs;
+
+  await tick(0);
+  let history = await runs();
+  expect(history.at(-1)).toMatchObject({ state: "succeeded", dedupeKey: `statement-${sha("2026-10")}`, artifacts: [expect.objectContaining({ sha256: sha("2026-10"), mime: "text/csv" })] });
+  // The same statement again: downloaded, recognised by its hash, removed, and the run skipped.
+  await tick(1);
+  history = await runs();
+  expect(history.at(-1)).toMatchObject({ state: "skipped", dedupeKey: `statement-${sha("2026-10")}` });
+  const duplicate = history.at(-1).artifacts[0].downloadId;
+  const [item] = await h.sw.evaluate((id) => chrome.downloads.search({ id }), duplicate);
+  expect(item === undefined || item.exists === false).toBe(true);
+  // A newer statement is downloaded once.
+  await setStorage(h, "/workflow-statement.html", { "wf-period": "2026-11" });
+  await tick(2);
+  expect((await runs()).at(-1)).toMatchObject({ state: "succeeded", dedupeKey: `statement-${sha("2026-11")}` });
+  expect(JSON.stringify(await runs())).not.toMatch(/statement-2026|Downloads/);
+
+  // The bridge is offline at the next due minute: one blocked run, no retry storm, audited on reconnect.
+  await h.sw.evaluate(() => (globalThis as any).__tabagent.dropBridge());
+  await h.sw.evaluate((t) => Promise.all([(globalThis as any).__tabagent.workflowAlarm(new Date(t)), (globalThis as any).__tabagent.workflowAlarm(new Date(t + 20_000))]), base + 3 * 60_000);
+  const offline = await h.sw.evaluate((id) => (globalThis as any).__tabagent.workflowRuns(id), recipe.id);
+  expect(offline.map((r: any) => r.reasonCode ?? r.state)).toEqual(["succeeded", "skipped", "succeeded", "NO_EXTENSION"]);
+  await h.sw.evaluate(() => (globalThis as any).__tabagent.connect());
+  await expect.poll(() => readFileSync(join(h.home, "audit.jsonl"), "utf8"), { timeout: 20_000 }).toMatch(/"event":"workflow\.run".*"reasonCode":"NO_EXTENSION"/);
 });

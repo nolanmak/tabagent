@@ -12,7 +12,7 @@ import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
 import { dropApi } from "./drop";
-import { workflowTarget } from "./workflowTarget";
+import { authWall, workflowTarget } from "./workflowTarget";
 import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
 export type El = Element;
@@ -1157,6 +1157,7 @@ const api = {
   find,
   info,
   workflowTarget, // #68 capture locator evidence (agent and manual)
+  authWall: (_self: El | null) => authWall(), // #69 replay stops on sign-in/MFA/passkey pages
   rectOf,
   describeEl: (el: El) => describeEl(el),
   // action prep

@@ -240,11 +240,18 @@ export function shouldSkipDuplicate(key: string | undefined, priorRuns: readonly
   return !!key && priorRuns.some((run) => run.state === "succeeded" && run.dedupeKey === key);
 }
 
+/** Dedupe-key token for the SHA-256 of the run's downloaded artifact. */
+export const ARTIFACT_KEY = "{{ARTIFACT_SHA256}}";
+export const needsArtifactKey = (key: string | null | undefined) => typeof key === "string" && key.includes(ARTIFACT_KEY);
+export const withArtifactKey = (key: string, sha256: string) => key.split(ARTIFACT_KEY).join(sha256);
+
 /** Resolve a reviewed idempotency template from explicit run inputs only. */
 export function resolveDedupeKey(template: string | undefined, inputs: Record<string, string>) {
   if (!template) return undefined;
   let missing = false;
   const value = template.replace(/\{\{[A-Z][A-Z0-9_]*\}\}/g, (placeholder) => {
+    // Filled from the downloaded file after hashing (#69); a run input cannot supply it.
+    if (placeholder === ARTIFACT_KEY) return placeholder;
     const input = inputs[placeholder];
     if (input == null) { missing = true; return placeholder; }
     return input;
@@ -272,21 +279,64 @@ const similarity = (a: string | undefined, b: string | undefined) => {
   return overlap / Math.max(words.size, new Set(y.split(" ")).size);
 };
 
-/** Returns a repair only above threshold and with a clear margin over runner-up. */
-export function chooseLocatorCandidate(wanted: Locator, candidates: readonly LocatorCandidate[]): (LocatorCandidate & { score: number }) | null {
+/** Default confidence a repair must reach; a run may only make it stricter. */
+export const REPAIR_THRESHOLD = 0.65;
+const MIN_NAME_SIMILARITY = 0.6;
+const TEXT_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
+const ACTION_ROLES: Partial<Record<WorkflowStep["kind"], (role: string) => boolean>> = {
+  input: (role) => TEXT_ROLES.has(role),
+  select: (role) => role === "combobox" || role === "listbox",
+  check: (role) => role === "checkbox" || role === "radio" || role === "switch" || role === "menuitemcheckbox",
+  click: (role) => !TEXT_ROLES.has(role) || role === "combobox",
+};
+
+/**
+ * Returns a repair only above threshold and with a clear margin over runner-up. With `kind`, a
+ * candidate that cannot take the step's action (a button for an input step) is never chosen.
+ */
+export function chooseLocatorCandidate(wanted: Locator, candidates: readonly LocatorCandidate[], opts: { kind?: WorkflowStep["kind"]; threshold?: number } = {}): (LocatorCandidate & { score: number }) | null {
+  const threshold = Math.max(REPAIR_THRESHOLD, Math.min(1, opts.threshold ?? REPAIR_THRESHOLD));
+  const fits = (opts.kind && ACTION_ROLES[opts.kind]) || (() => true);
   const ranked = candidates
+    .filter((candidate) => fits(norm(candidate.role)))
     .map((candidate) => {
       const role = norm(wanted.role) && norm(wanted.role) === norm(candidate.role) ? 0.25 : 0;
-      const name = similarity(wanted.name ?? wanted.label ?? wanted.text, candidate.name ?? candidate.label ?? candidate.text) * 0.65;
+      const nameSimilarity = similarity(wanted.name ?? wanted.label ?? wanted.text, candidate.name ?? candidate.label ?? candidate.text);
       const context = similarity(wanted.context, candidate.context) * 0.1;
-      return { ...candidate, score: role + name + context };
+      // Role and context alone never carry a repair: most of the name must still match.
+      return { ...candidate, score: nameSimilarity < MIN_NAME_SIMILARITY ? 0 : role + nameSimilarity * 0.65 + context };
     })
     .sort((a, b) => b.score - a.score);
   const best = ranked[0];
   // A same-role candidate sharing most of the semantic name is a bounded repair; the
   // substantial runner-up margin prevents a near-tie from becoming an unattended click.
-  if (!best || best.score < 0.65 || (ranked[1] && best.score - ranked[1].score < 0.15)) return null;
+  if (!best || best.score < threshold || (ranked[1] && best.score - ranked[1].score < 0.15)) return null;
   return best;
+}
+
+/**
+ * A repaired target is only acted on when something after it can prove the repair right (#69):
+ * a reviewed URL postcondition, a later download, or a later wait for specific text/selector/URL.
+ */
+export function repairVerifiable(recipe: Pick<WorkflowRecipe, "steps" | "assertions">, index: number) {
+  if (recipe.assertions?.length) return true;
+  return recipe.steps.slice(index + 1).some((step) => step.kind === "download" || (step.kind === "wait" && (step.waitFor === "text" || step.waitFor === "selector" || step.waitFor === "url") && !!step.waitValue));
+}
+
+/**
+ * The live element a step resolved to, checked just before acting (#69). The recorded locator
+ * passed review, but the page may have changed: a file input, a sensitive field, or a control
+ * that now reads as (or sits inside) a delete/send/pay/transfer/sign-in action stops the run.
+ */
+export function liveTargetBlock(step: WorkflowStep, live: Locator | null | undefined): string | null {
+  if (!live) return null;
+  if (live.file === true) return "the target is now a file upload, which needs a person";
+  if (step.kind === "input" && live.sensitive === true) return "the target is now a sensitive field, so its value cannot be replayed";
+  if (step.kind === "click" || step.kind === "check" || step.kind === "press" || step.kind === "select") {
+    if (UNSAFE.test([live.name, live.label, live.text].filter(Boolean).join(" "))) return "the target now looks like a sensitive or irreversible action";
+    if (live.context && UNSAFE.test(live.context) && !(step.locator?.context && UNSAFE.test(step.locator.context))) return "the target now sits in a sensitive or irreversible action";
+  }
+  return null;
 }
 
 // ---------------- draft edits (#107) ----------------

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate, type CaptureEvent, type WorkflowStep, completeAgentEvent, validateRecipe, recipeInputs, appendManualEvent } from "../src/pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate, type CaptureEvent, type WorkflowStep, completeAgentEvent, validateRecipe, recipeInputs, appendManualEvent, repairVerifiable, liveTargetBlock, needsArtifactKey, withArtifactKey } from "../src/pure/workflow";
 
 describe("workflow capture (#68, #69)", () => {
   it("redacts secrets and retains a semantic locator instead of a raw DOM snapshot", () => {
@@ -490,5 +490,64 @@ describe("#68 manual capture event stream", () => {
     events = appendManualEvent(events, { kind: "select", url, target: { ...report, selector: "#other", name: "Other" }, values: ["a"] });
     events = appendManualEvent(events, { kind: "select", url, target: report, values: ["b"] });
     expect(events).toHaveLength(4);
+  });
+});
+
+// ---------------- #69 replay safety, bounded repair and idempotency ----------------
+describe("#69 bounded locator repair", () => {
+  const wanted = { role: "link", name: "Download statement", context: "Statements › Latest" };
+  const cand = (name: string, over: Partial<LocatorCandidate> = {}): LocatorCandidate => ({ role: "link", name, selector: `#${name.length}`, context: "Statements › Latest", ...over });
+
+  it("prefers the exact semantic match over a near one", () => {
+    expect(chooseLocatorCandidate(wanted, [cand("Download statement now"), cand("Download statement")])).toMatchObject({ name: "Download statement" });
+  });
+  it("returns no repair below the threshold or on a tie", () => {
+    expect(chooseLocatorCandidate(wanted, [cand("Statement archive")])).toBeNull();
+    expect(chooseLocatorCandidate(wanted, [cand("Download statement PDF"), cand("Download statement CSV")])).toBeNull();
+  });
+  it("honours a stricter configured threshold", () => {
+    expect(chooseLocatorCandidate(wanted, [cand("Download statement now")])).not.toBeNull();
+    expect(chooseLocatorCandidate(wanted, [cand("Download statement now")], { threshold: 0.95 })).toBeNull();
+  });
+  it("never repairs onto a control that cannot take the step's action", () => {
+    const field = { role: "textbox", name: "Search" };
+    expect(chooseLocatorCandidate(field, [{ role: "button", name: "Search", selector: "#go" }], { kind: "input" })).toBeNull();
+    expect(chooseLocatorCandidate(field, [{ role: "searchbox", name: "Search", selector: "#q" }], { kind: "input" })).toMatchObject({ role: "searchbox" });
+    expect(chooseLocatorCandidate({ role: "combobox", name: "Report" }, [{ role: "textbox", name: "Report", selector: "#r" }], { kind: "select" })).toBeNull();
+  });
+  it("only repairs a step that a later postcondition can verify", () => {
+    const steps: WorkflowStep[] = [{ kind: "navigate", url: "https://a.example/" }, { kind: "click", locator: wanted }, { kind: "download", download: { mime: "text/csv" } }];
+    const recipe = (s: WorkflowStep[], assertions?: WorkflowRecipe["assertions"]): WorkflowRecipe => ({ version: 1, id: "r", name: "n", createdAt: 1, source: "agent", status: "reviewed", stopRules: [], steps: s, ...(assertions ? { assertions } : {}) });
+    expect(repairVerifiable(recipe(steps), 1)).toBe(true);
+    expect(repairVerifiable(recipe(steps.slice(0, 2)), 1)).toBe(false);
+    expect(repairVerifiable(recipe(steps.slice(0, 2), [{ kind: "url_includes", value: "/done" }]), 1)).toBe(true);
+    expect(repairVerifiable(recipe([...steps.slice(0, 2), { kind: "wait", waitFor: "text", waitValue: "Saved" }]), 1)).toBe(true);
+    expect(repairVerifiable(recipe([...steps.slice(0, 2), { kind: "wait", waitFor: "load" }]), 1)).toBe(false);
+  });
+});
+
+describe("#69 live target safety", () => {
+  const click: WorkflowStep = { kind: "click", locator: { role: "button", name: "Continue", context: "Report" } };
+  it("blocks a file input, a sensitive field, and an action that now reads as unsafe", () => {
+    expect(liveTargetBlock(click, { role: "button", name: "Continue", file: true })).toMatch(/upload/i);
+    expect(liveTargetBlock({ kind: "input", locator: { role: "textbox", name: "Code" }, value: { kind: "fixed", value: "x" } }, { role: "textbox", name: "Code", sensitive: true })).toMatch(/sensitive/i);
+    expect(liveTargetBlock(click, { role: "button", name: "Continue", text: "Send payment" })).toMatch(/sensitive|irreversible/i);
+    expect(liveTargetBlock(click, { role: "button", name: "Continue", context: "Confirm transfer" })).toMatch(/sensitive|irreversible/i);
+  });
+  it("allows the same control in the same reviewed context", () => {
+    expect(liveTargetBlock(click, { role: "button", name: "Continue", context: "Report" })).toBeNull();
+    // A context the person already reviewed (it was recorded) does not block by itself.
+    expect(liveTargetBlock({ kind: "click", locator: { role: "link", name: "Statements", context: "Account menu" } }, { role: "link", name: "Statements", context: "Account menu" })).toBeNull();
+  });
+});
+
+describe("#69 artifact-hash idempotency keys", () => {
+  it("defers {{ARTIFACT_SHA256}} until the download is hashed", () => {
+    expect(resolveDedupeKey("stmt-{{ACCOUNT}}-{{ARTIFACT_SHA256}}", { "{{ACCOUNT}}": "checking" })).toBe("stmt-checking-{{ARTIFACT_SHA256}}");
+    expect(needsArtifactKey("stmt-checking-{{ARTIFACT_SHA256}}")).toBe(true);
+    expect(needsArtifactKey("stmt-checking")).toBe(false);
+    expect(withArtifactKey("stmt-checking-{{ARTIFACT_SHA256}}", "ab".repeat(32))).toBe(`stmt-checking-${"ab".repeat(32)}`);
+    // A run input cannot impersonate the artifact hash.
+    expect(resolveDedupeKey("{{ARTIFACT_SHA256}}", { "{{ARTIFACT_SHA256}}": "forged" })).toBe("{{ARTIFACT_SHA256}}");
   });
 });

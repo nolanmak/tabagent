@@ -24,6 +24,7 @@ export * from "./browsers";
 export * from "./gmail";
 export * from "./live";
 export * from "./extension-reload";
+export * from "./workflow-hash";
 
 // ---------------------------------------------------------------------------
 // Site policy helpers (shared by extension engine + bridge token limits)

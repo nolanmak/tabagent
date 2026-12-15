@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Export</title></head>
+<body>
+<main>
+  <section aria-label="Report"><h2>Export</h2><div id="slot"></div></section>
+</main>
+<script>
+  // #69 e2e: the same recipe meets a sign-in page, an MFA step, an upload control and a
+  // transfer confirmation. Every press of "Continue" is counted so the test can prove none happened.
+  const mode = localStorage.getItem("wf-guard") || "normal";
+  const go = '<button id="go" type="button">Continue</button>';
+  const slot = document.getElementById("slot");
+  if (mode === "login") slot.innerHTML = '<form aria-label="Sign in"><label>Email <input type="email" autocomplete="username"></label> <label>Password <input type="password" autocomplete="current-password"></label> ' + go + "</form>";
+  else if (mode === "mfa") slot.innerHTML = '<form><label>Verification code <input autocomplete="one-time-code" inputmode="numeric"></label> ' + go + "</form>";
+  else if (mode === "upload") slot.innerHTML = '<input id="go" type="file" aria-label="Continue">';
+  else if (mode === "transfer") slot.innerHTML = '<form aria-label="Confirm transfer"><p>Send $500 to the account ending 1234.</p> ' + go + "</form>";
+  else slot.innerHTML = go;
+  document.addEventListener("click", (e) => {
+    if (e.target && e.target.id === "go") localStorage.setItem("wf-clicks", String(Number(localStorage.getItem("wf-clicks") || 0) + 1));
+  }, true);
+</script>
+</body></html>

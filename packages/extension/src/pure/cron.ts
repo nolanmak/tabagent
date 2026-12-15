@@ -25,10 +25,23 @@ export function parseCron(cron: string): CronFields {
 }
 
 /** Intl supplies the requested IANA-zone local clock; no catch-up is implied. */
+function localParts(when: Date, timeZone: string) {
+  const p = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short", hourCycle: "h23" }).formatToParts(when);
+  return Object.fromEntries(p.filter((x) => x.type !== "literal").map((x) => [x.type, x.value]));
+}
+
 export function cronMatches(cron: string, when: Date, timeZone: string): boolean {
-  const p = new Intl.DateTimeFormat("en-US", { timeZone, minute: "numeric", hour: "numeric", day: "numeric", month: "numeric", weekday: "short", hourCycle: "h23" }).formatToParts(when);
-  const by = Object.fromEntries(p.filter((x) => x.type !== "literal").map((x) => [x.type, x.value]));
+  const by = localParts(when, timeZone);
   const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(by.weekday);
   const f = parseCron(cron);
-  return f[0].has(Number(by.minute)) && f[1].has(Number(by.hour)) && f[2].has(Number(by.day)) && f[3].has(Number(by.month)) && f[4].has(weekday);
+  const [, , dom, , dow] = cron.trim().split(/\s+/);
+  // Standard cron: when both day fields are restricted, either one matching is enough.
+  const day = dom !== "*" && dow !== "*" ? f[2].has(Number(by.day)) || f[4].has(weekday) : f[2].has(Number(by.day)) && f[4].has(weekday);
+  return f[0].has(Number(by.minute)) && f[1].has(Number(by.hour)) && f[3].has(Number(by.month)) && day;
+}
+
+/** The wall-clock minute in the zone; a fall-back hour repeats it, and a schedule runs it once. */
+export function localMinuteKey(when: Date, timeZone: string): string {
+  const by = localParts(when, timeZone);
+  return `${by.year}-${by.month}-${by.day} ${by.hour}:${by.minute}`;
 }
