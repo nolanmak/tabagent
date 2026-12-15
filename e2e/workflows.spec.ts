@@ -292,7 +292,7 @@ test("#68 agent and manual capture of the portal task produce the same redacted 
   expect(started.json.captureId).toMatch(/^[0-9a-f-]{36}$/);
   await h.ok(c, "nav.goto", { tabId: agentTab, url: portal });
   let snap = await h.ok(c, "page.snapshot", { tabId: agentTab });
-  await h.ok(c, "act.type", { tabId: agentTab, ref: Harness.ref(snap.text, /searchbox "Search"/), text: "widgets" });
+  await h.ok(c, "act.type", { tabId: agentTab, ref: Harness.ref(snap.text, /searchbox "Search"/), text: "zebra-ledger" });
   await h.ok(c, "act.select", { tabId: agentTab, ref: Harness.ref(snap.text, /combobox "Report"/), values: ["q4"] });
   await h.ok(c, "act.type", { tabId: agentTab, ref: Harness.ref(snap.text, /textbox "Access code"/), text: "424242" });
   await h.ok(c, "nav.reload", { tabId: agentTab });
@@ -317,7 +317,7 @@ test("#68 agent and manual capture of the portal task produce the same redacted 
     await panel.locator("#manualCaptureStart").click();
     await expect(panel.locator("#manualCaptureState")).toContainText(`Recording tab ${manualTab}`);
     const page = h.ctx.pages().filter((p) => p.url().includes("/workflow-portal.html")).at(-1)!;
-    await page.locator("#q").fill("widgets");
+    await page.locator("#q").fill("zebra-ledger");
     await page.locator("#q").press("Tab");
     // A script-dispatched change (Playwright's selectOption) is not a user event and is not recorded;
     // the user's keyboard selection is. Typeahead steps through Q3 to Q4; only the last change is kept.
@@ -344,7 +344,7 @@ test("#68 agent and manual capture of the portal task produce the same redacted 
     // Drafts are not written to persistent storage before review.
     const persisted = JSON.stringify(await h.sw.evaluate(() => chrome.storage.local.get(null)));
     expect(persisted).not.toContain(manual.id);
-    expect(persisted).not.toContain("widgets");
+    expect(persisted).not.toContain("zebra-ledger");
 
     // Review: the search term becomes a run-time parameter; the access code may only be secret or omitted.
     const search = manual.steps.findIndex((s: any) => s.kind === "input" && s.locator.name === "Search");
@@ -362,7 +362,7 @@ test("#68 agent and manual capture of the portal task produce the same redacted 
   expect(saved).toMatchObject({ version: 1, status: "reviewed", inputs: [{ name: "{{SEARCH}}", kind: "parameter" }] });
   const persisted = JSON.stringify(await h.sw.evaluate(() => chrome.storage.local.get(null)));
   expect(persisted).toContain(manual.id);
-  expect(persisted).not.toMatch(/widgets|424242/);
+  expect(persisted).not.toMatch(/zebra-ledger|424242/);
 });
 
 test("#68 capture is visible per tab, discarded on tab close or by the user, and audited", async ({ h }) => {
