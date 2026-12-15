@@ -10,6 +10,7 @@ import { taErr } from "./errors";
 import { requireSensitive, requireSite } from "./permissions";
 import { baselines } from "./refstore";
 import { resolveTab, type Session } from "./sessions";
+import { tabLocks, type LockOpts } from "./tabLocks";
 
 export interface Ctx {
   s: Session;
@@ -18,6 +19,10 @@ export interface Ctx {
   tool: ToolDef;
   denylistReview?: DenylistReview;
   assertActive?: () => void;
+  /** The router's per-command signal: aborted when the bridge stops waiting (command.cancel) or on kill. */
+  signal?: AbortSignal;
+  /** The tab the router resolved for this command, when it has one. */
+  tabId?: number;
 }
 
 export interface TabCtx {
@@ -42,21 +47,17 @@ export async function titleOf(tabId: number) {
   return (await chrome.tabs.get(tabId)).title ?? "";
 }
 
-const locks = new Map<number, Promise<unknown>>();
-/** Serialise commands per tab, in arrival order (D9). */
-export async function withTabLock<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(tabId) ?? Promise.resolve();
-  let release!: () => void;
-  const mine = new Promise<void>((r) => (release = r));
-  const chain = prev.then(() => mine);
-  locks.set(tabId, chain);
-  await prev.catch(() => {});
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (locks.get(tabId) === chain) locks.delete(tabId);
-  }
+/**
+ * Serialise commands per tab, in arrival order (D9). Pass the command's signal so a command the bridge
+ * gave up on frees the tab, and its session so calls queued behind an approval prompt fail fast.
+ */
+export function withTabLock<T>(tabId: number, fn: () => Promise<T>, opts?: LockOpts): Promise<T> {
+  return tabLocks.run(tabId, fn, opts);
+}
+
+/** Lock options for a command context. */
+export function lockOpts(c: Pick<Ctx, "signal" | "meta" | "tool">): LockOpts {
+  return { signal: c.signal, sessionId: c.meta?.id, tool: c.tool?.name };
 }
 
 export function summaryFor(c: Ctx): string {
@@ -106,23 +107,41 @@ export function assertLiteSupport(drv: Driver, tool: ToolDef) {
   }
 }
 
+/**
+ * The driver as one command sees it: once that command is cancelled (its tab lock already released),
+ * every further call throws, so an abandoned handler cannot act on the page next to the next command.
+ */
+export function guardDriver<D extends object>(drv: D, signal?: AbortSignal): D {
+  if (!signal) return drv;
+  return new Proxy(drv, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : taErr("TIMEOUT", "The command was cancelled");
+        return (v as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+}
+
 export async function onTab<T>(c: Ctx, level: Level | null, fn: (t: TabCtx) => Promise<T>, opts: { create?: boolean; lock?: boolean } = {}): Promise<T> {
   const tabId = await resolveTab(c.s, c.p.tabId, opts.create);
   const run = async () => {
     assertNoDialog(tabId, c.tool.name);
     const url = await tabUrl(tabId);
-    if (level) await requireSite(c.meta, url, level, c.tool.name, summaryFor(c));
+    if (level) await requireSite(c.meta, url, level, c.tool.name, summaryFor(c), { tabId, signal: c.signal });
     const drv = await driverFor(tabId, url);
     assertLiteSupport(drv, c.tool);
-    return fn({ tabId, url, drv });
+    return fn({ tabId, url, drv: guardDriver(drv, c.signal) });
   };
   // Waiting tools must not hold the tab lock, or the action they wait on could never run.
-  return opts.lock === false ? run() : withTabLock(tabId, run);
+  return opts.lock === false ? run() : withTabLock(tabId, run, lockOpts(c));
 }
 
 /** D18 dynamic gate (agent B's permission engine). */
 export async function sensitiveGate(c: Ctx, url: string, category: "a" | "b" | "c" | "d" | "e" | "f", summary: string, reasons: string[]) {
-  return requireSensitive(c.meta, url, category as never, c.tool.name, summary, reasons);
+  return requireSensitive(c.meta, url, category as never, c.tool.name, summary, reasons, { tabId: c.tabId, signal: c.signal });
 }
 
 function stripHash(u: string) {

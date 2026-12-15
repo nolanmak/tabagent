@@ -4,8 +4,9 @@
 import { TabAgentError, type SessionMeta } from "@tabagent/protocol";
 import { broadcast } from "./feed";
 import { applySensitiveAnswer, applySiteAnswer, clearSessionGrants, effectiveLevel, originOf, resolve, type Answer, type Level, type PolicyState, type SensitiveCategory, type SessionGrant } from "./policy";
-import { CATEGORY_TEXT, PromptQueue, type PromptEvent, type PromptInfo, type PromptKind, type PromptOutcome } from "./prompts";
+import { CATEGORY_TEXT, PROMPT_TIMEOUT_MS, PromptQueue, type PromptEvent, type PromptInfo, type PromptKind, type PromptOutcome } from "./prompts";
 import { getSettings, updateSettings } from "./settings";
+import { tabLocks } from "./tabLocks";
 
 export type { Answer, PromptInfo, PromptKind };
 
@@ -69,6 +70,9 @@ prompts.on((ev) => {
   }
 });
 
+// Calls queued on a tab whose lock holder waits on one of these prompts fail fast (TAB_BUSY).
+tabLocks.setApprovals(prompts);
+
 export function pendingPrompts(): PromptInfo[] {
   return prompts.list();
 }
@@ -81,8 +85,14 @@ export function denyAllPrompts() {
   prompts.dropAll("killed");
 }
 
-function outcomeError(outcome: PromptOutcome, what: string): TabAgentError | null {
-  if (outcome === "timeout") return err("PROMPT_TIMEOUT", `Nobody answered the permission prompt for ${what} within 120s`, "Ask the user to open the TabAgent side panel and answer, then retry.");
+function outcomeError(outcome: PromptOutcome, what: string, tool: string, origin: string): TabAgentError | null {
+  if (outcome === "timeout") {
+    return err(
+      "PROMPT_TIMEOUT",
+      `approval needed in the TabAgent side panel (${tool} on ${origin}): nobody answered the prompt for ${what} within ${Math.round(PROMPT_TIMEOUT_MS / 1000)}s, so it expired`,
+      "Tell the user an approval is waiting in the TabAgent side panel; retry once they say they will answer. Do not retry in a loop.",
+    );
+  }
   if (outcome === "killed") return err("KILLED", "The user stopped all agents with the TabAgent kill switch", "Ask the user to press Resume in the TabAgent side panel.");
   if (outcome === "deny") return err("PERMISSION_DENIED", `The user denied ${what}`);
   return null;
@@ -121,6 +131,12 @@ export interface GateRequest {
   onDecision?: (promptId: string, outcome: PromptOutcome) => void;
   /** Category g only. For signups (#112), "Always" neither skips the prompt nor is stored. */
   auth?: { accountId: string; accountMasked: string; provider: string; signup?: boolean };
+  /** The asking command's: aborting it (bridge TIMEOUT, kill) withdraws the prompt and ends the wait. */
+  signal?: AbortSignal;
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : err("TIMEOUT", "The command was cancelled while it waited for approval");
 }
 
 /** How a request was let through without a prompt, when that is worth auditing (#131). */
@@ -130,6 +146,7 @@ export type AllowedVia = "authAuto" | undefined;
 export async function authorize(g: GateRequest): Promise<AllowedVia> {
   const meta = g.meta;
   for (let round = 0; round < 4; round++) {
+    throwIfAborted(g.signal);
     const st = await policyState();
     const signup = !!g.auth?.signup;
     // #112 D1: a sign-up has no saved account to be "Always" for, and authAuto never skips it either.
@@ -139,8 +156,9 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
     if (d.decision === "deny") throw err(d.code, d.message, d.hint);
     if (d.kind === "sensitive" && !signup && held.has(`${meta.id}|${d.origin}|${d.category}`)) return undefined;
     if (d.kind === "site") {
-      const { outcome } = prompts.request({ kind: "site", sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, level: d.level, tool: g.tool, summary: g.summary, reasons: d.reason ? [d.reason] : [], tabId: g.tabId });
+      const { outcome } = prompts.request({ kind: "site", sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, level: d.level, tool: g.tool, summary: g.summary, reasons: d.reason ? [d.reason] : [], tabId: g.tabId }, g.signal);
       const o = await outcome;
+      throwIfAborted(g.signal);
       if (o === "once" || o === "always" || o === "deny") {
         const next = applySiteAnswer(st, meta.id, d.origin, d.level, o);
         if (o === "always") await updateSettings({ sites: next.sites });
@@ -149,7 +167,7 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
           await saveGrants();
         }
       }
-      const e = outcomeError(o, `${d.level} access to ${d.origin}`);
+      const e = outcomeError(o, `${d.level} access to ${d.origin}`, g.tool, d.origin);
       if (e) throw e;
       continue;
     }
@@ -157,14 +175,15 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
     const cat = d.category;
     const kind: PromptKind = cat === "f" ? "attach" : "sensitive";
     const summary = cat === "g" && g.auth && !signup ? `sign in to ${d.origin} as ${g.auth.accountMasked} with ${g.auth.provider}` : g.summary;
-    const { promptId, outcome } = prompts.request({ kind, sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, sensitive: { category: cat, description: CATEGORY_TEXT[cat] }, ...(cat === "g" && g.auth ? { auth: g.auth } : {}), tool: g.tool, summary, reasons: g.reasons, tabId: g.tabId });
+    const { promptId, outcome } = prompts.request({ kind, sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, sensitive: { category: cat, description: CATEGORY_TEXT[cat] }, ...(cat === "g" && g.auth ? { auth: g.auth } : {}), tool: g.tool, summary, reasons: g.reasons, tabId: g.tabId }, g.signal);
     const o = await outcome;
+    throwIfAborted(g.signal);
     g.onDecision?.(promptId, o);
     if (o === "always" && !signup) {
       const next = applySensitiveAnswer(st, d.origin, cat, o, g.auth?.accountId);
       if (next !== st) await updateSettings({ sites: next.sites });
     }
-    const e = outcomeError(o, `this action (${CATEGORY_TEXT[cat].toLowerCase()})`);
+    const e = outcomeError(o, `this action (${CATEGORY_TEXT[cat].toLowerCase()})`, g.tool, d.origin);
     if (e) throw e;
     return undefined; // once / always: this action may proceed
   }
@@ -172,8 +191,8 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
 }
 
 /** Ensure the session may use `level` on `url`. May prompt the user. */
-export async function requireSite(meta: SessionMeta, url: string, level: Level, tool: string, summary: string): Promise<void> {
-  await authorize({ meta, url, level, tool, summary, reasons: [] });
+export async function requireSite(meta: SessionMeta, url: string, level: Level, tool: string, summary: string, opts: { tabId?: number; signal?: AbortSignal } = {}): Promise<void> {
+  await authorize({ meta, url, level, tool, summary, reasons: [], tabId: opts.tabId, signal: opts.signal });
 }
 
 /**
@@ -202,6 +221,8 @@ export interface SensitiveOpts {
   tabId?: number;
   /** Category g: the account (masked for display) and provider; `signup` for auth.signup (#112). */
   auth?: { accountId: string; accountMasked: string; provider: string; signup?: boolean };
+  /** The asking command's signal (see GateRequest.signal). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -228,7 +249,7 @@ export async function requireSensitive(meta: SessionMeta, url: string, a: string
     category = d === "attach" ? "f" : legacyCategory(tool, reasons);
   }
   if (category === "g" && !opts?.auth) throw err("BAD_REQUEST", "Sign-in confirmation needs the account");
-  return authorize({ meta, url, level: null, sensitive: category, tool, summary, reasons, tabId: opts?.tabId, auth: opts?.auth });
+  return authorize({ meta, url, level: null, sensitive: category, tool, summary, reasons, tabId: opts?.tabId, auth: opts?.auth, signal: opts?.signal });
 }
 
 function legacyCategory(tool: string, reasons: string[]): SensitiveCategory {

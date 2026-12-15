@@ -10,8 +10,9 @@ import type { Ctx, TabCtx } from "./ctx";
 export type Category = "a" | "b" | "c" | "d" | "e" | "f";
 
 /** Ask the user (unless pre-approved for this origin + category, or devAllowSensitive is on). */
-export async function sensitiveGate(meta: SessionMeta, url: string, category: Exclude<Category, "f">, tool: string, summary: string, reasons: string[]) {
-  await requireSensitive(meta, url, category, tool, summary, reasons);
+export async function sensitiveGate(meta: SessionMeta, url: string, category: Exclude<Category, "f">, tool: string, summary: string, reasons: string[], opts?: { tabId?: number; signal?: AbortSignal }) {
+  if (opts) await requireSensitive(meta, url, category, tool, summary, reasons, opts);
+  else await requireSensitive(meta, url, category, tool, summary, reasons);
 }
 
 /**
@@ -47,7 +48,8 @@ export async function gateDetections(c: Ctx, url: string, dets: Detection[], lab
   if (!dets.length) return;
   const cat = dets.some((d) => d.category === "a") ? "a" : "b";
   const masked = cat === "a" && fields ? submitConfirmation({ control: label, fields }).reasons : [];
-  await sensitiveGate(c.meta, url, cat, c.tool.name, `${action} "${label.slice(0, 60)}"`, [...dets.map((h) => h.reason), ...masked]);
+  // Inside the tab lock: the command signal withdraws this prompt if the bridge stops waiting.
+  await sensitiveGate(c.meta, url, cat, c.tool.name, `${action} "${label.slice(0, 60)}"`, [...dets.map((h) => h.reason), ...masked], { tabId: c.tabId, signal: c.signal });
 }
 
 /** act.click / act.dblclick / extract.paginate hops: D18(a) submit control of a sensitive form, D18(b) keywords. */

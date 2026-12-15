@@ -1540,7 +1540,11 @@ export class Daemon {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         this.handoff.commandEnded(id);
-        resolve({ ok: false, error: { code: "TIMEOUT", message: `${tool} did not finish in ${Math.round(ms / 1000)}s` } });
+        const message = `${tool} did not finish in ${Math.round(ms / 1000)}s`;
+        // The caller has its answer; the extension must stop too, or the command keeps its tab lock
+        // and every later call on that tab queues behind it until it times out as well.
+        this.sendTo(ws, { type: "command.cancel", id, reason: message });
+        resolve({ ok: false, error: { code: "TIMEOUT", message } });
       }, ms);
       this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now(), browserId: conn.browserId });
       this.sendTo(ws, { type: "command", id, session: meta, tool, params });
