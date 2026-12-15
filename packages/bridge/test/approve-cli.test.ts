@@ -114,3 +114,77 @@ describe("tabagent approve", () => {
     expect(o.out.join("\n")).toContain("http://100.100.100.100:47615/approve/abc?t=xyz");
   });
 });
+
+describe("tabagent approve: paired phones (stage 0a)", () => {
+  function phonesApi(replies: Record<string, unknown>) {
+    const calls: { path: string; method: string; body: unknown }[] = [];
+    const fn = async (path: string, method = "GET", body?: unknown) => {
+      calls.push({ path, method, body });
+      return replies[path] ?? { ok: false };
+    };
+    return { calls, fn };
+  }
+  const URL_ = "https://nols-mac-mini.tailfdbc7f.ts.net/pair/abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+  it("--pair-phone --name sends only the name and prints the one-time pairing URL", async () => {
+    const a = phonesApi({ "/v1/approvals/phones/pair": { ok: true, url: URL_, expiresAt: 640_000 } });
+    const o = await approveCommand([], { "pair-phone": true, name: "iphone", proof: "x" }, { platform: "darwin", api: a.fn, now: () => 40_000 });
+    expect(o.code).toBe(0);
+    expect(a.calls).toEqual([{ path: "/v1/approvals/phones/pair", method: "POST", body: { name: "iphone" } }]);
+    const text = o.out.join("\n");
+    expect(text).toContain(URL_);
+    expect(text).toMatch(/10 minutes|one-time/i);
+  });
+  it("--pair-phone needs --name", async () => {
+    const a = phonesApi({});
+    const o = await approveCommand([], { "pair-phone": true }, { platform: "darwin", api: a.fn });
+    expect(o.code).toBe(1);
+    expect(o.err.join("\n")).toMatch(/--name/);
+    expect(a.calls).toEqual([]);
+  });
+  it.each(["linux", "win32"] as const)("--pair-phone on %s refuses: no presence check, and side-panel pairing (0b) is not built yet", async (platform) => {
+    const a = phonesApi({});
+    const o = await approveCommand([], { "pair-phone": true, name: "iphone" }, { platform, api: a.fn });
+    expect(o.code).toBe(1);
+    const text = o.err.join("\n");
+    expect(text).toMatch(/Touch ID|presence/);
+    expect(text).toMatch(/not built yet/);
+    expect(a.calls).toEqual([]);
+  });
+  it("relays the bridge's refusal and hint", async () => {
+    const a = phonesApi({ "/v1/approvals/phones/pair": { ok: false, error: { code: "BAD_REQUEST", message: "Set the approvals page name first", hint: "tabagent config approvals.publicName <name>" } } });
+    const o = await approveCommand([], { "pair-phone": true, name: "iphone" }, { platform: "darwin", api: a.fn });
+    expect(o.code).toBe(1);
+    expect(o.err.join("\n")).toContain("tabagent config approvals.publicName");
+  });
+  it.each(["darwin", "linux"] as const)("--list-phones lists names, sync state and dates on %s", async (platform) => {
+    const a = phonesApi({ "/v1/approvals/phones": { ok: true, publicName: "mini.ts.net", phones: [{ name: "iphone", backupEligible: true, createdAt: "2026-12-14T10:00:00.000Z", credentialId: "abcd1234" }] } });
+    const o = await approveCommand([], { "list-phones": true }, { platform, api: a.fn });
+    expect(o.code).toBe(0);
+    const text = o.out.join("\n");
+    expect(text).toContain("iphone");
+    expect(text).toMatch(/synced/);
+    expect(text).toContain("https://mini.ts.net/approve");
+  });
+  it("--list-phones with none paired says how to pair", async () => {
+    const a = phonesApi({ "/v1/approvals/phones": { ok: true, publicName: null, phones: [] } });
+    const o = await approveCommand([], { "list-phones": true }, { platform: "darwin", api: a.fn });
+    expect(o.out.join("\n")).toMatch(/--pair-phone/);
+  });
+  it.each(["darwin", "linux"] as const)("--revoke-phone <name> removes it on %s", async (platform) => {
+    const a = phonesApi({ "/v1/approvals/phones/revoke": { ok: true, removed: "iphone" } });
+    const o = await approveCommand([], { "revoke-phone": "iphone" }, { platform, api: a.fn });
+    expect(o.code).toBe(0);
+    expect(a.calls).toEqual([{ path: "/v1/approvals/phones/revoke", method: "POST", body: { name: "iphone" } }]);
+    expect(o.out.join("\n")).toMatch(/Revoked.*iphone/);
+  });
+  it("--revoke-phone reports an unknown name", async () => {
+    const a = phonesApi({ "/v1/approvals/phones/revoke": { ok: false, error: { code: "NOT_FOUND", message: "No paired phone named nope" } } });
+    const o = await approveCommand([], { "revoke-phone": "nope" }, { platform: "darwin", api: a.fn });
+    expect(o.code).toBe(1);
+    expect(o.err.join("\n")).toMatch(/nope/);
+  });
+  it("already answered on the paired phone names it", async () => {
+    const o = await approveCommand(["1", "once"], {}, deps(api(listed([P("a")]), { ok: false, outcome: "already_answered", by: "passkey" })));
+    expect(o.err.join("\n")).toMatch(/paired phone/);
+  });
+});
