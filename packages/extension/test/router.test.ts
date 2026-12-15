@@ -287,6 +287,21 @@ describe("redaction in feed + audit", () => {
     const r = await w.router.handle(cmd("act.type", { ref: "e3", text: "4242424242424242", tabId: 1 }));
     expect(JSON.stringify(r.audit)).not.toContain("4242424242424242");
   });
+  it("fails closed: when the sensitivity lookup throws, typed values are masked anyway", async () => {
+    const w = world({ sensitivePaths: async () => Promise.reject(new Error("driver gone")) });
+    const typed = await w.router.handle(cmd("act.type", { ref: "e3", text: "otp-731905", tabId: 1 }));
+    const filled = await w.router.handle(cmd("act.fill", { ref: "e3", value: "otp-731905", tabId: 1 }));
+    const form = await w.router.handle(cmd("form.fill", { fields: { e3: "otp-731905", e4: "also-secret" }, tabId: 1 }));
+    for (const r of [typed, filled, form]) expect(JSON.stringify(r.audit)).not.toMatch(/otp-731905|also-secret/);
+    expect(JSON.stringify((w.deps.feed as any).mock.calls)).not.toMatch(/otp-731905|also-secret/);
+    // The ref itself is not a secret and stays readable.
+    expect(JSON.stringify(typed.audit)).toContain("e3");
+  });
+  it("a lookup that answers keeps an ordinary typed value readable", async () => {
+    const w = world({ sensitivePaths: async () => [] });
+    const r = await w.router.handle(cmd("act.type", { ref: "e3", text: "wireless headphones", tabId: 1 }));
+    expect(JSON.stringify(r.audit)).toContain("wireless headphones");
+  });
   it("holdApproval is taken after a static gate and released after the handler", async () => {
     const release = vi.fn();
     const hold = vi.fn(() => release);
