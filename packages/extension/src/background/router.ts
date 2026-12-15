@@ -250,6 +250,14 @@ function reasonsFor(tool: string, sensitive: SensitiveCategory | undefined, p: R
 /** The longest a recording hook may hold up a command's result. */
 export const RECORD_HOOK_MS = 4_000;
 
+/** Params that carry text typed into the page; masked when their fields' sensitivity is unknown. */
+export function typedValuePaths(tool: string): string[] {
+  if (tool === "act.type") return ["text"];
+  if (tool === "act.fill") return ["value"];
+  if (tool === "form.fill") return ["fields"];
+  return [];
+}
+
 export function createRouter<S>(deps: RouterDeps<S>) {
   let seq = 0;
   const inflight = new Map<string, (e: RouterError) => void>();
@@ -422,7 +430,9 @@ export function createRouter<S>(deps: RouterDeps<S>) {
           try {
             redact.sensitivePaths = await deps.sensitivePaths(tool.name, params, tabId, url);
           } catch {
-            // No additional sensitive fields were identified.
+            // Fail closed: if we cannot tell whether the target is a password/MFA/card field, mask
+            // every value this command types rather than audit it in the clear.
+            redact.sensitivePaths = typedValuePaths(tool.name);
           }
         }
         deps.feed?.({ ...feedBase(), params: (await buildAudit({ tool: tool.name, action, origin, params: isDenylistChange ? denylistAuditParams : params, outcome: "ok", redact })).params, status: "running" });
