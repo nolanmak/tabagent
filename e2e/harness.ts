@@ -38,6 +38,13 @@ function fixtureServer(host: string): Promise<{ server: Server; origin: string }
       res.end("name,qty\nwidget,3\ngadget,5\n");
       return;
     }
+    // #69: a statement whose content depends on its period, so a newer one hashes differently.
+    if (u.pathname === "/download/statement.csv") {
+      const period = (u.searchParams.get("period") ?? "2026-10").replace(/[^0-9-]/g, "");
+      res.writeHead(200, { "content-type": "text/csv", "content-disposition": `attachment; filename="statement-${period}.csv"` });
+      res.end(`period,balance\n${period},100\n`);
+      return;
+    }
     // #233: a PDF served inline (no attachment header), so Chrome opens it in its viewer.
     if (u.pathname === "/doc/report.pdf") {
       res.writeHead(200, { "content-type": "application/pdf" });

@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Statements</title></head>
+<body>
+<main>
+  <section aria-label="Statements"><h2>Latest</h2><div id="slot"></div></section>
+</main>
+<script>
+  // #69 e2e: the test switches the page between variants through localStorage.
+  const mode = localStorage.getItem("wf-mode") || "normal";
+  const period = localStorage.getItem("wf-period") || "2026-10";
+  const href = "/download/statement.csv?period=" + encodeURIComponent(period);
+  const slot = document.getElementById("slot");
+  if (mode === "relabeled") slot.innerHTML = '<a id="stmt-v2" class="btn" href="' + href + '">Download statement now</a>';
+  else if (mode === "twins") slot.innerHTML = '<a href="' + href + '">Download statement PDF</a> <a href="' + href + '">Download statement CSV</a>';
+  else slot.innerHTML = '<a id="stmt" class="' + (mode === "restyled" ? "btn-v2 accent" : "btn") + '" href="' + href + '">Download statement</a>';
+</script>
+</body></html>
