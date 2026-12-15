@@ -7,7 +7,7 @@ import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
-import { badgeState, BADGE } from "./badge";
+import { badgeState, badgeText, BADGE } from "./badge";
 import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { createExtensionReload } from "./extensionReload";
 import { createBrowserIdentity } from "./browserIdentity";
@@ -662,7 +662,7 @@ async function refreshBadge() {
   const pendingPrompts = prompts.size;
   const st = badgeState({ connected: bridge.connected(), paused, pendingPrompts, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
   const b = BADGE[st];
-  const text = st === "approval" ? String(pendingPrompts) : b.text;
+  const text = badgeText(st, pendingPrompts);
   const key = `${st}:${text}`;
   if (key === lastBadge) return;
   lastBadge = key;

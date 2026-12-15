@@ -96,7 +96,7 @@ test("new approvals scroll into view from the bottom of the panel and update the
   await scrollToBottom();
   const first = await raisePrompt(h, "scrolled-first");
   await expect(denyButton(first.prompt.promptId)).toBeInViewport({ ratio: 1 });
-  await expect.poll(badgeText).toBe("1");
+  await expect.poll(badgeText).toBe("!");
 
   await scrollToBottom();
   const second = await raisePrompt(h, "scrolled-second");
@@ -105,7 +105,7 @@ test("new approvals scroll into view from the bottom of the panel and update the
 
   await denyButton(second.prompt.promptId).click();
   expect((await second.call).text).toContain("PERMISSION_DENIED");
-  await expect.poll(badgeText).toBe("1");
+  await expect.poll(badgeText).toBe("!");
   await denyButton(first.prompt.promptId).click();
   expect((await first.call).text).toContain("PERMISSION_DENIED");
   await expect.poll(badgeText).toBe("");
