@@ -109,6 +109,11 @@ interface BootOpts {
   notify?: string | null;
   failNotify?: boolean;
   handoffRemote?: boolean;
+  /** Test timings for paired-phone state. */
+  pairConfirmMs?: number;
+  pairingMs?: number;
+  sessionMs?: number;
+  loginTtlMs?: number;
 }
 
 async function boot(o: BootOpts = {}) {
@@ -124,6 +129,7 @@ async function boot(o: BootOpts = {}) {
     {
       presence,
       approvalsListen: seam.listen,
+      approvalsTimings: { confirmMs: o.pairConfirmMs, pairingMs: o.pairingMs, sessionMs: o.sessionMs, loginTtlMs: o.loginTtlMs },
       handoffListen: async (h) => ({ ip: "100.100.100.100", ...(await hseam.listen(h)) }),
       postNotify: async (url, body) => {
         posts.push({ url, body });
@@ -167,15 +173,27 @@ async function startPairing(c: C, name = "iphone") {
   expect(r.status).toBe(200);
   const u = new URL(r.body.url);
   expect(u.origin).toBe(ORIGIN);
-  return { ...r.body, path: u.pathname } as { url: string; expiresAt: number; path: string };
+  expect(r.body.pairingId).toMatch(/^[0-9a-f]{32}$/);
+  return { ...r.body, path: u.pathname, ticket: u.pathname.split("/").pop()! } as { url: string; expiresAt: number; path: string; pairingId: string; ticket: string };
 }
 
-async function pair(c: C, name = "iphone", phone = new FakePhone({ rpId: RP })) {
+const pairStatus = (c: C, pairingId: string) => rest(c.base, "/v1/approvals/phones/pair/status", c.cfg.secret, { pairingId });
+const pairConfirm = (c: C, pairingId: string, confirm: boolean) => rest(c.base, "/v1/approvals/phones/pair/confirm", c.cfg.secret, { pairingId, confirm });
+
+/** Phone finishes; nothing is stored until the owner confirms at the machine. */
+async function finishOnly(c: C, name = "iphone", phone = new FakePhone({ rpId: RP })) {
   const t = await startPairing(c, name);
   const opt = await c.pub("POST", `${t.path}/options`);
   expect(opt.status).toBe(200);
   const fin = await c.pub("POST", `${t.path}/finish`, { body: phone.register(opt.json.publicKey.challenge) });
-  expect(fin.status).toBe(200);
+  expect(fin.status).toBe(202);
+  return { t, fin, phone, opt };
+}
+
+async function pair(c: C, name = "iphone", phone = new FakePhone({ rpId: RP })) {
+  const { t } = await finishOnly(c, name, phone);
+  const r = await pairConfirm(c, t.pairingId, true);
+  expect(r.status).toBe(200);
   return phone;
 }
 
@@ -245,15 +263,16 @@ describe("pairing", () => {
     expect(c.audit().some((e) => e.event === "approval.phone.paired" && e.data.name === "iphone" && e.data.backupEligible === true)).toBe(true);
   });
 
-  it("the URL works once: a second finish, or options after it, is 404", async () => {
+  it("the URL works once: a second finish, or options after it, is refused, and the page says it was used", async () => {
     const c = await boot();
-    const t = await startPairing(c);
-    const o = await c.pub("POST", `${t.path}/options`);
-    const phone = new FakePhone({ rpId: RP });
-    expect((await c.pub("POST", `${t.path}/finish`, { body: phone.register(o.json.publicKey.challenge) })).status).toBe(200);
-    expect((await c.pub("POST", `${t.path}/finish`, { body: phone.register(o.json.publicKey.challenge) })).status).toBe(404);
-    expect((await c.pub("POST", `${t.path}/options`)).status).toBe(404);
-    expect((await c.pub("GET", t.path)).status).toBe(404);
+    const { t, opt, phone } = await finishOnly(c);
+    expect((await c.pub("POST", `${t.path}/finish`, { body: phone.register(opt.json.publicKey.challenge) })).status).toBe(409);
+    expect((await c.pub("POST", `${t.path}/options`)).status).toBe(409);
+    await pairConfirm(c, t.pairingId, true);
+    const page = await c.pub("GET", t.path);
+    expect(page.status).toBe(410);
+    expect(page.text).toMatch(/already used/);
+    expect(page.text).toContain("iphone");
     expect(readApprovalsConfig().phones).toHaveLength(1);
   });
 
@@ -263,8 +282,79 @@ describe("pairing", () => {
     const o = await c.pub("POST", `${t.path}/options`);
     const phone = new FakePhone({ rpId: RP });
     expect((await c.pub("POST", `${t.path}/finish`, { body: phone.register(o.json.publicKey.challenge, { uv: false }) })).status).toBe(403);
-    expect((await c.pub("POST", `${t.path}/finish`, { body: phone.register(o.json.publicKey.challenge) })).status).toBe(404);
+    expect((await c.pub("POST", `${t.path}/finish`, { body: phone.register(o.json.publicKey.challenge) })).status).toBe(409);
     expect(readApprovalsConfig().phones).toHaveLength(0);
+    expect((await pairStatus(c, t.pairingId)).body).toMatchObject({ ok: true, state: "failed" });
+  });
+
+  it("a finished pairing is never stored until the owner confirms at the machine; the codes match", async () => {
+    const c = await boot();
+    const { t, fin, phone } = await finishOnly(c);
+    expect(fin.json).toMatchObject({ ok: true, state: "finished" });
+    expect(fin.json.code).toMatch(/^\d{3} \d{3}$/);
+    expect(readApprovalsConfig().phones).toEqual([]);
+    const st = await pairStatus(c, t.pairingId);
+    expect(st.body).toMatchObject({ ok: true, state: "finished", name: "iphone", code: fin.json.code, backupEligible: true });
+    const { confirmCode } = await import("../src/approvals/paired");
+    expect(fin.json.code).toBe(confirmCode(t.ticket, phone.id));
+    // The phone page polls and sees it is waiting for the machine.
+    expect((await c.pub("GET", `${t.path}/status`)).json).toMatchObject({ state: "finished" });
+    const ok = await pairConfirm(c, t.pairingId, true);
+    expect(ok.body).toMatchObject({ ok: true, phone: { name: "iphone", backupEligible: true } });
+    expect(readApprovalsConfig().phones.map((p) => p.credentialId)).toEqual([phone.id]);
+    expect((await c.pub("GET", `${t.path}/status`)).json).toMatchObject({ state: "paired" });
+  });
+
+  it("refused at the machine: nothing is stored and the phone page is told", async () => {
+    const c = await boot();
+    const { t } = await finishOnly(c);
+    const r = await pairConfirm(c, t.pairingId, false);
+    expect(r.body).toMatchObject({ ok: false, state: "refused" });
+    expect(readApprovalsConfig().phones).toEqual([]);
+    expect((await c.pub("GET", `${t.path}/status`)).json).toMatchObject({ state: "refused" });
+    expect((await pairConfirm(c, t.pairingId, true)).body.ok).toBe(false);
+    expect(readApprovalsConfig().phones).toEqual([]);
+  });
+
+  it("a confirmation that never comes times out and stores nothing", async () => {
+    const c = await boot({ pairConfirmMs: 200 });
+    const { t } = await finishOnly(c);
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await pairStatus(c, t.pairingId)).body).toMatchObject({ state: "expired" });
+    expect((await pairConfirm(c, t.pairingId, true)).body.ok).toBe(false);
+    expect(readApprovalsConfig().phones).toEqual([]);
+  });
+
+  it("a second finisher on the same ticket is refused; the first stays pending with its own code", async () => {
+    const c = await boot();
+    const t = await startPairing(c);
+    const o1 = await c.pub("POST", `${t.path}/options`);
+    const attacker = new FakePhone({ rpId: RP });
+    const first = await c.pub("POST", `${t.path}/finish`, { body: attacker.register(o1.json.publicKey.challenge) });
+    expect(first.status).toBe(202);
+    const owner = new FakePhone({ rpId: RP });
+    const second = await c.pub("POST", `${t.path}/finish`, { body: owner.register(o1.json.publicKey.challenge) });
+    expect(second.status).toBe(409);
+    expect(second.json.error.message).toMatch(/another device/i);
+    const st = await pairStatus(c, t.pairingId);
+    expect(st.body.code).toBe(first.json.code);
+    // The owner's phone shows no code that matches, so the owner answers n.
+    await pairConfirm(c, t.pairingId, false);
+    expect(readApprovalsConfig().phones).toEqual([]);
+  });
+
+  it("an unknown or expired pairing link says plainly what happened", async () => {
+    const c = await boot();
+    await startPairing(c); // keeps the listener up
+    const unknown = await c.pub("GET", `/pair/${"A".repeat(43)}`);
+    expect(unknown.status).toBe(404);
+    expect(unknown.text).toMatch(/not known|restarted/);
+    const d = await boot({ pairingMs: 100 });
+    const t = await startPairing(d);
+    await new Promise((r) => setTimeout(r, 200));
+    const page = await d.pub("GET", t.path);
+    expect(page.status).toBe(410);
+    expect(page.text).toMatch(/expired/);
   });
 
   it("refuses without the pair-phone presence check (cancelled): no URL, no listener", async () => {
@@ -389,6 +479,33 @@ describe("page session", () => {
     expect((await c.pub("GET", "/approve/prompts")).status).toBe(401);
     expect((await c.pub("GET", "/approve/prompts", { cookie: "tabagent_phone=forged" })).status).toBe(401);
   });
+  it("an ended session says why: expired, revoked, or unknown to the machine", async () => {
+    const { c, cookie } = await signedIn();
+    const none = await c.pub("GET", "/approve/prompts");
+    expect(none.json).toMatchObject({ reason: "none" });
+    const unknown = await c.pub("GET", "/approve/prompts", { cookie: "tabagent_phone=" + "B".repeat(43) });
+    expect(unknown.json.reason).toBe("unknown");
+    expect(unknown.json.error.message).toMatch(/restarted/);
+    await rest(c.base, "/v1/approvals/phones/revoke", c.cfg.secret, { name: "iphone" });
+    expect(c.d.approvals.paired.session(cookie.split("=")[1])).toMatchObject({ ended: "revoked" });
+  });
+  it("an expired session says so", async () => {
+    const { c, cookie } = await signedIn({ sessionMs: 100 });
+    await new Promise((r) => setTimeout(r, 200));
+    const r = await c.pub("GET", "/approve/prompts", { cookie });
+    expect(r.status).toBe(401);
+    expect(r.json.reason).toBe("expired");
+    expect(r.json.error.message).toMatch(/5-minute|session ended/i);
+  });
+  it("a revoked phone trying to sign in is told it is no longer paired", async () => {
+    const c = await boot();
+    const a = await pair(c, "iphone");
+    await pair(c, "ipad", new FakePhone({ rpId: RP }));
+    await rest(c.base, "/v1/approvals/phones/revoke", c.cfg.secret, { name: "iphone" });
+    const { r } = await login(c, a);
+    expect(r.status).toBe(403);
+    expect(r.json.error.message).toMatch(/no longer paired/);
+  });
   it("a session alone cannot answer", async () => {
     const { c, cookie } = await signedIn();
     const r = await c.pub("POST", "/approve/answer", { cookie, body: { promptId: "a", answer: "once" } });
@@ -398,6 +515,38 @@ describe("page session", () => {
 });
 
 // ---------------------------------------------------------------------------
+describe("login nonces cannot be flooded", () => {
+  it("1,000 login-options calls break neither a login nor an answer in flight", async () => {
+    const { c, phone, cookie } = await signedIn();
+    const pendingLogin = await c.pub("POST", "/approve/login/options");
+    const pendingAnswer = await nonceFor(c, cookie, "a", "once");
+    for (let i = 0; i < 1000; i += 50) await Promise.all(Array.from({ length: 50 }, () => c.pub("POST", "/approve/login/options")));
+    const st = c.d.approvals.paired.stateSize();
+    expect(st.answer).toBe(1);
+    expect(st.spent).toBeLessThanOrEqual(1);
+    const l = await c.pub("POST", "/approve/login", { body: phone.assert(pendingLogin.json.publicKey.challenge) });
+    expect(l.status).toBe(204);
+    const a = await c.pub("POST", "/approve/answer", { body: answerBody(phone, pendingAnswer.json.publicKey.challenge, "a", "once") });
+    expect(a.status).toBe(200);
+  });
+  it("a login assertion works once", async () => {
+    const c = await boot();
+    const phone = await pair(c);
+    const o = await c.pub("POST", "/approve/login/options");
+    const body = phone.assert(o.json.publicKey.challenge);
+    expect((await c.pub("POST", "/approve/login", { body })).status).toBe(204);
+    expect((await c.pub("POST", "/approve/login", { body })).status).toBe(403);
+  });
+  it("a forged or expired login challenge is refused", async () => {
+    const c = await boot({ loginTtlMs: 100 });
+    const phone = await pair(c);
+    expect((await c.pub("POST", "/approve/login", { body: phone.assert("C".repeat(55)) })).status).toBe(403);
+    const o = await c.pub("POST", "/approve/login/options");
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await c.pub("POST", "/approve/login", { body: phone.assert(o.json.publicKey.challenge) })).status).toBe(403);
+  });
+});
+
 describe("answering with a passkey", () => {
   it("a valid assertion over the nonce answers through submit() on channel passkey", async () => {
     const { c, phone, cookie } = await signedIn();

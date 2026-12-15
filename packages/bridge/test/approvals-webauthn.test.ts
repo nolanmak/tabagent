@@ -147,4 +147,19 @@ describe("PairedPhones nonces", () => {
     for (let i = 0; i < 300; i++) pp.issue("login", "login");
     expect(pp.verify("answer", "a|once", p.id, p.assert(n.publicKey.challenge as string))).toMatchObject({ ok: true });
   });
+  it("login nonces keep no state until one is used; expired answer nonces are dropped at once", async () => {
+    const { PairedPhones } = await import("../src/approvals/paired");
+    const p = new FakePhone({ rpId: RP });
+    let now = 1_000_000;
+    const phones = [{ name: "iphone", credentialId: p.id, publicKey: b64u(p.spki), signCount: 0, rpId: RP, backupEligible: true, createdAt: "2026-12-14T00:00:00.000Z" }];
+    const pp = new PairedPhones({ now: () => now, config: () => ({ publicName: RP, notify: null, machineLabel: "m", phones }), write: () => ({ publicName: RP, notify: null, machineLabel: "m", phones }) });
+    for (let i = 0; i < 10_000; i++) pp.issue("login", "login");
+    expect(pp.stateSize()).toMatchObject({ answer: 0, stop: 0, spent: 0 });
+    const n = pp.issue("answer", "a|once", 1_000)!;
+    expect(pp.stateSize().answer).toBe(1);
+    now += 1_001;
+    pp.issue("login", "login");
+    expect(pp.stateSize().answer).toBe(0);
+    expect(pp.verify("answer", "a|once", p.id, p.assert(n.publicKey.challenge as string))).toMatchObject({ ok: false, outcome: "expired" });
+  });
 });
