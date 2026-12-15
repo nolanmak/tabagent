@@ -31,6 +31,7 @@ export interface CommandLike {
   session: SessionMetaLike;
   tool: string;
   params: unknown;
+  taskId?: string | null;
 }
 
 export interface ErrorJson {
@@ -64,6 +65,8 @@ export interface AuthorizeRequest {
   summary: string;
   reasons: string[];
   onDecision?: (promptId: string, outcome: PromptOutcome) => void;
+  /** Aborted when the command is cancelled (bridge TIMEOUT) or killed: a pending prompt is withdrawn. */
+  signal?: AbortSignal;
 }
 
 export interface FeedEvent {
@@ -86,7 +89,8 @@ export interface RouterDeps<S = unknown> {
   /** Throws a BAD_REQUEST error on invalid params; returns parsed params. */
   validate(tool: ToolLike, params: unknown): Record<string, unknown>;
   isPaused(): boolean | Promise<boolean>;
-  getSession(meta: SessionMetaLike): Promise<S>;
+  getSession(meta: SessionMetaLike, taskId?: string | null): Promise<S>;
+  finishTaskTabs?(sessionId: string, taskId: string, keepTabs: boolean): Promise<number>;
   /** Session tab for this command; throws NOT_FOUND / TAB_BUSY. */
   resolveTab(session: S, tabId: number | undefined): Promise<number>;
   tabUrl(tabId: number): Promise<string>;
@@ -96,7 +100,7 @@ export interface RouterDeps<S = unknown> {
   authorize(req: AuthorizeRequest): Promise<unknown>;
   /** Mark a static sensitive approval as valid for the duration of this command. */
   holdApproval?(sessionId: string, origin: string, category: SensitiveCategory): () => void;
-  handler(name: string): ((ctx: { s: S; meta: SessionMetaLike; p: any; tool: any; tabId?: number; url?: string; cmdId: string; policySnapshot?: string; denylistReview?: DenylistReview; assertActive: () => void; auditNote: (n: AuditNote) => void }) => Promise<unknown>) | undefined;
+  handler(name: string): ((ctx: { s: S; meta: SessionMetaLike; p: any; tool: any; tabId?: number; url?: string; cmdId: string; taskId?: string; policySnapshot?: string; denylistReview?: DenylistReview; assertActive: () => void; auditNote: (n: AuditNote) => void; signal: AbortSignal }) => Promise<unknown>) | undefined;
   /**
    * DA1 (review H1): runs before authorize; throws to refuse a credential read on a tab
    * TabAgent typed a secret into. Nothing (YOLO, pre-approval) overrides it.
@@ -280,9 +284,13 @@ export function createRouter<S>(deps: RouterDeps<S>) {
     aborted.catch(() => {});
     let abortError: RouterError | undefined;
     const assertActive = () => { if (abortError) throw abortError; };
+    // Handed to authorize() and the handler: aborting it withdraws this command's approval prompt and
+    // frees (or leaves the queue for) its tab lock, so a stuck command cannot hold the tab.
+    const ac = new AbortController();
     inflight.set(cmd.id, (e) => {
       abortError = e;
       abortReject!(e);
+      ac.abort(e);
     });
     setInflight();
 
@@ -308,7 +316,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         };
       }
       deps.feed?.({ ...feedBase(), params: audit.params, status: ok ? "ok" : audit.outcome === "denied" ? "denied" : "error", errorCode: err?.code, ms, resultSummary: audit.resultSummary });
-      if (deps.afterCommand) {
+      if (deps.afterCommand && toolName !== "task.end") {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const hook = Promise.resolve()
           .then(() => deps.afterCommand!({ meta: cmd.session, tool: toolName, ...(action ? { action } : {}), ...(cmdTab != null ? { tabId: cmdTab } : {}), outcome: audit.outcome, ...(err?.code ? { errorCode: err.code } : {}), ms }))
@@ -345,10 +353,15 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         setInflight();
         return await finish(true, await deps.killAll(cmd.session));
       }
-      if (await deps.isPaused()) throw new RouterError("KILLED", "The user stopped all agents with the TabAgent kill switch", "Ask the user to press Resume in the TabAgent side panel.");
+      const paused = await deps.isPaused();
+      if (tool.name === "task.end" && cmd.taskId && deps.finishTaskTabs) {
+        const closedTabs = await deps.finishTaskTabs(cmd.session.id, cmd.taskId, paused || params.keepTabs === true);
+        return await finish(true, { closedTabs });
+      }
+      if (paused) throw new RouterError("KILLED", "The user stopped all agents with the TabAgent kill switch", "Ask the user to press Resume in the TabAgent side panel.");
 
       const req: Requirements = requirementsFor(tool, params);
-      const session = await deps.getSession(cmd.session);
+      const session = await deps.getSession(cmd.session, cmd.taskId);
       const run = async () => {
         let tabId: number | undefined;
         let url = "";
@@ -396,6 +409,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
           summary: summaryFor(tool.name, params, attach, url),
           reasons: reasonsFor(tool.name, req.sensitive, params, url),
           ...(isDenylistChange ? { onDecision: (promptId, outcome) => { decision = { promptId, outcome }; } } : {}),
+          signal: ac.signal,
         });
         if (isDenylistChange && decision?.outcome !== "once") throw new RouterError("PERMISSION_DENIED", "The exact denylist change requires extension approval");
         // nav.goto resolves its tab inside the handler, so look up the session's current tab here
@@ -415,7 +429,7 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         const h = deps.handler(tool.name);
         if (!h) throw new RouterError("UNSUPPORTED", `No handler for ${tool.name} in this extension version`);
         assertActive();
-        const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, policySnapshot, denylistReview, assertActive, auditNote });
+        const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, taskId: cmd.taskId ?? undefined, policySnapshot, denylistReview, assertActive, auditNote, signal: ac.signal });
         await deps.recordWorkflowStep?.(captured, result);
         // nav.goto and tabs new find or open their tab inside the handler.
         if (deps.afterCommand && (tool.name === "tabs" || tool.name.startsWith("nav."))) {
@@ -441,5 +455,16 @@ export function createRouter<S>(deps: RouterDeps<S>) {
     for (const rej of inflight.values()) rej(new RouterError("KILLED", message, "Ask the user to press Resume in the TabAgent side panel."));
   }
 
-  return { handle, abortAll, inflightCount: () => inflight.size };
+  /**
+   * The bridge stopped waiting for this command (command.cancel after its TIMEOUT). End it now with
+   * TIMEOUT so its prompt is withdrawn and its tab lock released. False when it is not in flight.
+   */
+  function cancel(id: string, reason?: string): boolean {
+    const abort = inflight.get(id);
+    if (!abort) return false;
+    abort(new RouterError("TIMEOUT", reason ? `${reason}; the extension stopped it` : "The bridge stopped waiting for this command; the extension stopped it", "If it waited on an approval, tell the user to answer in the TabAgent side panel, then retry."));
+    return true;
+  }
+
+  return { handle, abortAll, cancel, inflightCount: () => inflight.size };
 }

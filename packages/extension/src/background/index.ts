@@ -3,11 +3,11 @@
 // Decisions live in pure modules (policy, prompts, router, audit, badge, bridgeClient).
 import { buildIdOf, EXTENSION_RELOAD_FEATURE } from "@tabagent/protocol";
 import { BROWSER_SWITCH_FEATURE, BrowserSwitchAskSchema, BROWSERS_FEATURE, BrowsersListSchema, SessionReleaseSchema, LIVE_FEATURE, LIVE_LIMITS, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type BrowsersList } from "@tabagent/protocol";
-import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
+import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE, ApprovalsLinkResultSchema, getTool, PROTOCOL_VERSION, RECORDING_CLOSE_FEATURE, RECORDING_FEATURE, RECORDING_IDLE_DEFAULT_MS, RECORDING_UPLOAD_FEATURE, RecordingCloseSchema, RecordingConfigSchema, RecordingMotionCappedSchema, SESSION_NAMES_FEATURE, GMAIL_FEATURE, GmailConfigSchema, TabAgentError, TASKS_FEATURE, TASK_TAB_CLEANUP_FEATURE, validateParams, type Agent, type RecordMode, type SessionMeta } from "@tabagent/protocol";
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
-import { badgeState, BADGE } from "./badge";
+import { badgeState, badgeText, BADGE } from "./badge";
 import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { createExtensionReload } from "./extensionReload";
 import { createBrowserIdentity } from "./browserIdentity";
@@ -36,7 +36,7 @@ import { mirrorMessage, onBridgeAnswer } from "../pure/promptMirror";
 import { isPanelSender } from "../pure/uiSender";
 import { createRouter } from "./router";
 import { attachTarget, sessionHandlers } from "./sessionTools";
-import { endAllHandoffs, endHandoff, endSession, getSession, sessionById, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, setSessionViewLookups, type Session } from "./sessions";
+import { endAllHandoffs, endHandoff, endSession, finishTaskTabs, getSession, sessionById, listHandoffs, listSessions, onSessionEnd, onSessionsChanged, ownerOf, refreshSessionsView, resolveTab, restoreSessions, focusSessionTab, sessionsView, setRecordingLookup, setSessionViewLookups, type Session } from "./sessions";
 import { createRecorder, type ActiveRecording } from "./recorder";
 import { captureLiveFrame, captureMaskedFrame, livePlaceholderFrame, placeholderFrame } from "./recordCapture";
 import { createLiveCapture } from "./live";
@@ -56,7 +56,7 @@ import { captureAgentStep, classifyWorkflowStep, deleteWorkflow, discardAllCaptu
 const VERSION = chrome.runtime.getManifest().version;
 /** #224: set at build time in version_name; `tabagent extension version` shows it. */
 const BUILD_ID = buildIdOf(chrome.runtime.getManifest().version_name);
-const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, BROWSER_SWITCH_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
+const FEATURES = ["files.resolve", AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, TASK_TAB_CLEANUP_FEATURE, RECORDING_FEATURE, RECORDING_UPLOAD_FEATURE, RECORDING_CLOSE_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, BROWSERS_FEATURE, BROWSER_SWITCH_FEATURE, LIVE_FEATURE, EXTENSION_RELOAD_FEATURE];
 /** #248: feed ids for profile-switch entries, apart from the router's own sequence. */
 const SWITCH_FEED_BASE = 1_000_000_000;
 let switchFeedSeq = 0;
@@ -183,6 +183,10 @@ function onBridgeMessage(msg: any) {
     }
     case "browsers.defaultSet":
       broadcast({ type: "browsers.defaultSet", ok: !!msg.ok });
+      break;
+    case "command.cancel":
+      // The bridge already answered TIMEOUT; stop the command so its tab lock and prompt go away.
+      if (typeof msg.id === "string") router.cancel(msg.id, typeof msg.reason === "string" ? msg.reason : undefined);
       break;
     case "command": {
       // #199: a running command holds its session's recording open past the idle window.
@@ -406,7 +410,8 @@ export const router = createRouter<Session>({
   getTool: (n) => getTool(n) as any,
   validate: (t, p) => validateParams(t as any, p),
   isPaused,
-  getSession: (m) => getSession(m as SessionMeta),
+  getSession: (m, taskId) => getSession(m as SessionMeta, taskId),
+  finishTaskTabs,
   resolveTab: (s, id) => resolveTab(s, id),
   tabUrl,
   attachTarget: (m, id) => attachTarget(m as SessionMeta, id),
@@ -414,7 +419,7 @@ export const router = createRouter<Session>({
     const d = getDownload(id);
     return d && d.sessionId === sid ? d.url : undefined;
   },
-  authorize: (r) => authorize({ meta: r.meta, url: r.url, level: r.level, sensitive: r.sensitive, tool: r.action ? `${r.tool} ${r.action}` : r.tool, summary: r.summary, reasons: r.reasons, tabId: r.tabId, onDecision: r.onDecision }),
+  authorize: (r) => authorize({ meta: r.meta, url: r.url, level: r.level, sensitive: r.sensitive, tool: r.action ? `${r.tool} ${r.action}` : r.tool, summary: r.summary, reasons: r.reasons, tabId: r.tabId, onDecision: r.onDecision, signal: r.signal }),
   holdApproval,
   // DA1 (review H1): credential reads on a tab TabAgent typed a secret into, and results carrying one.
   guard: async (r) => {
@@ -675,11 +680,15 @@ let lastBadge = "";
 async function refreshBadge() {
   const yolo = await getSettings().then((s) => !!s.yolo, () => false);
   const recording = listSessions().some((s) => recordingFor(s.id).on);
-  const st = badgeState({ connected: bridge.connected(), paused: await isPaused().catch(() => false), pendingPrompts: prompts.size, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
-  if (st === lastBadge) return;
-  lastBadge = st;
+  const paused = await isPaused().catch(() => false);
+  const pendingPrompts = prompts.size;
+  const st = badgeState({ connected: bridge.connected(), paused, pendingPrompts, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
   const b = BADGE[st];
-  chrome.action.setBadgeText({ text: b.text }).catch(() => {});
+  const text = badgeText(st, pendingPrompts);
+  const key = `${st}:${text}`;
+  if (key === lastBadge) return;
+  lastBadge = key;
+  chrome.action.setBadgeText({ text }).catch(() => {});
   chrome.action.setBadgeBackgroundColor({ color: b.color }).catch(() => {});
   chrome.action.setTitle({ title: b.title }).catch(() => {});
 }
@@ -805,7 +814,7 @@ onPrompt((ev) => {
     if (p.tabId != null) showBanner(p.tabId, "TabAgent is waiting for your approval. Open the TabAgent side panel (toolbar icon) to answer.");
     void popPromptWindowIfHidden(p.promptId);
   } else {
-    // #108: which channel answered (panel | cli-presence | phone); absent on timeout, kill or session end.
+    // #108: which channel answered (panel | cli-presence | phone | passkey); absent on timeout, kill or session end.
     sendEvent("decision", { ...promptEventData(p), answer: ev.outcome, ...(ev.channel ? { channel: ev.channel } : {}) });
     chrome.notifications?.clear(`prompt:${p.promptId}`).catch(() => {});
     void closePromptWindows(p.promptId);

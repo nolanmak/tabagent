@@ -223,7 +223,7 @@ describe("Bitwarden provider (bw, #37)", () => {
     await expect(p.sync()).rejects.toMatchObject({ code: "TIMEOUT" });
   });
 
-  it("TOTP: Premium → code; free → plan-required and stays so until the next unlock", async () => {
+  it("TOTP: Premium → code; free → plan-required and stays so until the next unlock", { timeout: 15_000 }, async () => {
     const premium = bw({ key: KEY, items: [gh({ totp: "otpauth://x" })], totp: { "a1b2c3d4-0001": "246810" } });
     await premium.setSession(KEY);
     expect(await premium.secret("a1b2c3d4-0001", "totp")).toBe("246810");

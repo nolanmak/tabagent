@@ -7,7 +7,7 @@ import { isCode, taErr } from "../errors";
 import { requireSite } from "../permissions";
 import { baselines } from "../refstore";
 import { newTab, removeTab, resolveTab, type Session } from "../sessions";
-import { assertLiteSupport, assertNoDialog, levelOf, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
+import { assertLiteSupport, assertNoDialog, levelOf, lockOpts, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
 import { describeWait, normalizeWait, pollUntil, urlMatcher } from "../wait";
 
 type Handler = (c: Ctx) => Promise<unknown>;
@@ -25,8 +25,9 @@ async function navResult(tabId: number, r: { url: string; warning?: string }, ki
  * poisoned tab then leaves the session (closed if TabAgent opened it, left open if it is the
  * user's tab adopted with tabs attach). One try: a second failure returns the honest error.
  */
-async function gotoInFreshTab<T extends object>(s: Session, poisoned: number, go: (tabId: number) => Promise<T>) {
-  const fresh = (await newTab(s)).id!;
+async function gotoInFreshTab<T extends object>(s: Session, poisoned: number, go: (tabId: number) => Promise<T>, taskId?: string) {
+  // #259: the replacement belongs to the running task, so task.end closes it.
+  const fresh = (await newTab(s, "about:blank", taskId)).id!;
   let r: T;
   try {
     r = await go(fresh);
@@ -48,8 +49,8 @@ export const navHandlers: Record<string, Handler> = {
     if (!/^[a-z][a-z0-9+.-]*:/i.test(target)) target = "https://" + target;
     noteAction(c.meta.id);
     // D16: the target origin is checked before navigating.
-    await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`);
-    const tabId = await resolveTab(c.s, c.p.tabId, true);
+    await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`, { signal: c.signal });
+    const tabId = await resolveTab(c.s, c.p.tabId, true, c.taskId);
     const go = (id: number) =>
       withTabLock(id, async () => {
         assertNoDialog(id, c.tool.name);
@@ -58,12 +59,12 @@ export const navHandlers: Record<string, Handler> = {
         baselines.clearTab(id);
         const r = await drv.navigate(target, waitUntil, timeout);
         return navResult(id, r, "navigate");
-      });
+      }, lockOpts(c));
     try {
       return await go(tabId);
     } catch (e) {
       if (!isCode(e, "FOREIGN_EXTENSION_FRAME")) throw e;
-      return gotoInFreshTab(c.s, tabId, go);
+      return gotoInFreshTab(c.s, tabId, go, c.taskId);
     }
   },
 

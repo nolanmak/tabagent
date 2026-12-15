@@ -205,6 +205,14 @@ describe("bridge answers (prompt.answer)", () => {
     expect(calls).toEqual([["p1", "once", "phone"]]);
     expect(r).toEqual({ type: "prompt.answer.result", id: "a1", ok: true, outcome: "applied" });
   });
+  it("accepts the paired-phone channel (passkey) and records it", () => {
+    const calls: unknown[] = [];
+    onBridgeAnswer(msg({ channel: "passkey" }), true, (id, a, ch) => {
+      calls.push([id, a, ch]);
+      return { ok: true, outcome: "applied" };
+    });
+    expect(calls).toEqual([["p1", "once", "passkey"]]);
+  });
   it("refuses everything while outside approvals are off", () => {
     let called = false;
     const r = onBridgeAnswer(msg(), false, () => {

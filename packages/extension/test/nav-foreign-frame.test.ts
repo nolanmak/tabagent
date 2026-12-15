@@ -8,6 +8,7 @@ const st = vi.hoisted(() => ({
   broken: new Set<number>(),
   nextTab: 50,
   newTabs: [] as number[],
+  tabTasks: {} as Record<number, string | undefined>,
   removed: [] as number[],
   closed: [] as number[],
   navigated: [] as { tabId: number; url: string }[],
@@ -20,9 +21,10 @@ function foreign() {
 
 vi.mock("../src/background/sessions", () => ({
   resolveTab: async (s: any, id?: number) => id ?? s.active,
-  newTab: async (s: any) => {
+  newTab: async (s: any, _url?: string, taskId?: string) => {
     const id = st.nextTab++;
     st.newTabs.push(id);
+    st.tabTasks[id] = taskId;
     s.tabIds.push(id);
     s.active = id;
     return { id };
@@ -74,8 +76,8 @@ const { navHandlers } = await import("../src/background/handlers/nav");
 const { actHandlers } = await import("../src/background/handlers/act");
 const { TOOLS } = await import("@tabagent/protocol");
 
-function ctx(tool: string, p: any, s: any) {
-  return { s, meta: { id: "s1", label: "agent", cap: "full", sites: [] }, p, tool: TOOLS.find((t: any) => t.name === tool)! } as any;
+function ctx(tool: string, p: any, s: any, taskId?: string) {
+  return { s, meta: { id: "s1", label: "agent", cap: "full", sites: [] }, p, tool: TOOLS.find((t: any) => t.name === tool)!, taskId } as any;
 }
 function session(over: any = {}) {
   return { meta: { id: "s1" }, tabIds: [1], attached: [], active: 1, ...over };
@@ -86,6 +88,7 @@ beforeEach(() => {
   st.broken.clear();
   st.nextTab = 50;
   st.newTabs = [];
+  st.tabTasks = {};
   st.removed = [];
   st.closed = [];
   st.navigated = [];
@@ -104,6 +107,19 @@ describe("nav.goto on a tab with another extension's frame", () => {
     expect(st.removed).toEqual([1]);
     expect(st.closed).toEqual([1]);
     expect(s.active).toBe(50);
+  });
+
+  it("the fresh tab belongs to the running task, so task.end closes it (#259)", async () => {
+    st.poisoned.add(1);
+    const r: any = await navHandlers["nav.goto"](ctx("nav.goto", { url: "https://shop.test/" }, session(), "task-7"));
+    expect(r).toMatchObject({ recovered: "fresh-tab", tabId: 50 });
+    expect(st.tabTasks[50]).toBe("task-7");
+  });
+
+  it("outside a task the fresh tab has no task", async () => {
+    st.poisoned.add(1);
+    await navHandlers["nav.goto"](ctx("nav.goto", { url: "https://shop.test/" }, session()));
+    expect(st.tabTasks[50]).toBeUndefined();
   });
 
   it("recovers for an explicit tabId too", async () => {

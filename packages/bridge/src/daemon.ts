@@ -2,7 +2,7 @@
 // Binds 127.0.0.1 only. Trusted for *who is calling* (D1); the extension enforces site policy.
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -38,6 +38,7 @@ import {
   type SessionMeta,
   TASK_LIMITS,
   TASKS_FEATURE,
+  TASK_TAB_CLEANUP_FEATURE,
   RECORDING_UPLOAD_FEATURE,
   TasksLabelSchema,
   TasksListSchema,
@@ -83,6 +84,7 @@ import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { parsePidChain } from "./agents/discovery";
 import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
+import { createPublicApprovalsHandler, startPublicListener, type PublicListener } from "./approvals/public";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
 import { hideStaleLegacy, isLegacyBrowserId, LEGACY_REBIND_SETTLE_MS, legacyRebindTarget, legacyStuckError, type LegacyRebindTrigger } from "./legacyRebind";
@@ -194,6 +196,12 @@ export interface DaemonOpts {
    * defaultPresenceProvider() (platform-chosen). No CLI flag, env var or config key reaches this.
    */
   presence?: PresenceProvider;
+  /** Stage 0a: tests bind the approvals page on an ephemeral port (production: 127.0.0.1:47617). */
+  approvalsListen?: (handler: RequestListener) => Promise<PublicListener>;
+  /** Stage 0a: tests capture the prompt notification instead of posting to Discord. */
+  postNotify?: (url: string, body: unknown) => Promise<void>;
+  /** Stage 0a: tests shorten the pairing, confirmation, session and login-challenge timings. */
+  approvalsTimings?: { pairingMs?: number; confirmMs?: number; sessionMs?: number; loginTtlMs?: number };
   /** #158: idle gap that ends an implicit task (default: config taskIdleMin, else 5 min). */
   taskIdleMs?: number;
   /** #171: where recordings are written (default ~/.tabagent/recordings). */
@@ -273,6 +281,12 @@ export class Daemon {
   private readonly reloader: ExtensionReloader;
   readonly agents: AgentsBridge;
   readonly approvals: ApprovalsBridge;
+  /** Stage 0a: the approvals page listener (127.0.0.1:47617), up while a phone is paired or a pairing URL is live. */
+  private publicListener: PublicListener | null = null;
+  private publicSync: Promise<void> = Promise.resolve();
+  private publicHandler: RequestListener;
+  private publicError = "";
+  private stopped = false;
   readonly downloads = new SessionDownloads();
   /** #158: task summaries rebuilt from the audit log, and the tracker that opens/ends tasks. */
   readonly tasks: TaskTracker;
@@ -314,6 +328,8 @@ export class Daemon {
   /** MP7: recent takeovers of a healthy connection, per browserId. */
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
+  private taskCalls = new Map<string, Set<Promise<OutputResponse>>>();
+  private endingTasks = new Set<string>();
   /** #248: profile-switch questions waiting for the target browser's answer, by ask id. */
   /** #248: sessions that moved away from a profile while it was offline; it releases them when it reconnects. */
   private pendingReleases = new Map<string, Set<string>>();
@@ -402,8 +418,17 @@ export class Daemon {
       remote: { ensure: () => this.handoff.ensureRemote(), release: () => this.handoff.releaseRemote() },
       log: this.log,
       now: this.now,
+      syncPublic: () => this.syncApprovalsListener(),
+      phones: Object.fromEntries(Object.entries(opts.approvalsTimings ?? {}).filter(([, v]) => v !== undefined)),
+      // The page's Stop button does what the kill switch does, on every connected browser.
+      kill: async () => {
+        const r = await this.killAll({ id: "approvals:paired-phone", label: "paired phone", cap: "full", sites: [] }, {});
+        return { ok: r.ok, alreadyPaused: (r.result as { alreadyPaused?: boolean } | undefined)?.alreadyPaused, ...(r.error ? { error: { code: r.error.code, message: r.error.message } } : {}) };
+      },
+      postNotify: opts.postNotify,
     });
     this.handoff.attachApprovals(this.approvals);
+    this.publicHandler = createPublicApprovalsHandler({ bridge: this.approvals, log: this.log });
   }
 
   private initTasks(): TaskTracker {
@@ -643,14 +668,14 @@ export class Daemon {
     this.liveHub.settingsChanged();
   }
 
-  /** #158: tools the bridge answers itself (task.start / task.end). */
-  private bridgeTool(meta: SessionMeta, tool: string, params: Record<string, unknown>): OutputResponse {
+  /** #158: tools that derive their result from bridge state. */
+  private async bridgeTool(meta: SessionMeta, tool: string, params: Record<string, unknown>): Promise<OutputResponse> {
     const who = { caller: meta.label, session: meta.id };
     switch (tool) {
       case "task.start":
         return { ok: true, result: this.tasks.start(who, String(params.goal ?? "")) };
       case "task.end":
-        return { ok: true, result: this.tasks.end(who, { outcome: params.outcome as TaskOutcome, note: params.note as string | undefined }) };
+        return this.endTask(meta, params);
       case "form.details":
         return { ok: true, result: detailsToolResult() };
       case "browsers":
@@ -658,6 +683,28 @@ export class Daemon {
         return { ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(meta.id) ?? null } };
     }
     throw new TabAgentError("UNSUPPORTED", `${tool} is not handled by the bridge`);
+  }
+
+  private async endTask(meta: SessionMeta, params: Record<string, unknown>): Promise<OutputResponse> {
+    const taskId = this.tasks.openTask(meta.id)?.taskId;
+    if (!taskId) throw new TabAgentError("NOT_FOUND", "This session has no open task", "Call task.start first.");
+    if (this.endingTasks.has(taskId)) throw new TabAgentError("BAD_REQUEST", "This task is already ending");
+    this.endingTasks.add(taskId);
+    try {
+      // A command already started in the task can still open a tab before it returns.
+      await Promise.allSettled(this.taskCalls.get(taskId) ?? []);
+      const conn = this.conns.get(this.bindings.get(meta.id) ?? "");
+      let closedTabs = 0;
+      if (this.live(conn) && conn.features.has(TASK_TAB_CLEANUP_FEATURE)) {
+        const cleanup = await this.send(meta, "task.end", params, conn, taskId);
+        if (!cleanup.ok) return cleanup;
+        closedTabs = (cleanup.result as { closedTabs: number }).closedTabs;
+      }
+      const result = this.tasks.end({ caller: meta.label, session: meta.id }, { taskId, outcome: params.outcome as TaskOutcome, note: params.note as string | undefined });
+      return { ok: true, result: { ...result, closedTabs } };
+    } finally {
+      this.endingTasks.delete(taskId);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1007,6 +1054,40 @@ export class Daemon {
     const paused = ok.every((r) => (r.result as { alreadyPaused?: boolean } | undefined)?.alreadyPaused === true);
     return { ...ok[0], result: { ...(ok[0].result as object), alreadyPaused: paused } };
   }
+  /**
+   * Stage 0a: bind the approvals page while approvals.publicName is set and a phone is paired or a pairing
+   * URL is live; close it otherwise. Serialized, so overlapping calls never bind twice.
+   */
+  syncApprovalsListener(): Promise<void> {
+    const run = async () => {
+      const cfg = this.approvals.paired.config();
+      const want = !!this.server && !this.stopped && !!cfg.publicName && (cfg.phones.length > 0 || this.approvals.paired.pairingLive());
+      if (want && !this.publicListener) {
+        this.publicListener = await (this.opts.approvalsListen ?? ((h: RequestListener) => startPublicListener(h)))(this.publicHandler);
+        this.audit.event("approval.page", { state: "open", port: this.publicListener.port }, { caller: "bridge" });
+      } else if (!want && this.publicListener) {
+        const l = this.publicListener;
+        this.publicListener = null;
+        await l.close();
+        this.audit.event("approval.page", { state: "closed" }, { caller: "bridge" });
+      }
+    };
+    const p = this.publicSync.then(run, run);
+    this.publicSync = p.catch(() => {});
+    return p;
+  }
+
+  private tickApprovalsListener() {
+    this.syncApprovalsListener().then(
+      () => (this.publicError = ""),
+      (e) => {
+        const m = (e as Error).message;
+        if (m !== this.publicError) this.log(`approvals: the approvals page could not start (${m})`);
+        this.publicError = m;
+      },
+    );
+  }
+
   get pairCode() {
     return this.pairing.current();
   }
@@ -1058,12 +1139,16 @@ export class Daemon {
     this.timers.push(setInterval(() => this.pruneRecordings(), 60 * 60_000));
     // #218: live view pings, run waits, follow switches and idle.
     this.timers.push(setInterval(() => this.liveHub.tick(), 1_000));
+    // Stage 0a: a pairing URL expiring, or a phone paired or revoked from another process.
+    this.timers.push(setInterval(() => this.tickApprovalsListener(), 5_000));
     this.pruneRecordings();
     for (const t of this.timers) t.unref();
+    this.tickApprovalsListener();
     await this.auth.start();
   }
 
   async stop() {
+    this.stopped = true;
     for (const t of this.timers) clearInterval(t);
     clearTimeout(this.rebindTimer);
     this.liveHub.closeAll();
@@ -1071,6 +1156,12 @@ export class Daemon {
     this.agents.stop();
     this.captcha.abortAll();
     this.approvals.stop();
+    await this.publicSync;
+    if (this.publicListener) {
+      const l = this.publicListener;
+      this.publicListener = null;
+      await l.close();
+    }
     await this.handoff.stop();
     for (const { transport } of this.mcpSessions.values()) await transport.close().catch(() => {});
     for (const c of this.conns.values()) c.ws.terminate();
@@ -1435,6 +1526,11 @@ export class Daemon {
     this.pending.delete(raw.id);
     clearTimeout(p.timer);
     this.handoff.commandEnded(raw.id);
+    // The task's own start/end events are its audit records.
+    if (p.tool === "task.end") {
+      p.resolve(raw.ok ? { ok: true, result: raw.result } : { ok: false, error: TabAgentError.from(raw.error ?? {}).toJSON() });
+      return;
+    }
     const who = this.whoFor(p.meta, p.browserId);
     const env = ResultEnvelopeSchema.safeParse(raw);
     if (env.success) this.audit.record({ ...env.data.audit, durationMs: env.data.audit.durationMs ?? Math.max(0, this.now() - p.startedAt) }, who);
@@ -1490,24 +1586,37 @@ export class Daemon {
       if (!tool) throw new TabAgentError("BAD_REQUEST", `Unknown tool "${toolName}"`, "GET /v1/tools lists tools.");
       const params = validateParams(tool, rawParams);
       if (tool.name === "browsers" && params.action === "switch") return await this.switchBrowser(meta, params);
-      if (tool.handledBy === "bridge") return this.bridgeTool(meta, tool.name, params);
+      if (tool.handledBy === "bridge") return await this.bridgeTool(meta, tool.name, params);
       if (tool.name === "session.kill_all") return await this.killAll(meta, params);
-      // D2: the session's own browser (bound on its first routed call); never another one.
-      const conn = await this.route(meta, tool.name, params);
-      // #218 A4: follow=active watches the session that acted last.
-      this.liveHub.acted(meta.id);
-      // Legacy extensions can't ask for path validation after approval; validate up front for them only.
-      if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
-      const resp = await this.send(meta, tool.name, params, conn);
-      if (resp.ok && tool.name === "session.end") this.tasks.sessionEnded(meta.id);
-      // #248: a result that lands after the session switched profiles must not re-add the old profile's download ids.
-      if (resp.ok) return this.afterResult(meta, tool.name, resp, this.bindings.get(meta.id) !== conn.browserId);
-      return resp;
+      const task = this.tasks.openTask(meta.id);
+      const taskId = task?.explicit && !this.endingTasks.has(task.taskId) ? task.taskId : null;
+      const call = this.dispatchBrowser(meta, tool.name, params, taskId);
+      if (!taskId) return await call;
+      let calls = this.taskCalls.get(taskId);
+      if (!calls) this.taskCalls.set(taskId, (calls = new Set()));
+      calls.add(call);
+      try {
+        return await call;
+      } finally {
+        calls.delete(call);
+        if (calls.size === 0) this.taskCalls.delete(taskId);
+      }
     } catch (e) {
       const err = toTabAgentError(e);
       this.audit.minimal(tool?.name ?? String(toolName).slice(0, 64), err.code === "PERMISSION_DENIED" ? "denied" : "error", this.whoFor(meta), err.code, undefined, this.now() - started);
       return { ok: false, error: err.toJSON() };
     }
+  }
+
+  private async dispatchBrowser(meta: SessionMeta, tool: string, params: Record<string, unknown>, taskId: string | null): Promise<OutputResponse> {
+    // D2: the session's own browser (bound on its first routed call); never another one.
+    const conn = await this.route(meta, tool, params);
+    this.liveHub.acted(meta.id);
+    if (tool === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
+    const resp = await this.send(meta, tool, params, conn, conn.features.has(TASK_TAB_CLEANUP_FEATURE) ? taskId : undefined);
+    if (resp.ok && tool === "session.end") this.tasks.sessionEnded(meta.id);
+    // #248: a result after a profile switch must not re-add the old profile's download ids.
+    return resp.ok ? this.afterResult(meta, tool, resp, this.bindings.get(meta.id) !== conn.browserId) : resp;
   }
 
   /** Wrapped response for the output edge (D21). MCP, REST and CLI all go through here. */
@@ -1547,7 +1656,7 @@ export class Daemon {
     return TIMEOUTS.prompt + Math.min(t, TIMEOUTS.max) + 15_000 + extra + (meta ? captchaExtraTimeout(tool, meta) : 0);
   }
 
-  private send(meta: SessionMeta, tool: string, params: Record<string, unknown>, conn: ExtConn): Promise<OutputResponse> {
+  private send(meta: SessionMeta, tool: string, params: Record<string, unknown>, conn: ExtConn, taskId?: string | null): Promise<OutputResponse> {
     const id = randomUUID();
     const ms = this.commandTimeoutMs(tool, params, meta);
     const ws = conn.ws;
@@ -1555,10 +1664,14 @@ export class Daemon {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         this.handoff.commandEnded(id);
-        resolve({ ok: false, error: { code: "TIMEOUT", message: `${tool} did not finish in ${Math.round(ms / 1000)}s` } });
+        const message = `${tool} did not finish in ${Math.round(ms / 1000)}s`;
+        // The caller has its answer; the extension must stop too, or the command keeps its tab lock
+        // and every later call on that tab queues behind it until it times out as well.
+        this.sendTo(ws, { type: "command.cancel", id, reason: message });
+        resolve({ ok: false, error: { code: "TIMEOUT", message } });
       }, ms);
       this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now(), browserId: conn.browserId });
-      this.sendTo(ws, { type: "command", id, session: meta, tool, params });
+      this.sendTo(ws, { type: "command", id, session: meta, tool, params, taskId });
     });
   }
 
@@ -1790,6 +1903,26 @@ export class Daemon {
         // Only promptId and answer are read: nothing in the request can stand in for presence.
         const r = await this.approvals.answerWithPresence(body?.promptId, body?.answer);
         return this.sendJson(res, approveStatus(r), r);
+      }
+      // Stage 0a: paired phones.
+      if (path === "/v1/approvals/phones" && req.method === "GET") return this.sendJson(res, 200, { ok: true, ...this.approvals.listPhones(), listening: !!this.publicListener });
+      if (path === "/v1/approvals/phones/pair" && req.method === "POST") {
+        // Only the name is read: the bridge runs the pair-phone presence check itself.
+        const r = await this.approvals.pairPhoneWithPresence(body?.name);
+        return this.sendJson(res, r.ok ? 200 : approveStatus({ ok: false, outcome: r.outcome ?? "bad_request" }), r);
+      }
+      if (path === "/v1/approvals/phones/pair/status" && req.method === "POST") {
+        const r = this.approvals.pairStatus(body?.pairingId);
+        return this.sendJson(res, r.ok ? 200 : 404, r);
+      }
+      if (path === "/v1/approvals/phones/pair/confirm" && req.method === "POST") {
+        // Sent by `tabagent approve --pair-phone` after the owner typed y (or anything else) at the machine.
+        const r = await this.approvals.confirmPairing(body?.pairingId, body?.confirm);
+        return this.sendJson(res, 200, r);
+      }
+      if (path === "/v1/approvals/phones/revoke" && req.method === "POST") {
+        const r = await this.approvals.revokePhone(body?.name);
+        return this.sendJson(res, r.ok ? 200 : 404, r);
       }
       if (path === "/v1/approvals/phone" && req.method === "POST") {
         const r = await this.approvals.phoneLinkWithPresence(body?.ttlMin);

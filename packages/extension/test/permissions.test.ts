@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { installChrome } from "./fakes/chrome";
 
 const fake = installChrome();
@@ -198,5 +198,41 @@ describe("gate: requireSwitch (#248)", () => {
   it("paused: KILLED without a prompt, even in YOLO", async () => {
     await Set_.updateSettings({ yolo: true, yoloExpiresAt: null, paused: true });
     await expect(P.requireSwitch(meta(), "work", "home")).rejects.toMatchObject({ code: "KILLED" });
+  });
+});
+
+describe("gate: unanswered or abandoned prompts", () => {
+  beforeEach(async () => Set_.updateSettings({ yolo: false, paused: false }));
+  afterEach(() => vi.useRealTimers());
+  it("PROMPT_TIMEOUT says an approval was needed in the side panel, with the tool and origin", async () => {
+    vi.useFakeTimers();
+    const p = P.requireSite(meta(), `${A}/x`, "act", "act.type", "type into e1");
+    const caught = p.catch((e) => e);
+    for (let i = 0; i < 50 && !P.pendingPrompts().length; i++) await vi.advanceTimersByTimeAsync(0);
+    expect(P.pendingPrompts()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    const e = await caught;
+    expect(e).toMatchObject({ code: "PROMPT_TIMEOUT" });
+    expect(e.message).toContain("approval needed in the TabAgent side panel (act.type on https://a.example)");
+    expect(P.pendingPrompts()).toHaveLength(0);
+  });
+  it("a cancelled command (signal aborted) withdraws its prompt and stops waiting", async () => {
+    const ac = new AbortController();
+    const p = P.requireSite(meta(), `${A}/x`, "act", "act.type", "type into e1", { tabId: 7, signal: ac.signal });
+    const pr = await nextPrompt();
+    expect(pr).toMatchObject({ tabId: 7, tool: "act.type" });
+    ac.abort(new Error("bridge stopped waiting"));
+    await expect(p).rejects.toBeTruthy();
+    expect(P.pendingPrompts()).toHaveLength(0);
+    expect(P.prompts.answerAs(pr.promptId, "once", "panel")).toMatchObject({ ok: false, outcome: "expired" });
+  });
+  it("requireSensitive passes the signal through too", async () => {
+    await Set_.updateSettings({ sites: { [A]: { policy: "full" } } });
+    const ac = new AbortController();
+    const p = P.requireSensitive(meta(), `${A}/`, "b", "act.click", 'click "Buy"', [], { tabId: 7, signal: ac.signal });
+    await nextPrompt();
+    ac.abort();
+    await expect(p).rejects.toBeTruthy();
+    expect(P.pendingPrompts()).toHaveLength(0);
   });
 });

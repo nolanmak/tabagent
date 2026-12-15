@@ -12,7 +12,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { MacPresence } from "./presence-mac";
 
-export type PresencePurpose = "answer" | "phone-link";
+/** "pair-phone" (stage 0a): pairing a phone whose passkey can then approve prompts. */
+export type PresencePurpose = "answer" | "phone-link" | "pair-phone";
 
 export interface PresenceRequest {
   /** Shown in the Touch ID / password dialog. */

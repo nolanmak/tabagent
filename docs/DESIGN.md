@@ -448,7 +448,7 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
   setting `outsideApprovals` on, the extension sends `prompts.sync` (the full
   pending list, built by `pure/promptView` so the panel, prompt window, CLI and
   phone page show identical strings and answers) and accepts `prompt.answer
-  {promptId, answer, channel: cli-presence|phone}` from the bridge. Every answer,
+  {promptId, answer, channel: cli-presence|phone|passkey}` from the bridge. Every answer,
   panel included, goes through `PromptQueue.answerAs`: synchronous, first answer
   wins (`already_answered`), refused at or after expiry (`expired`) or when not
   offered (`not_offered`). The `decision` event carries the channel. In the
@@ -461,6 +461,37 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
   listener. The presence provider is chosen by platform only (`darwin` → Swift
   helper, else unsupported); tests inject a fake through `DaemonOpts`, which no
   CLI flag, env var or config key reaches. See SECURITY.md for the threat model.
+- **Paired-phone approvals (stage 0a, opt-in).** A phone paired with
+  `tabagent approve --pair-phone --name <phone>` answers prompts with its
+  passkey, so nobody has to be at the machine. Pairing runs the presence check
+  with purpose `pair-phone` (macOS; elsewhere the command refuses until the
+  side-panel "Pair a phone" button of stage 0b exists), then hands out a
+  one-time `https://<approvals.publicName>/pair/<ticket>` URL (10 minutes, one
+  finisher). The command waits for the phone, shows a 6-digit code from
+  HMAC(ticket, credentialId) that the phone page also shows, and stores the
+  phone only after the owner types `y` at the machine (2 minutes). Login
+  challenges are stateless (HMAC over purpose, expiry and random bytes);
+  answer and stop nonces have their own session-gated pools. The phone creates a platform passkey (`userVerification:
+  "required"`, attestation `none`, ES256 or RS256); `approvals.phones` in
+  config.json stores `{name, credentialId, publicKey (SPKI), signCount, rpId,
+  backupEligible, createdAt, lastUsedAt?}`. Synced passkeys are accepted. The
+  page is served by `approvals/public.ts` on a second listener,
+  `127.0.0.1:47617`, bound only while a phone is paired or a pairing URL is
+  live; `tailscale serve --bg --https=443 http://127.0.0.1:47617` publishes it
+  on the tailnet name, which is the RP ID and the only accepted `Host`. A login
+  assertion gives a 5-minute page session that can only list prompts and ask
+  for nonces. `POST /approve/challenge {promptId, answer}` returns a single-use
+  nonce bound to both, valid `min(60 s, time left)`; `POST /approve/answer`
+  goes to `submit()` with proof `{kind: "passkey", credentialId, assertion}`.
+  `submit()` uses the nonce up, then checks the signature, UV, RP ID hash,
+  origin and sign count (`approvals/webauthn.ts`, node:crypto, no CBOR), and
+  sends `prompt.answer` on channel `passkey`. A **Stop TabAgent** button runs
+  the kill switch behind the same kind of assertion. With `approvals.notify`
+  (an https Discord webhook) the bridge posts once per new prompt: `TabAgent on
+  <approvals.machineLabel>: <tool> on <origin>. <N>s left.
+  https://<name>/approve`, which approves nothing by itself. `tabagent approve
+  --list-phones` / `--revoke-phone <name>` manage phones; a revoke applies at
+  once because phones are re-read from config.json on every check.
 - **Audit (D20).** The extension builds the record, because only it knows what
   is sensitive: `{tool, action, origin, params (redacted), outcome, errorCode?,
   resultSummary:{bytes, sha256}, authAuto?}` (`authAuto: true` when a sign-in

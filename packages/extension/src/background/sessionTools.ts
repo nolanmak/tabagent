@@ -14,6 +14,7 @@ interface Ctx {
   tool: ToolDef;
   tabId?: number;
   url?: string;
+  taskId?: string;
 }
 
 async function tabInfo(id: number) {
@@ -60,7 +61,7 @@ export const sessionHandlers: Record<string, (c: Ctx) => Promise<unknown>> = {
         return { tabs };
       }
       case "new": {
-        const t = await newTab(c.s, "about:blank");
+        const t = await newTab(c.s, "about:blank", c.taskId);
         if (url) {
           const drv = await driverFor(t.id!, url);
           const r = await drv.navigate(url, "load", 30000);
