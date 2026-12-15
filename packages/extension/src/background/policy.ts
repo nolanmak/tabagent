@@ -7,9 +7,9 @@
 export type Level = "read" | "act" | "full";
 export type StoredPolicy = Level | "deny";
 /** D18 categories. a/b are detected dynamically by handlers; c-f are static per registry. */
-export type SensitiveCategory = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "p" | "r";
-/** a-e pre-approve per origin; f (attach), g (auth), p (policy) never persist a grant. */
-export type PreapprovableCategory = Exclude<SensitiveCategory, "f" | "g" | "p" | "r">;
+export type SensitiveCategory = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "p" | "r" | "s";
+/** a-e pre-approve per origin; f (attach), g (auth), p (policy), r (repair) and s (profile switch, #248) never persist a grant. */
+export type PreapprovableCategory = Exclude<SensitiveCategory, "f" | "g" | "p" | "r" | "s">;
 
 export const LEVELS: Level[] = ["read", "act", "full"];
 export const RANK: Record<StoredPolicy, number> = { deny: 0, read: 1, act: 2, full: 3 };
@@ -63,8 +63,10 @@ export interface PolicyRequest {
   sensitive?: SensitiveCategory;
   /** Category g: the account being signed in with. */
   accountId?: string;
-  /** Category g: a sign-up (#112). Asked every time; neither Always nor authAuto skips it. */
+  /** Category g: a sign-up (#112). Neither Always nor authAuto skips it. */
   signup?: boolean;
+  /** Category g: a disposable sign-up credential, eligible for loopback HTTP in YOLO. */
+  localQaSignup?: boolean;
 }
 
 export type DenyCode = "PERMISSION_DENIED" | "KILLED";
@@ -148,6 +150,17 @@ export function originOf(url: string): string | null {
     if (u.protocol === "http:" || u.protocol === "https:") return u.origin;
     if (u.protocol === "file:") return "file://";
     return null;
+  } catch {
+    return null;
+  }
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function loopbackHttpOrigin(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" && LOOPBACK_HOSTS.has(u.hostname) && !u.username && !u.password ? u.origin : null;
   } catch {
     return null;
   }
@@ -303,12 +316,21 @@ function sensitiveStep(state: PolicyState, req: PolicyRequest, origin: string | 
     if (AUTH_DENY_HOSTS.some((g) => hostMatches(g, hostOf(req.url)))) return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `TabAgent never signs in on ${hostOf(req.url)}` };
     const e = state.sites[origin];
     if (!authEnabled(e, origin, state.yolo)) return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `Sign-in is not enabled for ${origin}`, hint: "The user can enable sign-in for this site in the TabAgent side panel." };
-    if (req.signup) return { decision: "ask", kind: "sensitive", origin, category: "g" };
+    if (req.signup) {
+      if (req.localQaSignup) {
+        if (e?.policy === "deny") return { decision: "deny", code: "PERMISSION_DENIED", origin, message: `${origin} is set to deny` };
+        if (!loopbackHttpOrigin(req.url)) return { decision: "deny", code: "PERMISSION_DENIED", origin, message: "Local QA signup requires HTTP on localhost, 127.0.0.1 or [::1]" };
+        if (state.yolo) return { decision: "allow", origin };
+      }
+      return { decision: "ask", kind: "sensitive", origin, category: "g" };
+    }
     if (req.accountId && e?.authAlways?.includes(req.accountId)) return { decision: "allow", origin };
     if (authAutoAllowed(e, req.url, state.denylist)) return { decision: "allow", origin, via: "authAuto" };
     return { decision: "ask", kind: "sensitive", origin, category: "g" };
   }
   const key = origin ?? (isBlank(req.url) ? "about:blank" : req.url);
+  // #248: moving a session into this profile passes only in YOLO (like downloads.start), never by developer mode.
+  if (cat === "s") return state.yolo ? { decision: "allow", origin } : { decision: "ask", kind: "sensitive", origin: key, category: cat };
   if (cat !== "f" && cat !== "p" && cat !== "r") {
     if (state.devAllowSensitive || state.yolo) return { decision: "allow", origin };
     if (origin && state.sites[origin]?.preapproved?.[cat]) return { decision: "allow", origin };
@@ -340,7 +362,7 @@ export function applySiteAnswer(state: PolicyState, sessionId: string, origin: s
 
 /** Sensitive prompt answer: only "always" changes state (per-origin per-category pre-approval, never f). */
 export function applySensitiveAnswer(state: PolicyState, origin: string, category: SensitiveCategory, answer: Answer, accountId?: string): PolicyState {
-  if (answer !== "always" || category === "f" || category === "p" || category === "r" || !originOf(origin)) return state;
+  if (answer !== "always" || category === "f" || category === "p" || category === "r" || category === "s" || !originOf(origin)) return state;
   if (category === "g") {
     if (!accountId) return state;
     const e = state.sites[origin] ?? {};

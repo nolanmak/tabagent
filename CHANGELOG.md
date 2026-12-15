@@ -5,6 +5,113 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Saved personal details for form filling
+
+- `tabagent details setup` asks for your name, email, phone, company and address, one field at a time (Enter
+  keeps a value, `-` clears it). `tabagent details set|unset|show [--reveal]|path` edit them directly.
+- They live in `~/.tabagent/details.json` (0600), outside any repo or skill folder, so they can't be committed
+  or synced with the skill. `show` masks values unless you pass `--reveal`.
+- Agents read them with the new `form.details` tool (forms and auth profiles; not core, to stay in budget) and
+  fill forms with `form.fill`. With nothing saved it returns a hint to run setup.
+
+### Switch a session to another Chrome profile, with your approval (#248)
+
+- `browsers {action: "switch", profile}` moves the agent's session to another connected Chrome profile. You
+  approve it in that profile's side panel ("<agent> wants to move from "work" to "home"", Deny / Allow once);
+  YOLO there skips the prompt, like other risky actions. Each move is audited as `browser.switch` and shown in
+  the target profile's activity feed. Denied or unanswered: the session stays where it was.
+- The old profile keeps the session's tabs open but drops their ownership.
+- `tabs` naming another profile now points at the switch instead of only "start a new session". Helper
+  subagents that share their parent's MCP session can now reach a second profile.
+- The core tool budget is 2350 tokens (was 2300) for the switch's two parameters.
+
+### Clear one site's data, to get out of a stuck sign-in (#249)
+
+- New `site.clear_data {url?, types?, reload?}` in the default `core` profile, so Claude Code and Codex
+  have it with no client config. It does what the lock icon's "Delete data for this site" does: the
+  site's registrable domain (eTLD+1) and every subdomain, on http and https. An agent whose sign-up left
+  every page redirecting to the same step can start over instead of asking the user to click through
+  Chrome.
+- Default types: cookies, localStorage, indexedDB, cacheStorage, serviceWorkers, fileSystems; `cache` (the
+  HTTP cache) when asked. Cookies are deleted one by one with `chrome.cookies` across subdomains, partitioned
+  ones too, then `chrome.browsingData.remove` sweeps the site's origins. Chrome cannot list which origins hold
+  storage, so storage goes for the site, `www`, and every subdomain seen in a cookie or a session tab.
+  Afterwards the session's tabs on that site reload (`reload: false` to skip).
+- It signs the user out there, so it asks in the side panel ("clear cookies and site data for example.com:
+  you'll be signed out there", category b) unless YOLO is on. Browser and extension pages, a shared suffix
+  such as `github.io`, and any site that holds a password-manager, Google account or denylisted host
+  (`www.google.com` included) are refused before the prompt, YOLO or not. Every call is audited with the site
+  and types; the bridge adds the session and browser.
+- The extension now declares the `browsingData` permission. The `core` tool budget is 2300 tokens (was 2200).
+
+### Upload files to drop zones, from the core tools (#230)
+
+- `act.upload` is in the default `core` profile, so every agent can attach files. The core tool list still fits
+  its 2100-token budget: `tabId` no longer repeats "Default: active tab" in every tool (the MCP instructions say
+  it once) and three descriptions are shorter.
+- The ref no longer has to be the `<input type=file>`. `act.upload` finds the input that goes with it: one inside
+  it, its `<label>`'s control, the only one in the nearest drop zone or form container around it (up to 6 levels),
+  or the only one on the page. Several candidates are not guessed at: the error lists their refs.
+- A drop zone with no file input gets a real file drop (CDP `Input.dispatchDragEvent` dragEnter, dragOver, drop
+  at its centre), so React and dropzone handlers receive the files. If the page does not change, the call fails
+  `NOT_ACTIONABLE` instead of reporting success.
+- The result says which input was used (`input`) and how it was found (`via`: `self`, `descendant`, `label`,
+  `zone`, `page`, `chooser` or `drop`).
+- A path outside the upload dirs fails with an error that names the allowed dirs and the fix: copy the file into
+  `~/.tabagent/uploads`, or have the user run `tabagent config add-upload-dir <dir>`. Every upload still asks
+  the user.
+
+### Name each Chrome profile by its email at pairing (#227)
+
+- Clicking Pair in the side panel now asks Chrome, in the same click, for the optional `identity` and
+  `identity.email` permissions, so the profile is named by its Google account email with no extra step.
+  Pairing goes ahead whether you allow or deny it.
+- Profiles paired earlier with no email name and no label get a one-time "Name this profile by its Google
+  account email?" prompt (Allow / Not now). Not now is remembered and the prompt never returns. The Settings
+  button "Use my Chrome account email" stays.
+- A label you set in Settings now wins over the account email (it was the other way round); with neither,
+  the name is still `Profile <short id>`.
+
+### Start a download, e.g. a PDF open in Chrome's viewer (#233)
+
+- New `downloads.start {url?, filename?, tabId?}` (profile `data`, and `full`). With no url it saves the
+  session tab's current document: a PDF open in Chrome's built-in viewer (a protected page TabAgent cannot
+  click into), or the PDF an HTML page embeds. A url must be http, https, data or blob; `file:`,
+  `chrome:`, `javascript:` and the rest are refused. `filename` is reduced to a plain name in Downloads.
+- It goes through `chrome.downloads.download`, so the user's cookies apply and signed-in files work. The
+  download belongs to the session: `downloads.list`, `downloads.wait` and `downloads.read` see it. The
+  result is the id, file path, state, mime and bytes, or the id and `in_progress` (then `downloads.wait`).
+- Gated like `act.upload` (category e): the side panel asks with the file name, origin and session, unless
+  YOLO is on. The denylist and site policies still apply in YOLO, a url on another origin than the tab's
+  is checked too, and every start is in the audit log.
+- Not in `core`: the core list has no room in its 2100-token budget. To fit `full` in its 8000 tokens, the
+  `downloads.*` descriptions are shorter.
+
+### Reload the extension from the CLI (#224)
+
+- `tabagent extension reload [--browser <name>]` asks the connected extension to reload itself from disk and waits
+  (up to 15 s) for it to reconnect, then prints its version and build id. Every connected Chrome profile by default.
+  Only your CLI's own token can do this; it is not a tool, and agent tokens get 403. Each reload is audited
+  (`extension.reloaded`).
+- `tabagent extension version [--json]` shows each connected profile's extension version and build id. The build
+  id is a hash of the built files, set in the manifest's `version_name` (`TABAGENT_BUILD_ID` overrides it).
+- Builds from before this release cannot reload themselves: the command exits 1 and says to click ↻ in
+  chrome://extensions once.
+
+### Live view outside the browser (opt-in, #218)
+
+- Watch an agent's tab from outside the side panel: `GET /v1/live` streams masked frames, steps and status as
+  server-sent events for one session (`session=`), a run (`run=`, waits for it) or whatever acted last
+  (`follow=active`); `GET /v1/live/sessions` lists what you may watch. See [docs/live-view.md](docs/live-view.md).
+- Off by default: `tabagent config live.enabled on` or Settings → "Allow live view outside the browser";
+  `live.fps` (1-5, default 2) and `live.allowGmail`. Agents cannot turn it on.
+- A client watches its own sessions; everyone's needs your CLI token or `tabagent token create <name> --viewer`.
+- Frames are masked like recordings and taken only while someone watches; denylisted, password, account,
+  mail and browser pages show a placeholder. Nothing is stored. A watched session's row shows "Live: N viewers".
+- `tabagent watch` (#219) draws the agent's tab in your terminal: kitty graphics in Ghostty, kitty and WezTerm,
+  inline images in iTerm2, a text view elsewhere. `--session`, `--run` or (default) the active session;
+  `--list`, `--format`, `--fps`, `--once`. Keys: `q` quit, `p` pause, `s` save the frame.
+
 ### Agents in Gmail (opt-in, #188)
 
 - "Allow agents in Gmail" in the side panel's Settings, or `tabagent config gmail.allow on|off`: agents

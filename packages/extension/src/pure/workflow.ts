@@ -125,8 +125,29 @@ export function replayBlockReason(step: WorkflowStep): string | null {
   if (step.kind === "select" && !step.options?.length) return "select step has no selected option";
   if (step.kind === "wait" && !step.waitFor) return "wait step has no condition";
   if (step.kind === "download" && !step.download?.extension && !step.download?.mime) return "download has no safe metadata expectation";
-  if (step.kind === "navigate" && !step.url) return "navigation has no URL";
+  if (step.kind === "navigate" && !step.url && step.value?.kind !== "parameter") return "navigation has no URL";
   return null;
+}
+
+export function hasParameterizedNavigation(steps: readonly WorkflowStep[]) {
+  return steps.some((step) => step.kind === "navigate" && step.value?.kind === "parameter");
+}
+
+/** A runtime destination may only be used by recipes that do not interact with page controls. */
+export function isReadOnlyNavigationRecipe(steps: readonly WorkflowStep[]) {
+  return steps.every((step) => step.kind === "navigate" || step.kind === "wait" || (step.kind === "scroll" && !step.locator));
+}
+
+export function resolveReplayUrl(step: WorkflowStep, inputs: Record<string, string>) {
+  if (step.value?.kind !== "parameter") return step.url ?? null;
+  const value = resolveReplayInput(step.value, inputs);
+  if (!value || !/^https?:\/\//i.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Machine-readable counterpart to replayBlockReason for history, CLI and notifications. */
@@ -198,15 +219,20 @@ export function chooseLocatorCandidate(wanted: Locator, candidates: readonly Loc
 // workflow.edit_draft both go through applyDraftEdits, so the two paths cannot drift.
 
 export type DraftEditOp = { op: "remove_step"; index: number } | { op: "parameterize"; index: number; name: string };
-export type AppliedDraftEdit = { op: "remove_step"; index: number; kind: WorkflowStep["kind"] } | { op: "parameterize"; index: number; kind: "input"; placeholder: string };
+export type AppliedDraftEdit = { op: "remove_step"; index: number; kind: WorkflowStep["kind"] } | { op: "parameterize"; index: number; kind: "input" | "navigate"; placeholder: string };
 /** Parameter names become the `{{NAME}}` replay input key. */
 export const PARAMETER_NAME = /^[A-Z0-9][A-Z0-9_]{0,79}$/;
 const REVIEW_HINT = "Reviewed recipes are immutable. Capture the task again for a new draft, edit that, then have the user review it in the TabAgent side panel.";
 
 const badEdit = (message: string, hint?: string) => new TabAgentError("BAD_REQUEST", message, hint);
 
+export function canParameterizeStep(step: WorkflowStep) {
+  return (step.kind === "input" && step.value?.kind === "fixed") || (step.kind === "navigate" && !!step.url && !step.value);
+}
+
 /** The name the side panel's "Make parameter" button gives a step: its label, UPPER_SNAKE. */
 export function panelParameterName(step: WorkflowStep): string {
+  if (step.kind === "navigate") return "PROFILE_URL";
   const label = step.locator?.name || step.locator?.label || "input";
   return label.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 80) || "INPUT";
 }
@@ -239,14 +265,18 @@ export function applyDraftEdits(recipe: WorkflowRecipe, ops: readonly DraftEditO
       return;
     }
     if (typeof op.name !== "string" || !PARAMETER_NAME.test(op.name)) throw badEdit(`${where}: parameter name ${JSON.stringify(op.name)} must be UPPER_SNAKE letters, digits and _ (max 80)`);
-    if (step.kind !== "input" || step.value?.kind !== "fixed") throw badEdit(`${where}: step ${index} is a ${step.kind}${step.value ? ` with a ${step.value.kind} value` : ""}; only fixed input steps can become parameters`);
+    if ((step.kind !== "input" && step.kind !== "navigate") || !canParameterizeStep(step)) throw badEdit(`${where}: step ${index} is a ${step.kind}${step.value ? ` with a ${step.value.kind} value` : ""}; only fixed input steps and fixed navigation URLs can become parameters`);
     const placeholder = `{{${op.name}}}`;
     if (!opts.sharedParameters && steps.some((other) => (other.value?.kind === "parameter" || other.value?.kind === "secret-ref") && other.value.placeholder === placeholder)) {
       throw badEdit(`${where}: ${placeholder} is already used by another step; pick a different name`);
     }
     step.value = { kind: "parameter", placeholder };
-    applied.push({ op: "parameterize", index, kind: "input", placeholder });
+    if (step.kind === "navigate") delete step.url;
+    applied.push({ op: "parameterize", index, kind: step.kind, placeholder });
   });
+  if (hasParameterizedNavigation(steps)) {
+    for (const step of steps) if (step.kind === "scroll") delete step.url;
+  }
   const next: WorkflowRecipe = { ...recipe, status: "draft", steps };
   delete next.dedupeKey;
   delete next.assertions;

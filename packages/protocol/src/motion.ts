@@ -43,6 +43,23 @@ export const MOTION_LIMITS = {
   rateWindowMs: 10_000,
   /** Skip a drain while the socket to the bridge holds more than this (backpressure). */
   maxBufferedBytes: 8 * 1024 * 1024,
+  /** R3 amended: one external stylesheet's captured text (characters); a bigger sheet is skipped (k: c, skip). */
+  maxSheetBytes: 2 * 1024 * 1024,
+  /** Captured stylesheet text per recording (each distinct text counted once); past it, sheets are skipped. */
+  maxSheetsBytes: 8 * 1024 * 1024,
+  /** Drains a <link> whose sheet hasn't loaded (or that CDP can't read yet) is retried before it is left as a link. */
+  sheetRetries: 40,
+  /** Full-site replay: one image or font read from the browser's cache (decoded bytes); bigger ones load by URL. */
+  maxAssetBytes: 2 * 1024 * 1024,
+  /**
+   * Images and fonts per recording (decoded bytes, each distinct content once). Kept under the motion cap
+   * (maxBytes, compressed) because images barely compress; past it, resources load by URL.
+   */
+  maxAssetsBytes: 30 * 1024 * 1024,
+  /** Times a referenced URL is looked up in the cache before it is left to load by URL. */
+  assetTries: 3,
+  /** Resources read from the cache per tab per drain. */
+  maxAssetsPerDrain: 24,
 } as const;
 
 /**
@@ -60,8 +77,8 @@ export function motionMoment(stepTs: number, nextTs?: number | null): number {
 export type MotionStopReason = "rate" | "size" | "error";
 export const MOTION_STOP_REASONS = ["rate", "size", "error"] as const;
 
-/** Event kinds: full snapshot, mutations, input value, scroll, viewport, not recorded, stopped. */
-export const MOTION_KINDS = ["f", "m", "i", "s", "v", "n", "x"] as const;
+/** Event kinds: full snapshot, mutations, input value, scroll, viewport, not recorded, stopped, stylesheet text. */
+export const MOTION_KINDS = ["f", "m", "i", "s", "v", "n", "x", "c", "r"] as const;
 export type MotionKind = (typeof MOTION_KINDS)[number];
 
 /** A serialized node. `i` is the node id, unique within one tab's stream for the life of a document. */
@@ -88,6 +105,8 @@ export interface SNode {
   /** Element scroll offsets. */
   sx?: number;
   sy?: number;
+  /** A stylesheet `<link>` whose text was captured: the `hash` of a `c` event (players inline it as a `<style>`). */
+  ss?: string;
 }
 
 export type MotionRef = number | SNode;
@@ -104,7 +123,22 @@ export type MotionEvent =
       a?: { id: number; a: Record<string, string> }[];
       /** New text. */
       x?: { id: number; v: string }[];
+      /** Stylesheet links whose text arrived after they were sent (sheet loaded later, or read through CDP). */
+      ss?: { id: number; hash: string }[];
     }
+  /**
+   * R3 amended: an external stylesheet's text, captured at record time (url()s absolute against the sheet's URL,
+   * through cleanCss), keyed by its hash and stored once per recording; `url` is the sheet's, without query.
+   * `skip: "size"` notes a sheet over the size caps, whose link replays as before.
+   */
+  | { ts: number; k: "c"; hash: string; css: string; url?: string }
+  | { ts: number; k: "c"; skip: "size"; url?: string }
+  /**
+   * Full-site replay: an image or font the browser had already downloaded, read from its cache at record time.
+   * `url` is its recorded URL (no query); `mime` and `data` (base64) come with the first line of each `hash`
+   * only, later URLs with the same bytes just name the hash. Players show it as a data: URL.
+   */
+  | { ts: number; k: "r"; url: string; hash: string; mime?: string; data?: string }
   | { ts: number; k: "i"; id: number; v?: string; ch?: boolean; si?: number }
   | { ts: number; k: "s"; id: number; x: number; y: number }
   | { ts: number; k: "v"; w: number; h: number }
@@ -189,13 +223,143 @@ export function cleanSrcset(value: string, base?: string): string {
 }
 
 /** CSS text with every url(...) and @import "..." through resourceUrl (a dropped one becomes url("")). */
-export function cleanCss(text: string, base?: string): string {
+export function cleanCss(text: string, base?: string, max: number = MOTION_LIMITS.maxText): string {
   let s = String(text ?? "");
-  if (s.length > MOTION_LIMITS.maxText) s = s.slice(0, MOTION_LIMITS.maxText);
+  if (s.length > max) s = s.slice(0, max);
   s = s.replace(/url\(\s*(['"]?)([^'")]*?)\1\s*\)/gi, (_m, _q, u: string) => `url("${(resourceUrl(u, base) ?? "").replace(/["\\\n]/g, "")}")`);
   s = s.replace(/@import\s+(['"])([^'"]*)\1/gi, (_m, _q, u: string) => `@import "${(resourceUrl(u, base) ?? "").replace(/["\\\n]/g, "")}"`);
   // Old engines ran script from CSS; nothing current does, but none of it is needed in a replay either.
   return s.replace(/expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:/gi, "/*x*/");
+}
+
+/** A short content hash of captured sheet text (53-bit, base 36, with the length): equal text, equal hash. */
+export function sheetHash(text: string): string {
+  const s = String(text ?? "");
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${s.length.toString(36)}-${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
+}
+
+/**
+ * R3 amended: an external stylesheet's text as recorded. Relative url()s and @imports are made absolute
+ * against the sheet's own URL (not the document's), then the text goes through cleanCss like any recorded CSS.
+ * A sheet longer than `max` is not kept: the link replays as before.
+ */
+export function captureSheet(text: string, sheetUrl: string, max: number = MOTION_LIMITS.maxSheetBytes): { hash: string; css: string } | { skip: "size" } {
+  const s = String(text ?? "");
+  if (s.length > max) return { skip: "size" };
+  const css = cleanCss(s, sheetUrl, max);
+  return { hash: sheetHash(css), css };
+}
+
+const IMAGE_MIME = /^image\/(png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml)$/;
+const FONT_MIME = /^(font\/[a-z0-9.+-]+|application\/(font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject))$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * The type a captured resource is stored as: images keep theirs (when it is one players show), a font keeps
+ * a font type, or font/woff2 when the server sent something generic (browsers sniff font data). Else null.
+ */
+export function assetMime(mime: string | null | undefined, kind: string): string | null {
+  const m = String(mime ?? "").split(";")[0].trim().toLowerCase();
+  if (kind === "Image") return IMAGE_MIME.test(m) ? m : null;
+  if (kind === "Font") return FONT_MIME.test(m) ? m : "font/woff2";
+  return null;
+}
+
+/** Decoded size of base64 data. */
+const base64Bytes_ = (b64: string) => Math.floor((b64.length * 3) / 4) - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+
+/** A captured resource as a data: URL, or null when its type isn't an image/font type or its data isn't base64 (untrusted file). */
+export function assetDataUrl(mime: unknown, data: unknown): string | null {
+  if (typeof mime !== "string" || typeof data !== "string") return null;
+  if (!IMAGE_MIME.test(mime) && !FONT_MIME.test(mime)) return null;
+  if (!BASE64.test(data) || base64Bytes_(data) > MOTION_LIMITS.maxAssetBytes) return null;
+  return `data:${mime};base64,${data}`;
+}
+
+/** A resource read at record time: its hash and size, or skipped when over `max` bytes (it then loads by URL). */
+export function captureAsset(mime: string, data: string, max: number = MOTION_LIMITS.maxAssetBytes): { hash: string; bytes: number } | { skip: "size" } {
+  const bytes = base64Bytes_(String(data ?? ""));
+  if (bytes > max) return { skip: "size" };
+  return { hash: sheetHash(`${mime}\n${data}`), bytes };
+}
+
+const CSS_URL = /url\(\s*(['"]?)([^'")]*?)\1\s*\)/gi;
+
+/** CSS with every url() of a captured resource replaced by its data: URL. */
+export function inlineAssetsCss(css: string, assets: ReadonlyMap<string, string>): string {
+  if (!assets.size) return css;
+  return String(css ?? "").replace(CSS_URL, (m, _q, u: string) => {
+    const d = assets.get(u.trim());
+    return d ? `url("${d}")` : m;
+  });
+}
+
+/** Parse srcset candidates: [url, descriptor] (a URL runs to whitespace, so data: URLs with commas survive). */
+function srcsetParts(value: string): [string, string][] {
+  const out: [string, string][] = [];
+  const s = String(value ?? "");
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /[\s,]/.test(s[i])) i++;
+    let url = "";
+    while (i < s.length && !/\s/.test(s[i])) url += s[i++];
+    let desc = "";
+    if (url.endsWith(",")) url = url.replace(/,+$/, "");
+    else {
+      while (i < s.length && s[i] !== ",") desc += s[i++];
+      i++;
+    }
+    if (url) out.push([url, desc.trim()]);
+  }
+  return out;
+}
+const joinSrcset = (parts: [string, string][]) => parts.map(([u, d]) => (d ? `${u} ${d}` : u)).join(", ");
+
+const ASSET_ATTRS = new Set(["src", "poster", "xlink:href", "background"]);
+
+/** Attributes with every captured resource URL (src, srcset candidates, poster, xlink:href, style url()s) as its data: URL. */
+export function inlineAssetsAttrs(attrs: Record<string, string>, assets: ReadonlyMap<string, string>): Record<string, string> {
+  if (!assets.size) return attrs;
+  const out: Record<string, string> = {};
+  for (const [n, v] of Object.entries(attrs)) {
+    const l = n.toLowerCase();
+    if (l === "style") out[n] = inlineAssetsCss(v, assets);
+    else if (l === "srcset" || l === "imagesrcset") out[n] = joinSrcset(srcsetParts(v).map(([u, d]) => [assets.get(u) ?? u, d]));
+    else if (ASSET_ATTRS.has(l)) out[n] = assets.get(v) ?? v;
+    else out[n] = v;
+  }
+  return out;
+}
+
+/**
+ * The http(s) resource URLs that recorded events (as JSON) refer to: src, srcset, poster and xlink:href
+ * attributes and CSS url()s. Page links (href) and page URLs are not resources.
+ */
+export function networkUrls(json: string): string[] {
+  const out = new Set<string>();
+  const s = String(json ?? "");
+  for (const m of s.matchAll(/"(src|srcset|imagesrcset|poster|xlink:href|background)":"((?:[^"\\]|\\.)*)"/g)) {
+    const v = m[2].replace(/\\(.)/g, "$1");
+    const urls = m[1].endsWith("srcset") ? srcsetParts(v).map(([u]) => u) : [v];
+    for (const u of urls) if (/^https?:\/\//i.test(u)) out.add(u);
+  }
+  for (const m of s.matchAll(/url\(\s*(?:\\?["'])?(https?:\/\/[^"'\\)\s]+)/gi)) out.add(m[1]);
+  return [...out];
+}
+
+/** Is this a `<link>` whose sheet is applied (rel stylesheet, not an alternate one)? */
+export function isSheetLink(rel: string | null | undefined): boolean {
+  const r = String(rel ?? "").toLowerCase();
+  return /(^|\s)stylesheet(\s|$)/.test(r) && !/(^|\s)alternate(\s|$)/.test(r);
 }
 
 export interface CleanAttrsOpts {
@@ -264,7 +428,9 @@ export function offlineAttrs(attrs: Record<string, string>): Record<string, stri
     const l = n.toLowerCase();
     if (l === "style") out[n] = offlineCss(v);
     else if (l === "srcset" || l === "imagesrcset") {
-      if (!/https?:|\/\//i.test(v)) out[n] = v;
+      // Candidates without a network URL stay (captured ones are data: URLs by now).
+      const keep = srcsetParts(v).filter(([u]) => !/^\s*(https?:)?\/\//i.test(u));
+      if (keep.length) out[n] = joinSrcset(keep);
     } else if (!NET_URL.test(v)) out[n] = v;
   }
   return out;

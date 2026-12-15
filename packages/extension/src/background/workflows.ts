@@ -1,7 +1,7 @@
 // Extension-owned capture state and local recipe store. Recipes are drafts until the user reviews
 // them; no credentials, cookies, raw DOM, or sensitive input values are persisted.
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, hasParameterizedNavigation, isReadOnlyNavigationRecipe, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
 import { driverFor } from "./driver";
 import { setCheckState } from "./handlers/check";
 import { downloadAfter, downloadsFromTabSince } from "./downloads";
@@ -222,6 +222,7 @@ export async function scheduleWorkflow(recipeId: string, tabId: number, meta: an
   const recipe = (await load()).find((r) => r.id === recipeId);
   if (!recipe) throw new Error(`No workflow recipe "${recipeId}"`);
   if (recipe.status !== "reviewed") throw new Error("Only reviewed recipes can be scheduled");
+  if (hasParameterizedNavigation(recipe.steps) && !isReadOnlyNavigationRecipe(recipe.steps)) throw new Error("Parameterized navigation requires a read-only recipe");
   parseCron(cron); new Intl.DateTimeFormat("en-US", { timeZone }).format();
   const schedule: WorkflowSchedule = { id: crypto.randomUUID(), recipeId, tabId, meta: { id: meta.id, label: meta.label, cap: meta.cap, sites: meta.sites }, inputs, cron, timeZone, enabled: true };
   schedules = [...await loadSchedules(), schedule]; await saveSchedules();
@@ -275,12 +276,19 @@ async function findRef(tabId: number, url: string, locator: Locator): Promise<{ 
 export async function runWorkflow(recipeId: string, tabId: number, meta: any, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
   const recipe = (await load()).find((r) => r.id === recipeId);
   if (!recipe) throw new Error(`No workflow recipe "${recipeId}"`);
+  const privateNavigation = hasParameterizedNavigation(recipe.steps);
+  const key = resolveDedupeKey(recipe.dedupeKey, inputs);
+  // Parameterized destinations can contain personal identifiers. Retain only a digest
+  // for duplicate detection in run history.
+  const resolvedDedupeKey = privateNavigation && typeof key === "string"
+    ? `sha256:${Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key))), (byte) => byte.toString(16).padStart(2, "0")).join("")}`
+    : key;
   const priorRuns = await loadRuns();
-  const resolvedDedupeKey = resolveDedupeKey(recipe.dedupeKey, inputs);
   const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, startedAt: Date.now(), state: "queued", ...(typeof resolvedDedupeKey === "string" ? { dedupeKey: resolvedDedupeKey } : {}), repairs: [] };
   runs = [...priorRuns.slice(-99), run];
   const finish = async <T extends Partial<WorkflowRun>>(patch: T) => { Object.assign(run, patch); await saveRuns(); return run; };
   if (recipe.status !== "reviewed") return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "recipe has not been reviewed in the extension" });
+  if (privateNavigation && !isReadOnlyNavigationRecipe(recipe.steps)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "parameterized navigation requires a read-only recipe", reasonCode: "SENSITIVE_ACTION" });
   if (resolvedDedupeKey === null) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "a required dedupe-key input was not provided", reasonCode: "ASSERTION_FAILED" });
   if (shouldSkipDuplicate(resolvedDedupeKey, priorRuns.filter((candidate) => candidate.recipeId === recipeId))) return finish({ state: "skipped" as const, endedAt: Date.now(), reason: "a completed run already has this recipe's dedupe key" });
   run.state = "running";
@@ -296,8 +304,10 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
       const tab = await chrome.tabs.get(tabId);
       const url = tab.pendingUrl || tab.url || "";
       if (step.kind === "navigate") {
-        await requireSite(meta, step.url!, "act", "workflow.run", `replay workflow navigation to ${step.url}`);
-        await (await driverFor(tabId, step.url!)).navigate(step.url!, "load", 30_000);
+        const destination = resolveReplayUrl(step, inputs);
+        if (!destination) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: navigation requires a valid HTTP(S) URL parameter`, reasonCode: "ASSERTION_FAILED" });
+        await requireSite(meta, destination, "act", "workflow.run", privateNavigation ? "replay workflow navigation" : `replay workflow navigation to ${destination}`);
+        await (await driverFor(tabId, destination)).navigate(destination, "load", 30_000);
         continue;
       }
       await requireSite(meta, url, "act", "workflow.run", `replay workflow step ${i + 1}`);
@@ -348,7 +358,7 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
   } catch (e) {
     const reason = String((e as Error).message ?? e).slice(0, 300);
     const reasonCode: WorkflowRunReason | undefined = /sign.?in|auth|mfa|passkey/i.test(reason) ? "AUTH_REQUIRED" : /permission|deny|scope/i.test(reason) ? "POLICY_DENIED" : undefined;
-    return finish({ state: reasonCode ? "blocked" as const : "failed" as const, endedAt: Date.now(), reason, ...(reasonCode ? { reasonCode } : {}) });
+    return finish({ state: reasonCode ? "blocked" as const : "failed" as const, endedAt: Date.now(), reason: privateNavigation ? "parameterized navigation workflow could not complete" : reason, ...(reasonCode ? { reasonCode } : {}) });
   }
 }
 

@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { SessionNamesSchema, SessionRenamedSchema, SessionRenameSchema, type SessionNames, type SessionRename, type SessionRenamed } from "./session-names";
 import { GmailConfigSchema, GmailSetSchema, type GmailConfig, type GmailSet } from "./gmail";
+import { LiveConfigSchema, LiveFrameSchema, LiveSetSchema, LiveStatusSchema, LiveStepSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, type LiveConfig, type LiveFrame, type LiveSet, type LiveStatus, type LiveStep, type LiveSubscribe, type LiveUnsubscribe } from "./live";
 import { TasksChangedSchema, TasksLabeledSchema, TasksLabelSchema, TasksListedSchema, TasksListSchema, type TasksChanged, type TasksLabel, type TasksLabeled, type TasksList, type TasksListed } from "./tasks";
 import {
   AgentEntriesSchema,
@@ -26,6 +27,7 @@ import {
   type AgentWatch,
 } from "./agents";
 import { ERROR_CODES } from "./errors";
+import { BuildIdSchema, ExtensionReloadAckSchema, ExtensionReloadSchema, type ExtensionReload, type ExtensionReloadAck } from "./extension-reload";
 import { BrowserIdSchema, BrowserNameSchema, BrowsersDefaultSetSchema, BrowsersListSchema, BrowsersSetDefaultSchema, BrowserUpdateSchema, type BrowsersDefaultSet, type BrowsersList, type BrowsersSetDefault, type BrowserUpdate } from "./browsers";
 import { RecordingMotionCappedSchema, RecordingMotionChunkedSchema, RecordingMotionChunkSchema, RecordingMotionSchema, type RecordingMotion, type RecordingMotionCapped, type RecordingMotionChunk, type RecordingMotionChunked } from "./recording-motion";
 import { RecordingUploadedSchema, RecordingUploadSchema, type RecordingUpload, type RecordingUploaded } from "./recording-upload";
@@ -99,6 +101,8 @@ export const HelloSchema = z.object({
   browserName: BrowserNameSchema.optional(),
   /** MP10: open tabs in this profile. */
   tabCount: z.number().int().nonnegative().optional(),
+  /** #224: the build id from manifest.version_name, so `tabagent extension reload` can show new files loaded. */
+  buildId: BuildIdSchema.optional().catch(undefined),
 });
 export type Hello = z.infer<typeof HelloSchema>;
 
@@ -127,6 +131,12 @@ export const AuditRecordSchema = z.object({
   authAuto: z.literal(true).optional(),
   /** #158: how long the command took in the extension (validate to envelope). Old extensions omit it. */
   durationMs: z.number().int().nonnegative().optional(),
+  denylistChange: z.object({
+    requestId: z.string(),
+    promptId: z.string().optional(),
+    decision: z.enum(["approve_once", "denied", "expired", "killed", "not_asked"]),
+    persistedApproval: z.literal(false),
+  }).optional(),
 });
 export type AuditRecord = z.infer<typeof AuditRecordSchema>;
 
@@ -190,6 +200,30 @@ export const CommandSchema = z.object({
 export type Command<P = unknown> = Omit<z.infer<typeof CommandSchema>, "params"> & { params: P };
 
 export const SessionClosedSchema = z.object({ type: z.literal("session.closed"), sessionId: z.string() });
+
+// #248: moving a session to another Chrome profile (multi-profile MP3a). Behind BROWSER_SWITCH_FEATURE.
+const SwitchEndSchema = z.object({ id: z.string(), name: z.string() });
+/** Bridge -> the target profile's extension: ask its owner (or let YOLO there) to take this session. */
+export const BrowserSwitchAskSchema = z.object({
+  type: z.literal("browser.switch.ask"),
+  id: z.string().min(1).max(100),
+  session: SessionMetaSchema,
+  from: SwitchEndSchema,
+  to: SwitchEndSchema,
+});
+export type BrowserSwitchAsk = z.infer<typeof BrowserSwitchAskSchema>;
+/** Extension -> bridge: the answer. approvedBy says whether a person said yes or YOLO let it through. */
+export const BrowserSwitchAnswerSchema = z.object({
+  type: z.literal("browser.switch.answer"),
+  id: z.string().min(1).max(100),
+  ok: z.boolean(),
+  approvedBy: z.enum(["owner", "yolo"]).optional(),
+  error: ToolErrorSchema.optional(),
+});
+export type BrowserSwitchAnswer = z.infer<typeof BrowserSwitchAnswerSchema>;
+/** Bridge -> the profile a session left: drop its tab ownership; the tabs stay open. */
+export const SessionReleaseSchema = z.object({ type: z.literal("session.release"), sessionId: z.string() });
+export type SessionRelease = z.infer<typeof SessionReleaseSchema>;
 export const BridgeErrorSchema = z.object({ type: z.literal("error"), error: ToolErrorSchema });
 
 export const FilesResolvedSchema = z.object({
@@ -237,8 +271,8 @@ export const AgentReleaseSchema = z.object({
 });
 export type AgentRelease = z.infer<typeof AgentReleaseSchema>;
 
-export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema]);
-export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema]);
+export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema, LiveSetSchema, LiveFrameSchema, LiveStepSchema, LiveStatusSchema, ExtensionReloadAckSchema, BrowserSwitchAnswerSchema]);
+export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, ExtensionReloadSchema, BrowserSwitchAskSchema, SessionReleaseSchema]);
 
 export type ToolErrorWire = z.infer<typeof ToolErrorSchema>;
 
@@ -258,7 +292,7 @@ export interface LegacyResult<R = unknown> {
   error?: ToolErrorWire;
 }
 
-export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet | BrowserUpdate | BrowsersSetDefault;
+export type ExtToBridge = Hello | LegacyHello | z.infer<typeof PingSchema> | EventMessage | ResultEnvelope | LegacyResult | FilesResolve | AgentsList | AgentSend | AgentGranted | AgentHistory | AgentWatch | AgentUnwatch | TasksList | TasksLabel | RecordingStart | RecordingStep | RecordingStop | RecordingList | RecordingGet | RecordingFrame | RecordingDelete | RecordingUpload | RecordingMotion | RecordingMotionChunk | SessionRename | GmailSet | BrowserUpdate | BrowsersSetDefault | LiveSet | LiveFrame | LiveStep | LiveStatus | ExtensionReloadAck | BrowserSwitchAnswer;
 export type BridgeToExt =
   | AgentGrant
   | AgentRelease
@@ -289,7 +323,13 @@ export type BridgeToExt =
   | SessionNames
   | GmailConfig
   | BrowsersList
-  | BrowsersDefaultSet;
+  | BrowsersDefaultSet
+  | LiveConfig
+  | LiveSubscribe
+  | LiveUnsubscribe
+  | ExtensionReload
+  | BrowserSwitchAsk
+  | SessionRelease;
 
 /** Result type kept for existing extension code: the envelope with an optional audit record. */
 export type Result<R = unknown> = Omit<ResultEnvelope<R>, "audit"> & { audit?: AuditRecord };

@@ -2,6 +2,7 @@
 // DIALOG_OPEN (D28), lite UNSUPPORTED (#21), and the post-action report that
 // becomes the D14 side-effect fields via `__side` (contract §3, D24).
 import { levelFor, type Level, type SessionMeta, type ToolDef } from "@tabagent/protocol";
+import type { DenylistReview } from "../pure/denylistChange";
 import { peekCdpTab } from "./cdp";
 import { CdpDriver, driverFor, type DialogInfo, type Driver } from "./driver";
 import { downloadsSince, noteAction } from "./downloads";
@@ -15,6 +16,8 @@ export interface Ctx {
   meta: SessionMeta;
   p: any;
   tool: ToolDef;
+  denylistReview?: DenylistReview;
+  assertActive?: () => void;
 }
 
 export interface TabCtx {

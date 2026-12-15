@@ -59,7 +59,7 @@ describe("sessionView", () => {
 describe("sessionRowHtml", () => {
   it("renders a view button for the active tab and an End button", () => {
     const html = sessionRowHtml(sessionView({ ...base, tabs: 1, tabIds: [42], active: 42 }, { 42: "Home" }));
-    expect(html).toContain('data-view-tab="42"');
+    expect(html).toContain('data-open-tab="42"');
     expect(html).toContain('data-end="s1"');
     expect(html).toContain("1 tab · full");
     // one tab: no separate tab list
@@ -71,20 +71,23 @@ describe("sessionRowHtml", () => {
     const html = sessionRowHtml(sessionView({ ...base, tabs: 2, tabIds: [1, 2], active: 2 }, { 1: long, 2: "Second" }));
     expect(html).toContain("session-tabs");
     expect(html).toContain("2 tabs");
-    expect(html.match(/data-view-tab="2"/g)?.length).toBe(2); // row + its list entry
-    expect(html).toContain('data-view-tab="1"');
+    expect(html.match(/data-open-tab="2"/g)?.length).toBe(2); // row + its list entry
+    expect(html).toContain('data-open-tab="1"');
     expect(html).not.toContain("<img");
     expect(html).toContain("&lt;img");
     const shown = [...html.matchAll(/class="session-tab[^"]*"[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
     expect(shown[1].endsWith("…")).toBe(true);
     expect(shown[1].length).toBeLessThan(TITLE_MAX + 20); // escaping adds a few characters
-    expect(html).toMatch(/class="session-tab active"[^>]*data-view-tab="2"/);
+    expect(html).toMatch(/class="session-tab active"[^>]*data-open-tab="2"/);
+    // #237: each entry names the tab it opens, escaped.
+    expect(html).toContain('aria-label="Open Second tab"');
+    expect(html).toContain('aria-label="Open &lt;img');
     expect(html).toContain('aria-current="true"');
   });
 
   it("has no view action for a session without tabs", () => {
     const html = sessionRowHtml(sessionView({ ...base, tabs: 0, tabIds: [] }, {}));
-    expect(html).not.toContain("data-view-tab");
+    expect(html).not.toContain("data-open-tab");
     expect(html).toContain("0 tabs");
     expect(html).toContain('data-end="s1"');
   });

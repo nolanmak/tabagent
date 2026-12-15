@@ -8,6 +8,7 @@ import { installChrome } from "./fakes/chrome";
 import { agentListHtml, agentRowView } from "../src/pure/agents";
 import { agentBrowser, initialActivity, TAB_CLOSED } from "../src/pure/liveView";
 import { handleOpenTabClick } from "../src/ui/openTab";
+import { sessionRowHtml, sessionView } from "../src/pure/sessionsView";
 
 vi.mock("../src/background/cdp", () => ({ detachTab: vi.fn(async () => {}) }));
 vi.mock("../src/background/driver", () => ({ disposeDrivers: vi.fn() }));
@@ -117,5 +118,44 @@ describe("#202 Agents panel: open the tab a session is using", () => {
     const notes: string[] = [];
     await handleOpenTabClick(document.querySelector("button")!, () => Promise.reject(new Error("Extension context invalidated")), (n) => notes.push(n));
     expect(notes).toEqual(["Could not open the tab: Extension context invalidated"]);
+  });
+});
+
+describe("#237 Sessions list: each tab entry focuses its tab", () => {
+  async function renderSessionRow() {
+    const titles = Object.fromEntries([...fake.tabs.values()].map((t) => [t.id, t.title]));
+    const row = S.listSessions().map((x) => sessionRowHtml(sessionView(x as any, titles))).join("");
+    document.body.innerHTML = `<ul id="sessions">${row}</ul>`;
+    return document.getElementById("sessions")!;
+  }
+
+  it("a listed tab is a keyboard-reachable button that focuses that tab through ui.focusTab (view only)", async () => {
+    const s = await S.getSession(meta);
+    const t1 = await S.newTab(s);
+    const t2 = await S.newTab(s);
+    Object.assign(fake.tabs.get(t1.id!)!, { title: "Docs <script>", windowId: 4 });
+    Object.assign(fake.tabs.get(t2.id!)!, { title: "Search", windowId: 7 });
+    s.active = t2.id!;
+    const root = await renderSessionRow();
+    expect(root.querySelector("script")).toBeNull();
+    const item = root.querySelector<HTMLButtonElement>(`.session-tabs button[data-open-tab="${t1.id}"]`)!;
+    expect(item.type).toBe("button");
+    expect(item.getAttribute("aria-label")).toBe("Open Docs <script> tab");
+    expect(await click(item)).toEqual([]);
+    expect(sent).toEqual([{ type: "ui.focusTab", tabId: t1.id }]);
+    expect(fake.calls).toContain(`tabs.update ${t1.id} {"active":true}`);
+    expect(fake.calls).toContain(`windows.update [4,{"focused":true}]`);
+    expect(S.listSessions()[0]).toMatchObject({ tabIds: [t1.id, t2.id], active: t2.id });
+  });
+
+  it("the row's own button focuses the session's active tab; a closed tab says Tab closed", async () => {
+    const s = await S.getSession(meta);
+    const t1 = await S.newTab(s);
+    const root = await renderSessionRow();
+    const head = root.querySelector<HTMLButtonElement>(`button.session-view[data-open-tab="${t1.id}"]`)!;
+    fake.tabs.delete(t1.id!);
+    fake.calls.length = 0;
+    expect(await click(head)).toEqual([TAB_CLOSED]);
+    expect(fake.calls.some((c) => c.startsWith("tabs.create") || c.startsWith("tabs.update"))).toBe(false);
   });
 });

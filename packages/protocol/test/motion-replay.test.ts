@@ -98,6 +98,143 @@ describe("page resources off (the default)", () => {
   });
 });
 
+describe("stylesheet text captured at record time (R3 amended)", () => {
+  const CSS = "body{color:rgb(1, 2, 3)} .hero{background:url(\"https://cdn.example/img/hero.png\")} @font-face{font-family:F;src:url(\"https://cdn.example/f.woff2\")}";
+  const sheet = (ts: number, hash: string, css: string, tab = 1): MotionLine => ({ ts, tab, k: "c", hash, css }) as MotionLine;
+  const link = (i: number, extra: Partial<SNode> = {}, a: Record<string, string> = {}) => el(i, "link", { id: `l${i}`, rel: "stylesheet", href: "https://cdn.example/site.css", ...a }, undefined, extra);
+
+  it("a link whose sheet text was captured replays as an inline <style>, with resources off and no network URL in the page", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([full(1, [link(10, { ss: "h1" }, { media: "screen" }), el(11, "p", { id: "p" })]), sheet(1, "h1", CSS)]);
+    expect(tl.resources).toBe(false);
+    tl.seek(d, 1, 5);
+    expect(d.querySelector("link")).toBeNull();
+    const st = d.querySelector("style[data-tabagent-sheet]")!;
+    expect(st.getAttribute("data-tabagent-sheet")).toBe("h1");
+    expect(st.getAttribute("media")).toBe("screen");
+    expect(st.textContent).toContain("body{color:rgb(1, 2, 3)}");
+    expect(st.textContent).toContain('url("")');
+    expect(d.documentElement.outerHTML).not.toMatch(/https?:|\/\/cdn/);
+    expect(st.parentNode).toBe(d.body); // in the link's place
+  });
+
+  it("with resources on, the inlined sheet keeps its absolute url()s (images and fonts load by URL)", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([full(1, [link(10, { ss: "h1" })]), sheet(1, "h1", CSS)]);
+    tl.resources = true;
+    tl.seek(d, 1, 5);
+    expect(d.querySelector("style[data-tabagent-sheet]")!.textContent).toContain("https://cdn.example/img/hero.png");
+  });
+
+  it("sheet text is sanitised again in the player (a recording is untrusted)", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([full(1, [link(10, { ss: "h1" })]), sheet(1, "h1", "a{background:url(javascript:alert(1))} b{width:expression(alert(1))}")]);
+    tl.seek(d, 1, 5);
+    expect(d.documentElement.outerHTML).not.toMatch(/javascript|expression\(/i);
+  });
+
+  it("the text is found by hash wherever it is in the recording: one copy serves every snapshot and tab", () => {
+    const lines = [sheet(1, "h1", CSS), full(10, [link(10, { ss: "h1" })]), full(20, [link(10, { ss: "h1" })]), full(30, [link(10, { ss: "h1" })], 2)];
+    const tl = new MotionTimeline(lines);
+    for (const [tab, ts] of [
+      [1, 15],
+      [1, 25],
+      [2, 35],
+    ]) {
+      const d = fresh();
+      tl.seek(d, tab, ts);
+      expect(d.querySelector("style[data-tabagent-sheet]")!.textContent).toContain("rgb(1, 2, 3)");
+    }
+  });
+
+  it("text that arrives after the snapshot (a cross-origin sheet read through CDP) replaces the link when its m.ss line is reached", () => {
+    const lines = [full(1, [link(10), el(11, "p", { id: "p" })]), { ts: 3, tab: 1, k: "m", ss: [{ id: 10, hash: "h2" }] } as MotionLine, sheet(3, "h2", CSS)];
+    const tl = new MotionTimeline(lines);
+    const d = fresh();
+    tl.seek(d, 1, 2);
+    expect(d.querySelector("style[data-tabagent-sheet]")).toBeNull();
+    tl.seek(d, 1, 5);
+    expect(d.querySelector("link")).toBeNull();
+    expect(d.querySelector("style[data-tabagent-sheet]")!.getAttribute("data-tabagent-sheet")).toBe("h2");
+  });
+
+  it("old recordings (no sheet text) and skipped sheets replay as before: the link stays, with no href while resources are off", () => {
+    for (const lines of [[full(1, [link(10)])], [full(1, [link(10, { ss: "gone" })]), { ts: 1, tab: 1, k: "c", skip: "size", url: "https://cdn.example/site.css" } as MotionLine]]) {
+      const d = fresh();
+      const tl = new MotionTimeline(lines);
+      tl.seek(d, 1, 5);
+      expect(d.getElementById("l10")!.localName).toBe("link");
+      expect(d.getElementById("l10")!.hasAttribute("href")).toBe(false);
+      expect(d.querySelector("style[data-tabagent-sheet]")).toBeNull();
+      tl.resources = true;
+      tl.seek(d, 1, 5);
+      expect(d.getElementById("l10")!.getAttribute("href")).toBe("https://cdn.example/site.css");
+    }
+  });
+});
+
+describe("images and fonts captured at record time (full-site replay)", () => {
+  const PNG = "iVBORw0KGgo=";
+  const res = (ts: number, url: string, hash: string, data?: string, mime = "image/png"): MotionLine => ({ ts, tab: 1, k: "r", url, hash, ...(data ? { mime, data } : {}) }) as MotionLine;
+  const body = (): SNode[] => [
+    el(10, "img", { id: "i", src: "https://shop.example/a.png", srcset: "https://shop.example/a.png 1x, https://shop.example/b.png 2x" }),
+    el(11, "img", { id: "j", src: "https://shop.example/same.png" }),
+    el(12, "img", { id: "u", src: "https://shop.example/uncaptured.png" }),
+    el(13, "div", { id: "s", style: "background:url(https://shop.example/a.png)" }),
+    el(14, "link", { id: "l", rel: "stylesheet", href: "https://shop.example/s.css" }, undefined, { ss: "h1" }),
+  ];
+  const lines = (): MotionLine[] => [
+    full(1, body()),
+    { ts: 1, tab: 1, k: "c", hash: "h1", css: '@font-face{font-family:F;src:url("https://shop.example/f.woff2")} p{background:url("https://shop.example/a.png")}' } as MotionLine,
+    res(2, "https://shop.example/a.png", "8-png", PNG),
+    res(2, "https://shop.example/same.png", "8-png"), // same bytes: stored once, referred to by hash
+    res(2, "https://shop.example/f.woff2", "8-font", "d09GMg==", "font/woff2"),
+  ];
+
+  it("captured images (src, srcset, style) and fonts in inlined sheets become data: URLs, even with resources off", () => {
+    const d = fresh();
+    const tl = new MotionTimeline(lines());
+    tl.resources = false;
+    tl.seek(d, 1, 5);
+    const data = `data:image/png;base64,${PNG}`;
+    expect(d.getElementById("i")!.getAttribute("src")).toBe(data);
+    expect(d.getElementById("i")!.getAttribute("srcset")).toBe(`${data} 1x`);
+    expect(d.getElementById("j")!.getAttribute("src")).toBe(data);
+    expect(d.getElementById("s")!.getAttribute("style")).toContain(data);
+    const css = d.querySelector("style[data-tabagent-sheet]")!.textContent!;
+    expect(css).toContain("data:font/woff2;base64,d09GMg==");
+    expect(css).toContain(data);
+    expect(d.getElementById("u")!.hasAttribute("src")).toBe(false);
+    expect(d.documentElement.outerHTML).not.toMatch(/https?:/);
+  });
+
+  it("with resources on, what wasn't captured falls back to its recorded URL", () => {
+    const d = fresh();
+    const tl = new MotionTimeline(lines());
+    tl.resources = true;
+    tl.seek(d, 1, 5);
+    expect(d.getElementById("u")!.getAttribute("src")).toBe("https://shop.example/uncaptured.png");
+    expect(d.getElementById("i")!.getAttribute("srcset")).toBe(`data:image/png;base64,${PNG} 1x, https://shop.example/b.png 2x`);
+  });
+
+  it("a hostile resource line (bad type or bad base64) is ignored: the URL stays", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([full(1, body()), res(2, "https://shop.example/a.png", "x", "<svg onload=alert(1)>"), res(2, "https://shop.example/same.png", "y", PNG, "text/html")]);
+    tl.resources = true;
+    tl.seek(d, 1, 5);
+    expect(d.getElementById("i")!.getAttribute("src")).toBe("https://shop.example/a.png");
+    expect(d.getElementById("j")!.getAttribute("src")).toBe("https://shop.example/same.png");
+  });
+
+  it("a later attribute change to a captured URL is inlined too", () => {
+    const d = fresh();
+    const tl = new MotionTimeline([...lines(), { ts: 3, tab: 1, k: "m", a: [{ id: 12, a: { id: "u", src: "https://shop.example/a.png" } }] } as MotionLine]);
+    tl.resources = false;
+    tl.seek(d, 1, 5);
+    expect(d.getElementById("u")!.getAttribute("src")).toBe(`data:image/png;base64,${PNG}`);
+  });
+});
+
 describe("MotionTimeline", () => {
   const lines: MotionLine[] = [
     full(100, [el(10, "p", { id: "p" }, [tx(11, "one")]), el(12, "input", { id: "in" })]),

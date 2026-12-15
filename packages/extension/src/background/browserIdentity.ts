@@ -1,8 +1,9 @@
 // Multi-profile (docs/specs/multi-profile.md): who this Chrome profile is to the bridge. Chrome-free; the
 // worker injects chrome.storage.local, crypto.randomUUID, chrome.tabs and the optional identity lookup.
 //  - browserId: a UUID made once per profile (chrome.storage.local is per profile), MP2
-//  - name (D1): the signed-in email when the optional identity permission is granted, else the user's label,
+//  - name (D1): the user's label, else the signed-in email when the optional identity permission is granted,
 //    else "Profile <short id>"
+//  - whether the one-time "Name this profile by its Google account email?" prompt was dismissed (#227)
 import { BROWSER_LABEL_MAX, browserDisplayName, type BrowserInfo } from "@tabagent/protocol";
 
 export interface BrowserIdentityDeps {
@@ -16,6 +17,7 @@ export interface BrowserIdentityDeps {
 
 const ID_KEY = "browserId";
 const LABEL_KEY = "browserLabel";
+const EMAIL_PROMPT_KEY = "emailPromptDismissed";
 
 export function createBrowserIdentity(d: BrowserIdentityDeps) {
   async function browserId(): Promise<string> {
@@ -40,6 +42,13 @@ export function createBrowserIdentity(d: BrowserIdentityDeps) {
     async setLabel(l: string) {
       const t = l.trim().slice(0, BROWSER_LABEL_MAX);
       await d.set({ [LABEL_KEY]: t || null });
+    },
+    /** #227: the one-time email prompt was answered with Not now (or a denied Allow); never shown again. */
+    async emailPromptDismissed(): Promise<boolean> {
+      return (await d.get(EMAIL_PROMPT_KEY)) === true;
+    },
+    async dismissEmailPrompt(): Promise<void> {
+      await d.set({ [EMAIL_PROMPT_KEY]: true });
     },
     /** MP7 "Reset profile id": a copied profile gets its own id. */
     async reset(): Promise<string> {

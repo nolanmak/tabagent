@@ -20,6 +20,13 @@ your existing sign-ins, under permissions you control.
   Chrome's own autofill) and enter one-time codes from an authenticator, Gmail or SMS on macOS.
   Passwords and codes go straight into the page and never reach the agent; passkeys, CAPTCHAs and
   phone approvals are handed to you. See the `auth` tools in [docs/tools.md](docs/tools.md).
+- **Files both ways**: `act.upload` attaches local files; `downloads.start` saves a link, or the
+  document a tab shows (such as a PDF open in Chrome's viewer), with your sign-in. Each start asks
+  you first unless YOLO mode is on; the URL check, denylist, site policies and audit log apply either way.
+- **Unstick a sign-in**: `site.clear_data` does what the lock icon's "Delete data for this site" does
+  (cookies and storage for the site and its subdomains), so an agent caught in a half-finished sign-up
+  can start over. It asks you first unless YOLO mode is on, and never touches password-manager,
+  Google account or denylisted sites.
 - **Token-efficient**: compact accessibility snapshots with stable element refs instead of HTML.
 - **Reliable**: trusted CDP input, auto-waiting, and actionable errors.
 - **Safe by default**: per-site permissions, prompts for sensitive actions, a tab group per agent,
@@ -66,13 +73,17 @@ Each Chrome profile (work, personal, ...) can be paired with the same bridge and
 install or load the extension in each profile, run `tabagent pair` and enter a fresh code in that
 profile's side panel. `tabagent status` and `tabagent profiles` list them. Agents see them through the
 `browsers` tool and choose one with `tabs {action: "new", profile: "work"}`; a session stays in one
-profile for its whole life, and sessions in different profiles run side by side. Without a choice they
+profile, and sessions in different profiles run side by side. A session moves to another profile only
+with `browsers {action: "switch", profile: "personal"}`, which you approve in that profile's side panel
+(YOLO there skips the prompt; the move is still shown and audited). Without a choice they
 use the default: `tabagent profiles default <name>` (or "Make default" in the side panel), else the first
 connected profile. `tabagent mcp --browser <name>` (or `TABAGENT_BROWSER`) pins a whole MCP session to
-one profile. Profiles are named by the label you type in the side panel, or by the profile's Google
-account email if you click "Use my Chrome account email". Details: [docs/specs/multi-profile.md](docs/specs/multi-profile.md).
+one profile. When you click Pair, Chrome asks once whether TabAgent may read the profile's Google account
+email; allow it and the profile is named by that email (pairing works either way). A label you type in the
+side panel's Settings wins over the email; with neither, the name is `Profile <short id>`. Profiles paired
+before this get a one-time "Name this profile by its Google account email?" prompt. Details: [docs/specs/multi-profile.md](docs/specs/multi-profile.md).
 
-The default `core` profile keeps the tool list small (16 tools). Add more with
+The default `core` profile keeps the tool list small (17 tools, file upload included). Add more with
 `npx -y @nolmak/tabagent mcp --profile forms,data` (`forms`, `data`, `dev`, `full`, `auth`). Sign-in tools live in `auth`. Shell-only agents can
 use `tabagent <tool> --json '{…}'`.
 
@@ -100,10 +111,29 @@ server's environment (`claude mcp add browser -e TABAGENT_CHANNEL_NAME=browser -
 Channels are an undocumented Claude Code surface and may be dropped by org policy, third-party
 providers or a future release.
 
+### Watch an agent live in your terminal
+
+`tabagent watch` shows the agent's tab in a terminal pane a few times a second, masked like recordings,
+with the latest step underneath. Live view is off by default: turn it on with
+`tabagent config live.enabled on` (and `tabagent config live.fps 1..5`, default 2).
+
+```bash
+tabagent watch                    # follow whichever session acted last
+tabagent watch --list             # sessions you can watch
+tabagent watch --session <id>     # or --run <id>
+tabagent watch --once --format kitty > frame.kitty   # one frame's escape sequence, then exit
+```
+
+Ghostty, kitty and WezTerm get images through the kitty graphics protocol; iTerm2 gets inline
+images; any other terminal (or tmux) gets a text view with the page and the steps. `--format
+kitty|iterm|text` overrides the detection. Keys: `q` quits, `p` pauses, `s` saves the current frame
+to `./tabagent-frame-<time>.png`. Details: [docs/specs/live-view.md](docs/specs/live-view.md) (LV7).
+
 ## Docs
 
 - [Tool reference](docs/tools.md) (generated from the registry)
 - [Send to agent](docs/send-to-agent.md): message your Claude Code and Codex sessions from the side panel, and [connect a session](docs/send-to-agent.md#connect-a-session)
+- [Live view outside the browser](docs/live-view.md): `GET /v1/live`, viewer tokens
 - [Security model](docs/SECURITY.md)
 - [Lite mode (no debugger) support matrix](docs/lite-mode.md)
 - [Design](docs/DESIGN.md)

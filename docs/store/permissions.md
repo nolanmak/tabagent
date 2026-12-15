@@ -57,11 +57,33 @@ Agents can wait for and list downloads started by their own tabs (`downloads.lis
 `downloads.wait`), and read a downloaded file after the user approves it (`downloads.read`). Only
 downloads started by the session's own tabs are visible to that session.
 
+`downloads.start` uses `chrome.downloads.download` to save a file the agent's tab can reach: a URL
+(http, https, data or blob only), or the document the tab shows, such as a PDF open in Chrome's
+built-in viewer, which is a protected page TabAgent cannot click into. Chrome sends the user's
+cookies, so a file behind the user's sign-in can be saved. The user approves each start in the side
+panel (unless they turned on YOLO mode); the denylist and site policies apply, and the file name is a
+plain name inside the Downloads folder. No new permission was needed: `downloads` was already declared.
+
 ### `cookies`
 
 `cookies.get` lets a developer's agent read cookies for the current site while debugging. It is a
 credential read, so it always asks the user first unless the user pre-approved it for that site, and
 the call is recorded in the local audit log.
+
+`site.clear_data` also uses `chrome.cookies` (`getAll` and `remove`) to delete one site's cookies,
+on the site and every subdomain, partitioned cookies included. It never returns cookie values.
+
+### `browsingData`
+
+`site.clear_data` does what Chrome's own "Delete data for this site" (lock icon, page info) does, so an
+agent caught in a half-finished sign-in (every page redirects to the same step, logging out does
+nothing) can start over without the user digging through Chrome settings. It calls
+`chrome.browsingData.remove` with an `origins` filter: only the origins of that one site (its
+registrable domain and subdomains, http and https) and only cookies, localStorage, IndexedDB,
+CacheStorage, service workers, file systems and, when asked, the HTTP cache. It never clears history,
+downloads, passwords, form data or another site's data. Because it signs the user out of that site, it
+asks in the side panel first (unless the user turned on YOLO mode), it is refused for browser pages,
+password-manager, Google account and denylisted sites, and every call is in the audit log.
 
 ### `alarms`
 
@@ -97,14 +119,18 @@ a document is replaced, and to keep popups opened by a session tab inside that s
 
 ### `identity`
 
-Optional; never requested at install. When several Chrome profiles are connected to one TabAgent bridge,
-the user can click "Use my Chrome account email" in the side panel so this profile is named by its
-signed-in account instead of a typed label. Only `chrome.identity.getProfileUserInfo` is used; no OAuth
-token is ever requested. "Stop using email" removes the permission again.
+Optional; never requested at install. Chrome asks for it when the user clicks Pair in the side panel
+(pairing goes ahead whether they allow or deny it), from a one-time "Name this profile by its Google
+account email?" prompt (Allow / Not now; never shown again after Not now) for profiles paired earlier, or
+from the "Use my Chrome account email" button in Settings. It lets this profile be named by its signed-in
+account when several Chrome profiles connect to one TabAgent bridge; a label the user types still wins.
+Only `chrome.identity.getProfileUserInfo` is used; no OAuth token is ever requested. "Stop using email"
+removes the permission again.
 
 ### `identity.email`
 
-Optional, requested together with `identity` by the same side-panel click, because
+Optional, requested together with `identity` by the same side-panel click (Pair, Allow or the Settings
+button), because
 `getProfileUserInfo` returns the email only with it. The email is sent to the local bridge as the
 profile's display name and stored in the bridge's config on the same machine; it never leaves it.
 

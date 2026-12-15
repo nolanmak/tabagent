@@ -117,6 +117,9 @@ export async function authServer(opts: { https?: { names: string[] }; password?:
     setCode: (c: string) => {
       state.code = c;
     },
-    close: () => new Promise<void>((r) => server.close(() => r())),
+    close: () => new Promise<void>((r) => {
+      server.close(() => r());
+      server.closeAllConnections();
+    }),
   };
 }

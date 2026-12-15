@@ -40,7 +40,8 @@
         "chunks": { "type": "integer", "minimum": 0 },
         "events": { "type": "integer", "minimum": 0 },
         "bytes": { "type": "integer", "minimum": 0, "description": "Compressed bytes on disk." },
-        "capped": { "enum": ["size"], "description": "The recording reached its motion size cap (replay.motionMaxMB); later motion was not kept." }
+        "capped": { "enum": ["size"], "description": "The recording reached its motion size cap (replay.motionMaxMB); later motion was not kept." },
+        "sheetsSkipped": { "type": "integer", "minimum": 0, "description": "Stylesheets whose text was over the size caps (2 MB a sheet, 8 MB a recording): they replay as links, unstyled unless page resources are on." }
       }
     }
   }

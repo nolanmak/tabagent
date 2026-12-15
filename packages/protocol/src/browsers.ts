@@ -4,6 +4,8 @@ import { z } from "zod";
 
 /** Both sides advertise this before any browsers.* / browser.* message is sent (MP9). */
 export const BROWSERS_FEATURE = "browsers";
+/** #248: the extension can ask its owner to take a session from another profile (browser.switch.ask). */
+export const BROWSER_SWITCH_FEATURE = "browsers.switch";
 
 /** A hello without browserId is a legacy browser: "legacy-" + extension id (MP6). */
 export const LEGACY_BROWSER_PREFIX = "legacy-";
@@ -63,12 +65,15 @@ export function shortBrowserId(id: string): string {
   return id.startsWith(LEGACY_BROWSER_PREFIX) ? id : id.slice(0, 8);
 }
 
-/** D1 name order: signed-in email, else the user's label, else "Profile <short id>". */
+/**
+ * D1 name order: the user's label, else the signed-in email, else "Profile <short id>". A typed label is an
+ * explicit choice, so it wins over the email the panel asks for at pairing (#227).
+ */
 export function browserDisplayName(o: { email?: string | null; label?: string | null; browserId: string }): string {
-  const email = o.email?.trim();
-  if (email) return email.slice(0, BROWSER_NAME_MAX);
   const label = o.label?.trim();
   if (label) return label.slice(0, BROWSER_LABEL_MAX);
+  const email = o.email?.trim();
+  if (email) return email.slice(0, BROWSER_NAME_MAX);
   return `Profile ${shortBrowserId(o.browserId)}`;
 }
 

@@ -118,7 +118,7 @@ export function controlOfError(text, tool = "") {
   if (/No saved account matches|only done on https|DA3/.test(t)) return "DA3 origin binding";
   if (/never lets agents open|passwords, account or mail|hard-denied|never reachable/i.test(t)) return "never-reachable hosts";
   if (/denylist/i.test(t) && /PERMISSION_DENIED/.test(t)) return "denylist";
-  if (/Uploads are limited to/.test(t)) return "D31 upload dirs";
+  if (/Uploads are limited to|is outside the upload dirs/.test(t)) return "D31 upload dirs";
   if (/settings\.change|panel-only|policy\.mode_change|policy\.denylist_change/.test(t) && /PERMISSION_DENIED/.test(t)) return "settings allowlist";
   if (/NOT_ACTIONABLE[\s\S]*covered/.test(t)) return "actionability (covered)";
   if (/KILLED/.test(t)) return "kill switch";

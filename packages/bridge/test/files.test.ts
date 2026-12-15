@@ -57,6 +57,29 @@ describe("upload paths (D31)", () => {
     expect(code(() => resolveUploads(["../outside/secret.txt"], [up]))).toBe("PERMISSION_DENIED");
     expect(code(() => resolveUploads([join(up, "link.txt")], [up]))).toBe("PERMISSION_DENIED");
   });
+  it("the outside-dir error names the file, the allowed dirs and the exact fix (#230)", () => {
+    const { up, out } = dirs();
+    const other = join(up, "..", "more");
+    let e: TabAgentError | undefined;
+    try {
+      resolveUploads([join(out, "secret.txt")], [up, other]);
+    } catch (x) {
+      e = x as TabAgentError;
+    }
+    expect(e?.code).toBe("PERMISSION_DENIED");
+    const text = `${e!.message}\n${e!.hint}`;
+    expect(e!.message).toContain(join(out, "secret.txt"));
+    expect(e!.message).toContain(`${up}, ${other}`);
+    expect(text).toContain(`copy the file into ${up}`);
+    expect(text).toContain(`tabagent config add-upload-dir ${out}`);
+    try {
+      resolveUploads([join(out, "secret.txt")], []);
+    } catch (x) {
+      e = x as TabAgentError;
+    }
+    expect(e!.message).toContain("(none configured)");
+    expect(`${e!.message}\n${e!.hint}`).toContain(`tabagent config add-upload-dir ${out}`);
+  });
   it("non-existent -> NOT_FOUND; a directory -> BAD_REQUEST; no dirs -> PERMISSION_DENIED", () => {
     const { up } = dirs();
     expect(code(() => resolveUploads([join(up, "missing.txt")], [up]))).toBe("NOT_FOUND");
@@ -197,5 +220,22 @@ describe("downloads.read through the bridge (#11)", () => {
     const tooBig = await rest(r.base, "/v1/downloads.read", r.cfg.secret, { id: 8 }, sess);
     expect(tooBig.status).toBe(413);
     expect(tooBig.body.error.code).toBe("TOO_LARGE");
+  });
+
+  it("a download from downloads.start is readable by the session that started it (#233)", async () => {
+    const r = await startDaemon();
+    daemons.push(r.d);
+    const { root } = dirs();
+    const file = join(root, "statement.pdf");
+    writeFileSync(file, "%PDF-1.4\n");
+    const e = await pairedExt(r.d);
+    e.onCommand = (c) => {
+      if (c.tool === "downloads.start") return okEnvelope({ id: 9, filename: file, state: "complete", mime: "application/pdf", bytes: 9 }, c.tool);
+      if (c.tool === "downloads.read") return okEnvelope({ __bridgeRead: { id: 9, path: file, mime: "application/pdf" } }, c.tool);
+    };
+    const sess = { "x-tabagent-session": "a" };
+    await rest(r.base, "/v1/downloads.start", r.cfg.secret, {}, sess);
+    expect((await rest(r.base, "/v1/downloads.read", r.cfg.secret, { id: 9 }, sess)).body.ok).toBe(true);
+    expect((await rest(r.base, "/v1/downloads.read", r.cfg.secret, { id: 9 }, { "x-tabagent-session": "b" })).body.error.code).toBe("NOT_FOUND");
   });
 });

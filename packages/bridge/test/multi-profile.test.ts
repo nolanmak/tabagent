@@ -348,6 +348,186 @@ describe("legacy and duplicates (MP6, MP7)", () => {
   });
 });
 
+describe("legacy profile upgraded in place (MP6a, #239)", () => {
+  const LEGACY = `legacy-${EXT_ID}`;
+  const auditLines = (home: string) => readFileSync(join(home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  async function until(fn: () => boolean, ms = 3000) {
+    const end = Date.now() + ms;
+    while (!fn()) {
+      if (Date.now() > end) throw new Error("condition not met");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  /** A session bound to the legacy browser, which then goes away (the profile reloads with the new build). */
+  async function boundToLegacy(d: Daemon, base: string, secret: string) {
+    const legacy = new FakeExt(d.port);
+    expect((await legacy.hello({ pairCode: d.newPairCode(), features: ["files.resolve"] })).type).toBe("welcome");
+    serve(legacy, "legacy");
+    expect((await call(base, secret, "page.markdown", {}, "A", { "x-tabagent-browser": LEGACY })).body.result.from).toBe("legacy");
+    legacy.close();
+    await until(() => d.browserList().find((b) => b.id === LEGACY)?.connected === false);
+  }
+
+  it("rebinds to the one browser that connected since the legacy one dropped", async () => {
+    const { d, base, cfg, home } = await boot({ extWaitMs: 200 });
+    // Connected before the drop: not a candidate.
+    serve(await browser(d, HOME, "home"), "home");
+    await boundToLegacy(d, base, cfg.secret);
+    serve(await browser(d, WORK, "me@example.com"), "work");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+    expect((await call(base, cfg.secret, "browsers", {}, "A")).body.result.bound).toBe(WORK);
+    const ev = auditLines(home).find((l) => l.event === "browser.rebind");
+    expect(ev?.data).toMatchObject({ from: LEGACY, to: WORK, toName: "me@example.com", sessions: 1, why: "only" });
+  });
+
+  it("several new browsers and no default: stays bound, and the error names them and the fix", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 200 });
+    await boundToLegacy(d, base, cfg.secret);
+    serve(await browser(d, WORK, "work"), "work");
+    serve(await browser(d, HOME, "home"), "home");
+    const r = await call(base, cfg.secret, "page.markdown", {}, "A");
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error.code).toBe("NO_EXTENSION");
+    expect(r.body.error.message).toContain('"work"');
+    expect(r.body.error.message).toContain('"home"');
+    expect(r.body.error.hint).toContain("tabagent profiles default <name>");
+    expect(r.body.error.hint).toMatch(/reconnect/i);
+    expect((await call(base, cfg.secret, "browsers", {}, "A")).body.result.bound).toBe(LEGACY);
+    // The owner picks the default: the session moves there on its next call.
+    d.setDefaultBrowser("home");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("home");
+  });
+
+  it("an owner default that is connected settles it when several connected", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 200 });
+    await boundToLegacy(d, base, cfg.secret);
+    serve(await browser(d, WORK, "work"), "work");
+    serve(await browser(d, HOME, "home"), "home");
+    d.setDefaultBrowser("work");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+  });
+
+  it("the legacy extension coming back (still the old build) keeps its sessions", async () => {
+    const { d, base, cfg } = await boot({ extWaitMs: 200 });
+    await boundToLegacy(d, base, cfg.secret);
+    const again = new FakeExt(d.port);
+    expect((await again.hello({ secret: d.cfg.secret, features: ["files.resolve"] })).type).toBe("welcome");
+    serve(again, "legacy-again");
+    serve(await browser(d, WORK, "work"), "work");
+    expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("legacy-again");
+  });
+
+  it("a legacy entry disconnected for longer than the limit leaves the list, unless a session is bound to it", async () => {
+    const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyStaleMs: 50 });
+    await boundToLegacy(d, base, cfg.secret);
+    await new Promise((r) => setTimeout(r, 80));
+    // Session A still points at it: still listed, so its error and the browsers tool make sense.
+    expect(d.browserList().some((b) => b.id === LEGACY)).toBe(true);
+    serve(await browser(d, WORK, "work"), "work");
+    await call(base, cfg.secret, "page.markdown", {}, "A"); // rebinds A to work
+    expect(d.browserList().map((b) => b.id)).toEqual([WORK]);
+    expect((await rest(base, "/v1/status", cfg.secret)).body.browsers.map((b: any) => b.id)).toEqual([WORK]);
+    expect((await call(base, cfg.secret, "browsers", {}, "B")).body.result.browsers.map((b: any) => b.id)).toEqual([WORK]);
+    // The audit keeps it.
+    expect(auditLines(home).some((l) => l.event === "browser.disconnected" && l.data.browserId === LEGACY)).toBe(true);
+  });
+
+  describe("eager move (#241)", () => {
+    const SETTLE = 40;
+    const settle = () => new Promise((r) => setTimeout(r, SETTLE * 3));
+    const boundOf = async (base: string, secret: string, sid: string) => (await call(base, secret, "browsers", {}, sid)).body.result.bound;
+    const rebinds = (home: string) => auditLines(home).filter((l) => l.event === "browser.rebind");
+
+    it("one profile connects after the legacy one dropped: its sessions move without a call, audited and pushed", async () => {
+      const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyRebindSettleMs: SETTLE, legacyStaleMs: 20 });
+      await boundToLegacy(d, base, cfg.secret);
+      await new Promise((r) => setTimeout(r, 40)); // the legacy entry is stale, but session A keeps it listed
+      const work = await browser(d, WORK, "me@example.com");
+      serve(work, "work");
+      await until(() => rebinds(home).length > 0);
+      // The browsers tool reads the binding without routing a call: the move already happened.
+      expect(await boundOf(base, cfg.secret, "A")).toBe(WORK);
+      expect(rebinds(home)[0].data).toMatchObject({ from: LEGACY, to: WORK, toName: "me@example.com", sessions: 1, why: "only", trigger: "connect" });
+      // The side panel got a fresh list without the dead "Chrome" entry.
+      await until(() => {
+        const lists = work.msgs.filter((m) => m.type === "browsers.list");
+        return lists.length > 0 && !lists[lists.length - 1].browsers.some((b: any) => b.id === LEGACY);
+      });
+      expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+    });
+
+    it("two profiles come back at once: no guess, the next call still fails with the fix", async () => {
+      const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyRebindSettleMs: SETTLE });
+      await boundToLegacy(d, base, cfg.secret);
+      serve(await browser(d, WORK, "work"), "work");
+      serve(await browser(d, HOME, "home"), "home");
+      await settle();
+      expect(await boundOf(base, cfg.secret, "A")).toBe(LEGACY);
+      expect(rebinds(home)).toHaveLength(0);
+      const r = await call(base, cfg.secret, "page.markdown", {}, "A");
+      expect(r.body.error.code).toBe("NO_EXTENSION");
+      expect(r.body.error.hint).toContain("tabagent profiles default <name>");
+    });
+
+    it("setting the default settles it at once", async () => {
+      const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyRebindSettleMs: SETTLE });
+      await boundToLegacy(d, base, cfg.secret);
+      serve(await browser(d, WORK, "work"), "work");
+      serve(await browser(d, HOME, "home"), "home");
+      await settle();
+      d.setDefaultBrowser("home");
+      expect(await boundOf(base, cfg.secret, "A")).toBe(HOME);
+      expect(rebinds(home)).toHaveLength(1);
+      expect(rebinds(home)[0].data).toMatchObject({ from: LEGACY, to: HOME, toName: "home", sessions: 1, why: "default", trigger: "default" });
+    });
+
+    it("moves once: later connects, default changes and calls do not move or audit again", async () => {
+      const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyRebindSettleMs: SETTLE });
+      await boundToLegacy(d, base, cfg.secret);
+      serve(await browser(d, WORK, "work"), "work");
+      await until(() => rebinds(home).length > 0);
+      serve(await browser(d, HOME, "home"), "home");
+      await settle();
+      d.setDefaultBrowser("home");
+      expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+      expect(await boundOf(base, cfg.secret, "A")).toBe(WORK);
+      expect(rebinds(home)).toHaveLength(1);
+    });
+
+    it("a call waiting while an eager move happens routes to the session's new binding", async () => {
+      const { d, base, cfg } = await boot({ extWaitMs: 400, legacyRebindSettleMs: SETTLE });
+      await boundToLegacy(d, base, cfg.secret);
+      serve(await browser(d, WORK, "work"), "work");
+      serve(await browser(d, HOME, "home"), "home");
+      await settle();
+      const pending = call(base, cfg.secret, "page.markdown", {}, "A");
+      await new Promise((r) => setTimeout(r, 100));
+      d.setDefaultBrowser("home"); // moves A to home now
+      d.setDefaultBrowser("work"); // A is no longer legacy-bound: stays on home
+      expect((await pending).body.result.from).toBe("home");
+      expect(await boundOf(base, cfg.secret, "A")).toBe(HOME);
+    });
+
+    it("a session moved by its own call first is not moved or audited again by the eager pass", async () => {
+      const { d, base, cfg, home } = await boot({ extWaitMs: 200, legacyRebindSettleMs: SETTLE });
+      await boundToLegacy(d, base, cfg.secret);
+      serve(await browser(d, WORK, "work"), "work");
+      expect((await call(base, cfg.secret, "page.markdown", {}, "A")).body.result.from).toBe("work");
+      await settle();
+      expect(rebinds(home)).toHaveLength(1);
+      expect(rebinds(home)[0].data.trigger).toBe("call");
+    });
+  });
+
+  it("a recently disconnected legacy entry is still listed (default limit)", async () => {
+    const { d } = await boot();
+    const legacy = await pairedExt(d);
+    legacy.close();
+    await until(() => d.browserList().find((b) => b.id === LEGACY)?.connected === false);
+    expect(d.browserList().some((b) => b.id === LEGACY)).toBe(true);
+  });
+});
+
 describe("per-browser state", () => {
   it("prompts from two browsers merge; an answer reaches only the owner; one leaving clears only its prompts", async () => {
     const { d } = await boot();
@@ -377,6 +557,21 @@ describe("per-browser state", () => {
     const rec = lines.find((l) => l.tool === "tabs");
     expect(rec).toMatchObject({ browserId: WORK, browserName: "work" });
     expect(lines.some((l) => l.event === "browser.connected" && l.data.browserId === WORK)).toBe(true);
+  });
+
+  it("site.clear_data is audited with its site and types, the session and the browser (#249)", async () => {
+    const { d, base, cfg, home } = await boot();
+    const e = await browser(d, WORK, "work");
+    e.onCommand = (cmd) => {
+      const result = cmd.tool === "site.clear_data" ? { site: "example.com", types: ["cookies"], cookies: 2, origins: 4, reloaded: 1 } : { tabs: [], tabId: 7, url: "https://app.example.com/" };
+      const params = cmd.tool === "site.clear_data" ? { types: ["cookies"], site: "example.com" } : {};
+      e.send({ type: "result", id: cmd.id, ...okEnvelope(result, cmd.tool), audit: { tool: cmd.tool, origin: "https://app.example.com", params, outcome: "ok", resultSummary: { bytes: 1, sha256: "x" } } });
+      return undefined;
+    };
+    await call(base, cfg.secret, "tabs", { action: "new", profile: "work" }, "S");
+    expect((await call(base, cfg.secret, "site.clear_data", { types: ["cookies"] }, "S")).body.ok).toBe(true);
+    const lines = readFileSync(join(home, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.find((l) => l.tool === "site.clear_data")).toMatchObject({ session: expect.stringMatching(/:S$/), browserId: WORK, browserName: "work", params: { site: "example.com", types: ["cookies"] }, outcome: "ok" });
   });
 
   it("session names go to every browser that asked for them (one at its welcome, then each broadcast)", async () => {

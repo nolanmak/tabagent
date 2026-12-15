@@ -271,6 +271,18 @@ describe("sign in without asking: authAuto (#131)", () => {
   it("never applies to a sign-up (#112), which asks every time", () => {
     expect(resolve(auto(), req({ sensitive: "g", signup: true }))).toMatchObject({ decision: "ask", category: "g" });
   });
+  it("YOLO skips confirmation only for disposable loopback HTTP signups", () => {
+    const url = "http://localhost:4310/signup";
+    const qa = req({ url, level: null, sensitive: "g", signup: true, localQaSignup: true });
+    expect(resolve(base({ yolo: true }), qa)).toMatchObject({ decision: "allow" });
+    expect(resolve(base({ sites: { "http://localhost:4310": { auth: true, authAuto: true } } }), qa)).toMatchObject({ decision: "ask", category: "g" });
+    expect(resolve(base({ yolo: true, denylist: ["localhost"] }), qa)).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true, sites: { "http://localhost:4310": { auth: false } } }), qa)).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true, sites: { "http://localhost:4310": { policy: "deny" } } }), qa)).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true }), { ...qa, url: "http://localhost.evil.test/signup" })).toMatchObject({ decision: "deny" });
+    expect(resolve(base({ yolo: true }), { ...qa, url: "https://localhost:4310/signup" })).toMatchObject({ decision: "deny" });
+    expect(resolve(auto({}, { yolo: true }), req({ sensitive: "g", signup: true }))).toMatchObject({ decision: "ask", category: "g" });
+  });
   it("an Always grant for that account still allows, without claiming authAuto", () => {
     expect(resolve(auto({ authAlways: ["code-source:sms"] }), req({ sensitive: "g", accountId: "code-source:sms" }))).toEqual({ decision: "allow", origin: A });
   });
@@ -387,5 +399,23 @@ describe("YOLO mode (allow every site without asking)", () => {
   it("effectiveLevel reports the token cap with source yolo", () => {
     expect(effectiveLevel(y(), { sessionId: "s1", cap: "act", sites: [], url: `${A}/` })).toMatchObject({ level: "act", source: expect.stringContaining("YOLO") });
     expect(effectiveLevel(y({ sites: { [A]: { policy: "deny" } } }), { sessionId: "s1", cap: "full", sites: [], url: `${A}/` })).toMatchObject({ level: "deny" });
+  });
+});
+
+describe("category s: moving a session into this Chrome profile (#248)", () => {
+  const sw = (over: Partial<PolicyState> = {}) => resolve(base(over), req({ url: "", level: null, sensitive: "s" }));
+  it("asks by default, even with developer mode on", () => {
+    expect(sw()).toMatchObject({ decision: "ask", kind: "sensitive", category: "s" });
+    expect(sw({ devAllowSensitive: true })).toMatchObject({ decision: "ask", category: "s" });
+  });
+  it("YOLO lets it through without asking", () => {
+    expect(sw({ yolo: true }).decision).toBe("allow");
+  });
+  it("the kill switch still wins", () => {
+    expect(sw({ yolo: true, paused: true })).toMatchObject({ decision: "deny", code: "KILLED" });
+  });
+  it("an Always answer is never stored", () => {
+    const st = base();
+    expect(applySensitiveAnswer(st, A, "s", "always")).toBe(st);
   });
 });

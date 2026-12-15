@@ -39,6 +39,11 @@ describe("claude-code adapter", () => {
     expect(c).toEqual({ mcpServers: { tabagent: { command: "/node", args: ["/cli.js", "mcp", "--profile", "core"], env: { TABAGENT_HOME: "/h" } } } });
   });
 
+  it("forwards the harness port and managed mode to the Claude MCP process", () => {
+    const config = mcpConfigFor({ cli: "/cli.js", profile: "core", tabagentHome: "/h", tabagentEnv: { TABAGENT_PORT: "3333", TABAGENT_E2E_MANAGED: "1" } });
+    expect(config.mcpServers.tabagent.env).toEqual({ TABAGENT_HOME: "/h", TABAGENT_PORT: "3333", TABAGENT_E2E_MANAGED: "1" });
+  });
+
   it("drops the calling session's Claude Code variables but keeps auth-related env", () => {
     const env = agentEnv({ CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", HOME: "/home/u", ANTHROPIC_API_KEY: "k", PATH: "/bin" });
     expect(env).toEqual({ HOME: "/home/u", ANTHROPIC_API_KEY: "k", PATH: "/bin" });
@@ -84,6 +89,11 @@ describe("codex adapter", () => {
     expect(args).toContain('developer_instructions="SKILL"');
     expect(flag(args, "-m")).toBe("gpt-x");
     expect(args[args.length - 1]).toBe("go");
+  });
+
+  it("forwards the harness port and managed mode to the Codex MCP process", () => {
+    const args = codexArgs({ prompt: "go", dir: "/d", cli: "/cli.js", profile: "core", tabagentHome: "/h", tabagentEnv: { TABAGENT_PORT: "3333", TABAGENT_E2E_MANAGED: "1" } });
+    expect(args).toContain('mcp_servers.tabagent.env={TABAGENT_HOME="/h",TABAGENT_PORT="3333",TABAGENT_E2E_MANAGED="1"}');
   });
 
   it("parses a recorded codex exec transcript", () => {

@@ -213,8 +213,8 @@ sandbox (D3). See [SECURITY.md](SECURITY.md).
   absent field means nothing happened.
 - **Error codes:** `REF_STALE, TAB_BUSY, PERMISSION_DENIED, PROMPT_TIMEOUT,
   TIMEOUT, NOT_ACTIONABLE, NOT_FOUND, BAD_REQUEST, UNAUTHORIZED, NO_EXTENSION,
-  VERSION_MISMATCH, KILLED, UNSUPPORTED, DEBUGGER_DETACHED, DIALOG_OPEN,
-  TOO_LARGE, INTERNAL`.
+  VERSION_MISMATCH, KILLED, UNSUPPORTED, DEBUGGER_DETACHED, FOREIGN_EXTENSION_FRAME, DIALOG_OPEN,
+  TOO_LARGE, CAPTCHA_UNSOLVED, RATE_LIMITED, INTERNAL`.
 - **Timeouts (D15).** Every waiting tool takes `timeout` (ms). Defaults 5000 for
   actions and `page.find`, 30000 for `nav.goto` and `nav.wait`; max 120000.
   Compound tools (`form.fill`, `extract.paginate`) apply it per step with a 120s
@@ -327,14 +327,14 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
 
 - **Profiles (D29).** `core` (13): `tabs`, `nav.goto`, `nav.wait`,
   `page.snapshot`, `page.screenshot`, `act.click`, `act.type`, `act.press`,
-  `act.select`, `form.fill`, `extract.table`, `page.markdown`, `dialog.handle`.
-  `forms` = core + `form.describe`, `form.submit`, `act.fill`, `act.check`,
-  `act.upload`. `data` = core + `page.text`, `page.find`, `extract.links`,
+  `act.select`, `form.fill`, `extract.table`, `page.markdown`, `dialog.handle`
+  (later also `task.start`, `task.end`, `browsers`, `act.upload` since #230, `downloads.start` since #233 and `site.clear_data` since #249).
+  `forms` = core + `form.describe`, `form.submit`, `act.fill`, `act.check`. `data` = core + `page.text`, `page.find`, `extract.links`,
   `extract.schema`, `extract.paginate`, `downloads.*`. `dev` = core +
   `js.eval`, `console.list`, `network.*`, `cookies.get`, `storage.get`.
   `full` = everything. Profiles combine (`--profile forms,data`); Streamable
   HTTP clients pass `?profile=`. REST and the CLI always expose every tool.
-- **Tool budget (#30).** `core` ≤ 2100 tokens (2000 until the multi-profile `browsers` tool) and `full` ≤ 8000 tokens of
+- **Tool budget (#30).** `core` ≤ 2350 tokens (2000 until the multi-profile `browsers` tool; 2100 until `act.upload` and `downloads.start` joined core so file transfer works in every client by default; 2200 until `site.clear_data` joined core so a stuck sign-in can be reset from any client, #249; 2300 until `browsers` gained the owner-approved profile switch, #248) and `full` ≤ 8000 tokens of
   `tools/list` JSON; `scripts/tool-budget.mjs` gates both in CI. The skill has a
   reported (not gated) 1500-token soft cap.
 - **`form.fill` (D34).** A key matching `^e\d+$` is a ref; anything else is a
@@ -351,7 +351,16 @@ extract, script (`js.eval`), dev (`console.list`, `network.*`), files
 - **Files (D31).** `uploadDirs` in `config.json` defaults to
   `~/.tabagent/uploads` only. Paths are `realpath`-resolved before the check,
   so symlinks and `..` cannot escape; the canonical path is what
-  `DOM.setFileInputFiles` receives. `downloads.*` cover only downloads started
+  `DOM.setFileInputFiles` receives. An outside path fails with
+  `PERMISSION_DENIED` naming the allowed dirs and the fix (copy the file into
+  the first dir, or `tabagent config add-upload-dir <its dir>`); every upload
+  still asks the user (category e). `act.upload` targets (#230): the ref
+  itself, a descendant file input, its `<label>`'s control, the only input in
+  the nearest ancestor within 6 levels below the body, the only input on the
+  page; else a click that opens a file chooser; else a real file drop
+  (`Input.dispatchDragEvent` dragEnter/dragOver/drop at the ref's centre),
+  which must change the page or a file input, or it fails `NOT_ACTIONABLE`.
+  The result reports `input` and `via`. `downloads.*` cover only downloads started
   by the session's own tabs; `downloads.read` reads only a path matching a
   download id the extension reported for that session, limit 5 MB
   (`TOO_LARGE`), text as UTF-8, binary as base64.

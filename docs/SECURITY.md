@@ -206,22 +206,64 @@ an agent did in a tab, including a tab that was never on screen (docs/specs/sess
 - **Replays can't run the page.** Motion plays inside an iframe sandboxed without `allow-scripts`, whose
   srcdoc carries a CSP with `script-src 'none'`, `connect-src 'none'`, `frame-src 'none'`, `form-action
   'none'` and `base-uri 'none'`; the iframe can't be clicked or focused, and the player sanitises every attribute
-  and text from the file again. By default a replay loads nothing over the network: the player removes every
-  network URL from the rebuilt page (attributes, inline styles, `<style>` text) and the CSP allows only inline
-  styles and `data:` images. "Page images and styles" in the Replay page turns on loading images, styles and fonts from the
-  recorded site (without query strings, with no referrer) for that one recording; it sends your cookies for
-  that site, and a hostile page could have planted URLs (beacons, path-only GET actions) that fire on every
-  watch, so turn it on only for recordings you trust. The standalone player's `resources` option is false by
-  default for the same reason.
+  and text from the file again. Styles, images and fonts are captured at record time (#246): stylesheet text
+  from the CSSOM or the debugger, images and fonts from the browser's cache (only those the recorded content
+  refers to, so nothing inside a masked element), and replayed inline as `<style>` text and `data:` URLs.
+  "Page images and styles" in the Replay page is **on by default** (the standalone player's `resources` option
+  defaults to true): anything that wasn't captured (too big, evicted from the cache, older recordings) loads from
+  the recorded site by its URL, without query strings, with no referrer. **Accepted risk (owner's decision, #246):**
+  that sends your cookies for that site, and a hostile recorded page could have planted URLs (beacons,
+  path-only GET actions) that your browser requests when you watch it. Script, connections, frames, forms and
+  `<base>` stay blocked either way. Turn the toggle off (remembered per recording) or pass `resources: false`
+  for a recording you don't trust: the player then removes every network URL from the rebuilt page and the CSP
+  allows only inline styles and `data:` images, while the captured styles, images and fonts still show.
 - **Live view is different.** The chat page's live view (#164) streams a screencast to the chat page only:
   its frames never go to the bridge, storage, logs or the audit, and it is not masked because nothing is
   kept. Recording is a separate path with its own consent, and its pictures are masked because they are
-  kept.
+  kept. Live view outside the browser (#218, below) leaves the extension, so it is masked like recordings.
 
 **What masking does not cover.** It covers fields, not text: a page that prints a secret as ordinary text
 (an account number in a paragraph, a code in a heading) is recorded as shown, unless the page marks it
 `data-tabagent-mask`; the same goes for text in motion recordings. Canvas and video content is not inspected. A field that a script moves away and back between the two box reads around a capture can show unmasked in that frame. Use the denylist for sites
 you never want in a recording.
+
+### Live view outside the browser (opt-in, #218)
+
+The bridge can stream an agent's tab to viewers outside the browser (a terminal, the Jarvis dashboard, a
+Discord status) at `GET /v1/live` (docs/live-view.md, docs/specs/live-view.md). Unlike the chat page's
+screencast (#164), these frames leave the extension, so they follow the recording rules.
+
+- **Off by default, never turned on by an agent.** `tabagent config live.enabled on` or Settings → "Allow
+  live view outside the browser" (which writes the bridge config over the paired socket, like Gmail's
+  toggle). `settings.change` refuses `live`, `liveEnabled`, `live.enabled`, `live.fps` and `live.allowGmail`, so
+  no agent can turn it on or raise the rate (1-5 fps, default 2). While off, `/v1/live` answers 403 with a hint.
+- **Who may watch what (S5).** A client may watch its own sessions. Other clients' sessions, and
+  `follow=active` across them, need a viewer-capable token: the bridge secret (your CLI), or a token made with
+  `tabagent token create <name> --viewer`. Agent tokens are not viewer-capable. Tokens are read from the
+  `Authorization` header only, never the query string; the routes keep the Host and Origin checks of the
+  rest of `/v1` and send no CORS headers, so a web page can't read a stream. Viewers are limited to 4 per
+  session and 8 in total (429).
+- **No unmasked frame, ever (S1).** The extension captures only while someone watches (nothing runs with no
+  viewer), with the recorder's capture: the same fields are covered before the picture is encoded. After each
+  capture the tab's URL is checked again, and a page that became denylisted, a vault or mail page, or a
+  browser page is replaced by a grey placeholder. If masks can't be read, the viewer gets a status with no
+  image. There is no fallback to an unmasked screencast. A command running in the session or an open dialog
+  skips that capture.
+- **What never goes live (S4).** Denylisted sites, password-manager hosts, Google passwords and account pages,
+  browser pages and the Chrome Web Store show a placeholder with the origin only. Gmail is a placeholder unless
+  both "Allow agents in Gmail" and `live.allowGmail` are on; that check runs in the extension at capture time.
+- **Captions (S2) and steps (S3).** Frames carry the origin, a path without query or fragment (id- or
+  token-like segments and segments over 24 characters become `…`, at most 80 characters) and a title of at most
+  80 characters; placeholder pages carry neither. Steps carry the tool name, the action kind (`click`, `type`,
+  …), the outcome and the error code: never parameters, refs, typed text or labels. The bridge re-applies the
+  caption rules to what it relays.
+- **Nothing kept.** Frames are never audited, logged or written to disk; each viewer holds at most the
+  newest unsent frame. The audit log has `live.view.started` / `live.view.stopped` (`viewer`, `client`,
+  `sessionId`, `runId`) and `live.toggled`. The side panel shows "Live: N viewers" on a watched session's row.
+- **Accepted risks.** Anyone holding the bridge secret or a viewer token can watch every agent tab while live
+  view is on; treat a viewer token like the secret. An agent with shell access as you can run
+  `tabagent config live.enabled on`. Text a page prints as ordinary text (not in a field) is shown, as in
+  recordings.
 
 ## Untrusted page content: wrapping is a label, not a guarantee (D21)
 
@@ -251,10 +293,10 @@ by *effect*, so there is no side door through a different tool:
 | | Effect | Paths gated |
 |---|---|---|
 | a | Submitting a form that has password, card or SSN-like fields | `form.submit`, `act.press` of any key that resolves to Enter (Enter, Return, with modifiers) inside the form, `act.type` text containing a newline, `act.click` on its submit control; in any frame |
-| b | Clicks that look like purchase, delete, send or transfer | `act.click` on a matching accessible name |
+| b | Clicks that look like purchase, delete, send or transfer, and deleting a site's data | `act.click` on a matching accessible name; `site.clear_data` (always) |
 | c | Arbitrary JavaScript | `js.eval`, `nav.wait` with `for: fn` (both need `full` on the site) |
 | d | Credential reads | `cookies.get`, `storage.get`, `network.get` (`network.list` never returns header values) |
-| e | Local file transfer | `act.upload`, `downloads.read` |
+| e | Local file transfer | `act.upload`, `downloads.read`, `downloads.start` |
 | f | Taking over one of your tabs | `tabs attach` (always asks, cannot be pre-approved; see "Send to agent" below for the one user-initiated exception) |
 
 **Send to agent shares a tab without the f prompt.** When *you* send a message from the side panel
@@ -268,6 +310,16 @@ caller for the grant. The tab is not shared when another agent owns it or it is 
 gets only the title and link, and the panel shows "tab not shared: <code>". If the message expires
 before the agent picks it up, the tab is ungrouped and left open. The grant is the attach only: the
 site policy prompt, token scope and every gate above still apply on the agent's first action.
+
+**Clearing a site's data (#249).** `site.clear_data` deletes one site's cookies and storage (its
+registrable domain and every subdomain, http and https), which signs you out there. It is category b
+on every call, so the prompt reads "clear cookies and site data for example.com: you'll be signed out
+there"; YOLO (or a b pre-approval for that origin) skips the prompt. Before any prompt, YOLO or not,
+it refuses browser and extension pages, a shared suffix such as `github.io`, and any site that holds a
+password-manager host, a password, account or mail host (so `www.google.com`, which shares cookies with
+`passwords.google.com`, is refused), or a denylisted host. The user can remove a denylist entry to allow
+it; the other lists are built in. Every call is audited with the site and the types cleared, plus the
+session and browser. It needs the `browsingData` permission and uses `chrome.cookies` for cookies.
 
 Categories a–e can be pre-approved per origin; f always asks. Choosing `full` for a site in the side
 panel (adding it or changing its row) also turns on sign-in, sign-in without asking (below) and
@@ -327,7 +379,12 @@ built-in lists, and the gate re-checks the host every time, so adding a site to 
 stops it at once. Banks are on the seeded denylist, so they cannot have it until the user removes the
 bank from the denylist (#100); after that a bank can have it like any other site, and that is where the
 payment warning matters most. A code consent that `authAuto` allowed is not cached, so turning it off also
-applies at once. Sign-ups (`auth.signup`) still ask every time. YOLO does not turn it on.
+applies at once. Bitwarden sign-ups (`auth.signup`) still ask every time. YOLO does not turn on the saved-credential setting.
+
+Local QA sign-up (`auth.signup` with `localQa: true`) accepts a test email or username on
+HTTP `localhost`, `127.0.0.1`, or `[::1]`. Each call generates a disposable password in the
+extension and discards it after filling. An explicit site denial or denylist entry still applies.
+The sign-up asks for approval outside YOLO mode and runs unattended in YOLO mode.
 
 ### Google sign-in (#79)
 
@@ -346,7 +403,10 @@ access without typing a secret.
 Agents cannot write extension settings. Two `full`-level tools let a caller *request* a change, and
 the extension applies it only after the user approves a visible prompt in the side panel:
 
-- `policy.denylist_change`: an exact add/remove list of host globs.
+- `policy.denylist_change` shows the net add/remove diff for the affected host globs and the stated
+  reason. The extension applies the whole diff after one approval from its UI and rejects the request
+  if the denylist changed in the meantime. The result lists the applied changes. The audit log
+  records the request ID, caller, session, redacted reason, diff and decision.
 - `policy.site_change`: one exact origin and the sign-in (`auth`), sign-in without asking
   (`authAuto`), site policy and lite-mode values to set. The prompt shows the origin, each change
   (with the payment warning for `authAuto`) and the agent's reason.
@@ -399,7 +459,7 @@ field from an allowlist: it never returns the pairing secret, bridge tokens or s
 token, and each call is in the audit log. Anything else is refused with a pointer: YOLO and
 `devAllowSensitive` go through `policy.mode_change` (#109), and the denylist and sites through the
 other approval-gated policy tools above. Session recording is refused with a pointer to the side panel
-(#171), and so is "Allow agents in Gmail" (`allowGmail`, #188). `settings.get` reports `allowGmail`
+(#171), and so is "Allow agents in Gmail" (`allowGmail`, #188) and live view outside the browser (#218). `settings.get` reports `allowGmail`
 read-only, and `vaultDenyHosts` as it applies right now.
 
 ### Never reachable

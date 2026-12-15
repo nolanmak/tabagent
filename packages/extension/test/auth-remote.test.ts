@@ -208,6 +208,51 @@ describe("remote handoffs: input only to the one handed-off tab", () => {
     expect(detaches).toBe(0);
   });
 
+  it("shares a pending attachment and detaches it when the handoff closes", async () => {
+    const t = fake();
+    const attach = t.deps.attach;
+    let finishAttach!: () => void;
+    const pending = new Promise<void>((resolve) => { finishAttach = resolve; });
+    let attaches = 0;
+    t.deps.attach = async (tabId) => {
+      attaches++;
+      await pending;
+      await attach(tabId);
+    };
+    await t.open(7, "h7");
+    t.r.onMessage({ type: "handoff.frame", id: "frame", handoffId: "h7" });
+    t.r.onMessage({ type: "handoff.input", id: "input", handoffId: "h7", input: { kind: "text", text: "x" } });
+    const closed = t.r.close("h7", "cancel");
+    finishAttach();
+    await closed;
+    await t.tick();
+
+    expect(attaches).toBe(1);
+    expect(t.attached.size).toBe(0);
+    expect(t.cdp).toEqual([]);
+    for (const id of ["frame", "input"]) {
+      expect(t.sent.find((m) => m.id === id)).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    }
+  });
+
+  it("does not deliver a screenshot that finishes after the handoff closes", async () => {
+    const t = fake();
+    const cdp = t.deps.cdp;
+    let finishScreenshot!: (value: { data: string }) => void;
+    const screenshot = new Promise<{ data: string }>((resolve) => { finishScreenshot = resolve; });
+    t.deps.cdp = (tabId, method, params) => method === "Page.captureScreenshot" ? screenshot : cdp(tabId, method, params);
+    await t.open(7, "h7");
+    t.r.onMessage({ type: "handoff.frame", id: "frame", handoffId: "h7" });
+    await t.tick();
+    await t.r.close("h7", "done");
+    finishScreenshot({ data: "SU1H" });
+    await t.tick();
+
+    const result = t.sent.find((m) => m.id === "frame");
+    expect(result).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(result).not.toHaveProperty("dataBase64");
+  });
+
   it("a CDP failure re-attaches on the next request", async () => {
     const t = fake();
     await t.open(7, "h7");

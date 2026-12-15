@@ -453,13 +453,78 @@ describe("policy.site_change through the router (#104)", () => {
     expect(w.authorize).not.toHaveBeenCalled();
   });
 
-  it("policy.denylist_change still gets its snapshot", async () => {
-    const policySnapshot = vi.fn(async () => "deny-snap");
-    const handler = vi.fn(async (c: any) => ({ status: "applied", denylist: [], applied: [], s: c.policySnapshot }));
-    const w = world({ handler: () => handler, policySnapshot, authorize: vi.fn(async () => {}) });
-    await w.router.handle(cmd("policy.denylist_change", { changes: [{ op: "add", glob: "x.example" }], reason: "r" }));
-    expect(policySnapshot).toHaveBeenCalledWith("policy.denylist_change", expect.objectContaining({ reason: "r" }));
-    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ policySnapshot: "deny-snap" }));
+});
+
+describe("policy.denylist_change through the router", () => {
+  const changes = [{ op: "add" as const, glob: "x.example" }];
+  const reason = "Review " + "a".repeat(450);
+  const request = cmd("policy.denylist_change", { changes: [{ op: "add", glob: " X.example " }, ...changes], reason });
+  const review = { revision: 1, changes };
+  const auditFields = { requestId: "c1", promptId: "p1", persistedApproval: false };
+
+  it("shows the prepared diff and full reason, and records the exact one-time decision", async () => {
+    const handler = vi.fn(async () => ({ status: "applied", changes }));
+    const authorize = vi.fn(async (r: AuthorizeRequest) => r.onDecision?.("p1", "once"));
+    const policySnapshot = vi.fn(async () => review);
+    const w = world({ handler: () => handler, policySnapshot, authorize });
+    const result = await w.router.handle(request);
+    expect(policySnapshot).toHaveBeenCalledWith(request.tool, { changes, reason });
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining({
+      level: "full",
+      sensitive: "p",
+      summary: "change denylist: add x.example",
+      reasons: expect.arrayContaining(["Before (affected entries): none", "After (affected entries): x.example", `Reason: ${reason}`]),
+    }));
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ denylistReview: review }));
+    expect(result).toMatchObject({
+      ok: true,
+      result: { status: "applied", changes },
+      audit: { params: { reason, changes }, denylistChange: { ...auditFields, decision: "approve_once" } },
+    });
+  });
+
+  it.each([["deny", "PERMISSION_DENIED", "denied"], ["timeout", "PROMPT_TIMEOUT", "expired"]] as const)(
+    "records %s without calling the writer or logging credentials", async (answer, code, decision) => {
+      const handler = vi.fn();
+      const w = world({
+        handler: () => handler,
+        policySnapshot: async () => review,
+        authorize: async (r) => {
+          r.onDecision?.("p1", answer);
+          throw new RouterError(code, "Prompt ended");
+        },
+      });
+      const result = await w.router.handle(cmd(request.tool, { changes, reason: "password=fixture-secret" }));
+      expect(handler).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        error: { code },
+        audit: { params: { reason: "••••", changes }, denylistChange: { ...auditFields, decision } },
+      });
+    },
+  );
+
+  it.each(["read", "act"] as const)("refuses %s tokens before a prompt", async (cap) => {
+    const handler = vi.fn();
+    const w = world({ handler: () => handler, policySnapshot: async () => review });
+    const result = await w.router.handle({ ...request, session: { ...request.session, cap } });
+    expect(result.error?.message).toContain(`token is limited to "${cap}"`);
+    expect(result.audit.denylistChange?.decision).toBe("not_asked");
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("rejects a wildcard-all and a net no-op before a prompt", async () => {
+    const authorize = vi.fn();
+    const w = world({ authorize, policySnapshot: async () => ({ ...review, changes: [] }) });
+    expect((await w.router.handle(cmd(request.tool, { changes: [{ op: "add", glob: "*" }], reason }))).error?.code).toBe("BAD_REQUEST");
+    expect((await w.router.handle(request)).error?.message).toContain("Nothing to change");
+    expect(authorize).not.toHaveBeenCalled();
+  });
+
+  it("requires evidence of a one-time decision even after the authorization gate returns", async () => {
+    const handler = vi.fn();
+    const w = world({ handler: () => handler, authorize: async () => {}, policySnapshot: async () => review });
+    expect((await w.router.handle(request)).error?.code).toBe("PERMISSION_DENIED");
+    expect(handler).not.toHaveBeenCalled();
   });
 });
 

@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import {
   AGENTS_FEATURE,
   APPROVALS_FEATURE,
+  EXTENSION_RELOAD_FEATURE,
   authExtraTimeout,
   captchaExtraTimeout,
   defaultTimeout,
@@ -47,6 +48,14 @@ import {
   RECORDING_READ_FEATURE,
   GMAIL_FEATURE,
   GmailSetSchema,
+  LIVE_FEATURE,
+  LIVE_FORMATS,
+  LiveFrameSchema,
+  LiveSetSchema,
+  LiveStatusSchema,
+  LiveStepSchema,
+  RUN_ID,
+  type LiveFormat,
   RecordingStartSchema,
   RecordingStepSchema,
   RecordingStopSchema,
@@ -55,6 +64,9 @@ import {
   type RunTag,
   SESSION_NAMES_FEATURE,
   BROWSERS_FEATURE,
+  BROWSER_SWITCH_FEATURE,
+  BrowserSwitchAnswerSchema,
+  type BrowserSwitchAnswer,
   BrowsersSetDefaultSchema,
   BrowserUpdateSchema,
   LEGACY_BROWSER_NAME,
@@ -63,20 +75,22 @@ import {
   shortBrowserId,
   type BrowserInfo,
   type Hello,
+  INBOX_HEADERS,
 } from "@tabagent/protocol";
 import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
+import { parsePidChain } from "./agents/discovery";
 import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
+import { hideStaleLegacy, isLegacyBrowserId, LEGACY_REBIND_SETTLE_MS, legacyRebindTarget, legacyStuckError, type LegacyRebindTrigger } from "./legacyRebind";
 import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
 import { join } from "node:path";
 import { onRecordingUploadMessage } from "./recordings/ext-op";
-import { uploadRecording } from "./recordings/s3";
+import { awsRunner, uploadRecording } from "./recordings/s3";
 import { findRecordingDir } from "./recordings/s3-cli";
 import { readS3Config } from "./recordings/s3-config";
-import { execRunner } from "./setup";
 import { auditPath, configPath, home, saveConfig, taskIdleMs, type Config } from "./config";
 import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
@@ -84,14 +98,20 @@ import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
 import { idleCloseMsOf, motionMaxBytesOf, motionModeOf, recordModeOf, RecordingStore, retentionOf } from "./recordings";
 import { gmailAllowOf, saveGmailAllow } from "./gmail";
+import { LiveHub, liveClientOf, type LiveRoute, type LiveTarget } from "./live";
+import { liveSettingsOf, saveLiveEnabled, type LiveSettings } from "./liveConfig";
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
-import { authenticate, bearerOf, principalMeta, type Principal } from "./tokens";
+import { detailsToolResult } from "./details";
+import { authenticate, bearerOf, principalMeta, viewerCapable, type Principal } from "./tokens";
+import { ExtensionReloader } from "./extensionReload";
 import { BRIDGE_VERSION } from "./version";
 
 export { BRIDGE_VERSION };
 export type { Principal };
+
+const LIVE_OFF_HINT = "The user turns it on with `tabagent config live.enabled on` or \"Allow live view outside the browser\" in TabAgent Settings.";
 
 export const PAIRING_HINT =
   "Open Chrome with the TabAgent extension installed, open its side panel and enter the pairing code shown by `tabagent status` (or mint one with `tabagent pair`).";
@@ -120,6 +140,8 @@ interface ExtConn {
   name: string;
   tabCount: number | null;
   version: string;
+  /** #224: the build id from the hello (manifest version_name); null for older builds. */
+  buildId: string | null;
   features: Set<string>;
   lastSeen: number;
   connectedAt: number;
@@ -140,6 +162,10 @@ interface RestSession {
   lastSeen: number;
   /** stdio MCP proxy sessions live until the proxy ends them (D8: one per MCP connection). */
   persistent: boolean;
+  /** #237: the stdio proxy's pid chain (x-tabagent-pids), to join the session to its agent by ancestry. */
+  pids?: number[];
+  /** #237: when the session was created (a later agent reusing an ancestor pid is never joined to it). */
+  createdAt: number;
 }
 
 export interface DaemonOpts {
@@ -172,10 +198,18 @@ export interface DaemonOpts {
   recordings?: RecordingStore;
   /** #189: the user's session names (default ~/.tabagent/session-names.json). */
   sessionNames?: SessionNameStore;
+  /** #224: how long `tabagent extension reload` waits for the extension to reconnect (default 15 s). */
+  reloadWaitMs?: number;
+  /** MP6a: how long a disconnected legacy browser stays listed (default LEGACY_STALE_MS). */
+  legacyStaleMs?: number;
+  /** MP6a (#241): how long after a browser connects the eager legacy move waits for others (default LEGACY_REBIND_SETTLE_MS). */
+  legacyRebindSettleMs?: number;
+  /** #248: how long a profile switch waits for the target's answer (default: the prompt timeout plus slack). */
+  switchWaitMs?: number;
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -218,6 +252,7 @@ const STATUS: Partial<Record<ErrorCode, number>> = {
   PERMISSION_DENIED: 403,
   NOT_FOUND: 404,
   TOO_LARGE: 413,
+  RATE_LIMITED: 429,
   NO_EXTENSION: 503,
   VERSION_MISMATCH: 503,
   TIMEOUT: 504,
@@ -233,6 +268,7 @@ export class Daemon {
   readonly auth: Auth;
   readonly captcha: CaptchaBridge;
   readonly handoff: HandoffBridge;
+  private readonly reloader: ExtensionReloader;
   readonly agents: AgentsBridge;
   readonly approvals: ApprovalsBridge;
   readonly downloads = new SessionDownloads();
@@ -253,6 +289,10 @@ export class Daemon {
   private cappedNotified = new Set<string>();
   /** #188: config gmail.allow (null = not set). */
   private gmailAllow: boolean | null = null;
+  /** #218: config live.* (docs/specs/live-view.md LV4). */
+  private liveSettings: LiveSettings;
+  /** #218: viewers of GET /v1/live and the per-session capture subscriptions (LV3, LV5). */
+  readonly liveHub: LiveHub;
   /** RD12: the run tag each session last carried (x-tabagent-run), keyed by SessionMeta.id. */
   private runs = new Map<string, RunTag>();
   /** #174: auto-uploads in flight (tests await them). */
@@ -264,13 +304,24 @@ export class Daemon {
   private bindings = new Map<string, string>();
   /** MP3: a browser a session asked for (x-tabagent-browser, ?browser=) before its first routed call. */
   private wants = new Map<string, string>();
+  /**
+   * MP6a: legacy browsers that disconnected: when, and which non-legacy browsers connected since (the profile
+   * may have reloaded with a newer build under a real browserId). Cleared when the legacy browser comes back.
+   */
+  private legacyDrops = new Map<string, { at: number; since: Set<string> }>();
   /** MP7: recent takeovers of a healthy connection, per browserId. */
   private takeovers = new Map<string, number[]>();
   private pending = new Map<string, Pending>();
+  /** #248: profile-switch questions waiting for the target browser's answer, by ask id. */
+  /** #248: sessions that moved away from a profile while it was offline; it releases them when it reconnects. */
+  private pendingReleases = new Map<string, Set<string>>();
+  private switchAsks = new Map<string, { ws: WebSocket; done: (a: Omit<BrowserSwitchAnswer, "type" | "id">) => void }>();
   private mcpSessions = new Map<string, { transport: StreamableHTTPServerTransport; meta: SessionMeta }>();
   private restSessions = new Map<string, RestSession>();
   private extWaiters = new Set<() => void>();
   private timers: ReturnType<typeof setInterval>[] = [];
+  /** MP6a (#241): the pending eager legacy move after a browser connected. */
+  private rebindTimer: ReturnType<typeof setTimeout> | undefined;
   private log: (m: string) => void;
   private now: () => number;
   private cfgMtime = 0;
@@ -291,6 +342,14 @@ export class Daemon {
     this.idleCloseMs = idleCloseMsOf(cfg);
     this.recordings.motionMaxBytes = motionMaxBytesOf(cfg);
     this.gmailAllow = gmailAllowOf(cfg);
+    this.liveSettings = liveSettingsOf(cfg);
+    this.liveHub = new LiveHub({
+      now: this.now,
+      settings: () => this.liveSettings,
+      route: (sessionId) => this.liveRoute(sessionId),
+      audit: (event, data) => this.audit.event(event, data, { caller: String(data.viewer ?? "viewer"), ...(typeof data.sessionId === "string" ? { session: data.sessionId } : {}) }),
+      nameOf: (s) => this.sessionNames.forSession(s),
+    });
     this.auth = opts.auth ?? createAuth({ inFlight: (id) => this.pending.get(id), audit: this.audit, log: this.log, now: this.now });
     this.captcha = createCaptcha({ log: this.log, now: this.now, ...opts.captcha, inFlight: (id) => this.pending.get(id), audit: this.audit });
     this.port = cfg.port;
@@ -300,7 +359,23 @@ export class Daemon {
       sendToExt: (m, browserId) => this.sendToBrowsers(m, browserId),
       bindForGrant: (sessionId, browserId) => this.bindForGrant(sessionId, browserId),
       nameOf: (key) => this.sessionNames.get(key),
+      // #237: plain MCP stdio sessions, joined to their agents by process ancestry.
+      sessionProcs: () => [...this.restSessions.values()].flatMap((s) => (s.pids?.length ? [{ sessionId: s.meta.id, pids: s.pids, lastSeen: s.lastSeen, createdAt: s.createdAt }] : [])),
+      browserOf: (sessionId) => this.bindings.get(sessionId),
+      log: this.log,
       ...opts.agents,
+    });
+    this.reloader = new ExtensionReloader({
+      current: (browserId) => {
+        const c = this.conns.get(browserId);
+        return this.live(c) ? c : undefined;
+      },
+      onConnect: (cb) => {
+        this.extWaiters.add(cb);
+        return () => this.extWaiters.delete(cb);
+      },
+      audit: (data) => this.audit.event("extension.reloaded", data, { caller: "local", browser: { id: String(data.browserId), name: String(data.browserName) } }),
+      waitMs: opts.reloadWaitMs,
     });
     this.handoff = new HandoffBridge({
       inFlight: (id) => this.pending.get(id),
@@ -429,6 +504,7 @@ export class Daemon {
     const r = runTagFromHeaders(headers);
     if (!r.ok || !r.tag) return;
     this.runs.set(sessionId, r.tag);
+    this.liveHub.noteRun(sessionId, r.tag);
     this.closeOtherRuns(sessionId, r.tag.runId);
   }
 
@@ -454,7 +530,7 @@ export class Daemon {
     if (!cfg.auto || !cfg.bucket) return Promise.resolve();
     const dir = findRecordingDir(recordingId, this.recordings.root);
     if (!dir) return Promise.resolve();
-    const done = uploadRecording(dir, { cfg, caller: "auto" }, { run: execRunner, audit: this.audit, checkedPath: join(home(), "replay-s3-checked.json") })
+    const done = uploadRecording(dir, { cfg, caller: "auto" }, { run: awsRunner, audit: this.audit, checkedPath: join(home(), "replay-s3-checked.json") })
       .then((r) => {
         this.log(`uploaded recording ${r.id} to ${r.s3Uri}`);
         for (const w of r.warnings) this.log(`recording upload: ${w}`);
@@ -511,6 +587,60 @@ export class Daemon {
     return true;
   }
 
+  /** #218 LV3: tell a live-capable extension the bridge's live.* config. */
+  private sendLiveConfig(only?: ExtConn) {
+    for (const c of this.targets(only)) if (c.features.has(LIVE_FEATURE)) c.send({ type: "live.config", ...this.liveSettings });
+  }
+
+  /** #218 LV3: where a session's live subscription goes: its own browser only (D2), never another one. */
+  private liveRoute(sessionId: string): LiveRoute {
+    const bound = this.bindings.get(sessionId);
+    if (!bound) return { state: "unbound" };
+    const c = this.conns.get(bound);
+    if (!this.live(c)) return { state: "offline" };
+    if (!c.features.has(LIVE_FEATURE)) return { state: "unsupported" };
+    return { state: "ok", browserId: c.browserId, send: (m) => c.send(m) };
+  }
+
+  /**
+   * #218: live.* from a paired extension socket. live.set is the panel toggle (saved as live.enabled); frames,
+   * steps and status count only from the browser the session's subscription went to.
+   */
+  private onLiveMessage(c: ExtConn, msg: unknown): boolean {
+    const t = (msg as { type?: unknown })?.type;
+    if (typeof t !== "string" || !t.startsWith("live.")) return false;
+    const set = LiveSetSchema.safeParse(msg);
+    if (set.success) {
+      try {
+        this.cfg.live = saveLiveEnabled(set.data.enabled).live;
+        this.cfgMtime = statSync(configPath()).mtimeMs;
+        this.audit.event("live.toggled", { enabled: set.data.enabled, via: "panel" }, { caller: "extension" });
+        this.applyLiveSettings();
+      } catch (e) {
+        this.log(`live.enabled: ${(e as Error).message}`);
+      }
+      return true;
+    }
+    const sid = (msg as { sessionId?: unknown }).sessionId;
+    if (typeof sid !== "string" || this.liveHub.browserOf(sid) !== c.browserId) return true;
+    const frame = LiveFrameSchema.safeParse(msg);
+    if (frame.success) this.liveHub.onFrame(frame.data);
+    const step = LiveStepSchema.safeParse(msg);
+    if (step.success) this.liveHub.onStep(step.data);
+    const status = LiveStatusSchema.safeParse(msg);
+    if (status.success) this.liveHub.onStatus(status.data);
+    return true;
+  }
+
+  /** #218: config.json's live.* changed (CLI or panel): tell the extensions and the viewers. */
+  private applyLiveSettings() {
+    const next = liveSettingsOf(this.cfg);
+    if (JSON.stringify(next) === JSON.stringify(this.liveSettings)) return;
+    this.liveSettings = next;
+    this.sendLiveConfig();
+    this.liveHub.settingsChanged();
+  }
+
   /** #158: tools the bridge answers itself (task.start / task.end). */
   private bridgeTool(meta: SessionMeta, tool: string, params: Record<string, unknown>): OutputResponse {
     const who = { caller: meta.label, session: meta.id };
@@ -519,6 +649,8 @@ export class Daemon {
         return { ok: true, result: this.tasks.start(who, String(params.goal ?? "")) };
       case "task.end":
         return { ok: true, result: this.tasks.end(who, { outcome: params.outcome as TaskOutcome, note: params.note as string | undefined }) };
+      case "form.details":
+        return { ok: true, result: detailsToolResult() };
       case "browsers":
         // D2: never binds; `bound` is this session's browser, if it has one yet.
         return { ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(meta.id) ?? null } };
@@ -570,11 +702,68 @@ export class Daemon {
   /** Every known browser: remembered ones (config.json) in first-seen order, then any not yet saved. */
   browserList(): BrowserInfo[] {
     const ids = [...new Set([...(this.cfg.browsers ?? []).map((b) => b.id), ...this.conns.keys()])];
-    return ids.map((id) => {
-      const c = this.conns.get(id);
-      const on = this.live(c);
-      return { id, name: this.nameOf(id), connected: on, isDefault: this.cfg.defaultBrowser === id, tabCount: on ? c.tabCount : null };
-    });
+    const bound = new Set(this.bindings.values());
+    const now = this.now();
+    return ids
+      .map((id) => {
+        const c = this.conns.get(id);
+        const on = this.live(c);
+        return { id, name: this.nameOf(id), connected: on, isDefault: this.cfg.defaultBrowser === id, tabCount: on ? c.tabCount : null };
+      })
+      .filter((b) => !hideStaleLegacy(b, { offlineSince: this.offlineSince(b.id), bound: bound.has(b.id), now, staleMs: this.opts.legacyStaleMs }));
+  }
+
+  /** MP6a: when a browser went offline: its drop this run, else its last connect from config.json. */
+  private offlineSince(id: string): number | undefined {
+    const drop = this.legacyDrops.get(id)?.at;
+    if (drop != null) return drop;
+    const seen = Date.parse(this.cfg.browsers?.find((b) => b.id === id)?.lastSeen ?? "");
+    return Number.isFinite(seen) ? seen : undefined;
+  }
+
+  /**
+   * MP6a (#239): move every session bound to the disconnected legacy browser `legacyId` to the profile it most
+   * likely became (legacyRebindTarget). Returns the new browserId, or undefined when it is ambiguous (or the
+   * legacy browser is connected again). A deliberate exception to D2: the legacy entry never comes back.
+   * `trigger`: what ran it, a session's own call (lazy) or a connect / default change (eager, #241).
+   */
+  private rebindLegacy(legacyId: string, trigger: LegacyRebindTrigger): string | undefined {
+    if (!isLegacyBrowserId(legacyId) || this.live(this.conns.get(legacyId))) return undefined;
+    const t = legacyRebindTarget({ since: this.legacyDrops.get(legacyId)?.since ?? [], live: this.liveConns().map((c) => c.browserId), defaultBrowser: this.cfg.defaultBrowser });
+    if (!t.ok) return undefined;
+    let n = 0;
+    for (const [sid, b] of this.bindings) {
+      if (b !== legacyId) continue;
+      this.bindings.set(sid, t.id);
+      this.liveHub.bound(sid);
+      n++;
+    }
+    if (n) {
+      this.log(`Moved ${n} session${n === 1 ? "" : "s"} from "Chrome" (the old connection) to Chrome profile "${this.nameOf(t.id)}"`);
+      this.audit.event("browser.rebind", { from: legacyId, to: t.id, toName: this.nameOf(t.id), sessions: n, why: t.why, trigger }, { caller: "bridge" });
+      // Side panels: the bindings changed and the dead "Chrome" entry may leave the list.
+      this.pushBrowsers();
+    }
+    return t.id;
+  }
+
+  /** MP6a (#241): move the sessions of every disconnected legacy browser now, where that is unambiguous. */
+  private rebindAllLegacy(trigger: Exclude<LegacyRebindTrigger, "call">) {
+    for (const id of new Set(this.bindings.values())) if (isLegacyBrowserId(id) && !this.live(this.conns.get(id))) this.rebindLegacy(id, trigger);
+  }
+
+  /**
+   * MP6a (#241): after a new browser connects, wait a moment for other profiles of the same Chrome restart, then
+   * move eagerly. Each connect restarts the wait, so two profiles coming back together are both candidates.
+   */
+  private scheduleLegacyRebind() {
+    if (!this.legacyDrops.size) return;
+    clearTimeout(this.rebindTimer);
+    this.rebindTimer = setTimeout(() => {
+      this.rebindTimer = undefined;
+      this.rebindAllLegacy("connect");
+    }, this.opts.legacyRebindSettleMs ?? LEGACY_REBIND_SETTLE_MS);
+    this.rebindTimer.unref?.();
   }
 
   /** MP9: tell every browser that asked for it what is connected. */
@@ -626,6 +815,8 @@ export class Daemon {
     this.persist();
     this.audit.event("browser.default", { browserId: id, ...(id ? { browserName: this.nameOf(id) } : {}) }, { caller: "owner" });
     this.pushBrowsers();
+    // MP6a (#241): the owner named the profile, so sessions stuck on a dead legacy entry can move now.
+    if (id) this.rebindAllLegacy("default");
     return id;
   }
 
@@ -634,6 +825,7 @@ export class Daemon {
     const cur = this.bindings.get(sessionId);
     if (!cur) {
       this.bindings.set(sessionId, browserId);
+      this.liveHub.bound(sessionId);
       return true;
     }
     return cur === browserId;
@@ -654,11 +846,13 @@ export class Daemon {
     const asked = tool === "tabs" && typeof params.profile === "string" ? params.profile : undefined;
     delete params.profile;
     if (asked !== undefined && (!asked.trim() || asked.length > 100)) throw new TabAgentError("BAD_REQUEST", "profile must be a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
-    const bound = this.bindings.get(sid);
+    let bound = this.bindings.get(sid);
+    // MP6a: a session bound to a legacy browser that reloaded as a new build moves to it when that is unambiguous.
+    if (bound && isLegacyBrowserId(bound) && !this.live(this.conns.get(bound))) bound = this.rebindLegacy(bound, "call") ?? bound;
     let id = bound;
     if (bound && asked !== undefined) {
       const want = this.resolveProfile(asked);
-      if (want !== bound) throw new TabAgentError("BAD_REQUEST", `This session is bound to "${this.nameOf(bound)}"; start a new session to use "${this.nameOf(want)}"`, "A session drives one Chrome profile for its whole life.");
+      if (want !== bound) throw new TabAgentError("BAD_REQUEST", `This session is bound to "${this.nameOf(bound)}"; to use "${this.nameOf(want)}", call browsers {action: "switch", profile: "${this.nameOf(want)}"} first`, "The user approves the move in that profile's TabAgent side panel (MP3a).");
     }
     let why: "bound" | "chosen" | "default" | null = bound ? "bound" : null;
     if (!id) {
@@ -677,11 +871,21 @@ export class Daemon {
     let c = pick();
     if (!this.live(c)) {
       await this.waitForExtension(this.opts.extWaitMs ?? 3000, id);
+      // MP6a: the upgraded profile may have connected while this call waited. An eager move (#241) during the
+      // wait already changed the binding: follow it. Otherwise move lazily while it is still legacy-bound.
+      const now = this.bindings.get(sid);
+      if (why === "bound" && id && now !== undefined && now !== id) id = bound = now;
+      else if (why === "bound" && id && isLegacyBrowserId(id) && !this.live(this.conns.get(id))) id = bound = this.rebindLegacy(id, "call") ?? id;
       c = pick();
     }
     if (!this.live(c)) {
       if (!id) throw new TabAgentError("NO_EXTENSION", "The TabAgent Chrome extension is not connected", PAIRING_HINT);
       const name = this.nameOf(id);
+      const others = this.liveConns().filter((x) => !x.legacy);
+      if (why === "bound" && isLegacyBrowserId(id) && others.length) {
+        const e = legacyStuckError(others.map((x) => x.name));
+        throw new TabAgentError("NO_EXTENSION", e.message, e.hint);
+      }
       if (why === "bound") throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${name}" this session uses is not connected`, "Open that Chrome profile (TabAgent reconnects on its own), or start a new session to use another profile.");
       if (why === "default") throw new TabAgentError("NO_EXTENSION", `The default Chrome profile "${name}" is not connected`, "Open it, pass profile=<name> to tabs (the browsers tool lists them), or change the default with `tabagent profiles default`.");
       throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${name}" is not connected`, "Open that Chrome profile, or choose a connected one (the browsers tool lists them).");
@@ -689,8 +893,105 @@ export class Daemon {
     if (!bound) {
       this.bindings.set(sid, c.browserId);
       this.wants.delete(sid);
+      this.liveHub.bound(sid);
     }
     return c;
+  }
+
+  /**
+   * #248 (MP3a): browsers {action: "switch", profile}. Moves the session to another Chrome profile only when the
+   * owner approves it in that profile's side panel (or YOLO is on there); the profile it leaves drops its tabs'
+   * ownership. Never silent: every move is asked or shown, and audited as browser.switch.
+   */
+  private async switchBrowser(meta: SessionMeta, params: Record<string, unknown>): Promise<OutputResponse> {
+    const sid = meta.id;
+    const asked = typeof params.profile === "string" ? params.profile : "";
+    if (!asked.trim() || asked.length > 100) throw new TabAgentError("BAD_REQUEST", "switch needs profile: a Chrome profile name or id (1-100 characters)", "The browsers tool lists them.");
+    const to = this.resolveProfile(asked);
+    const done = (switched: boolean, prev: string | null): OutputResponse => ({ ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(sid) ?? null, switched, from: prev } });
+    if (this.bindings.get(sid) === to) return done(false, to);
+    if (!this.live(this.conns.get(to))) await this.waitForExtension(this.opts.extWaitMs ?? 3000, to);
+    const c = this.conns.get(to);
+    if (!this.live(c)) throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${this.nameOf(to)}" is not connected`, "Open that Chrome profile (TabAgent reconnects on its own), then switch again.");
+    // Read the binding only now: another call may have bound the session while this one waited for the target.
+    const from = this.bindings.get(sid);
+    if (from === to) return done(false, to);
+    // Not bound yet: no identity to leave, so this is the same choice as tabs {profile} (D2) and needs no prompt.
+    if (!from) {
+      this.bindings.set(sid, to);
+      this.wants.delete(sid);
+      this.liveHub.bound(sid);
+      return done(true, null);
+    }
+    if (!c.features.has(BROWSER_SWITCH_FEATURE)) throw new TabAgentError("UNSUPPORTED", `The TabAgent extension in "${c.name}" is too old to approve a profile switch`, "Update the extension in that profile, or start a new session there.");
+    // The profile being left must be able to drop the session's tabs; an old extension there could not.
+    const src = this.conns.get(from);
+    if (this.live(src) && !src.features.has(BROWSER_SWITCH_FEATURE)) throw new TabAgentError("UNSUPPORTED", `The TabAgent extension in "${src.name}" is too old to hand this session over`, "Update the extension in that profile, or start a new session in the other one.");
+    const answer = await this.askSwitch(c, meta, from, to);
+    if (!answer.ok) {
+      const e = answer.error ?? { code: "PERMISSION_DENIED" as const, message: `The user did not approve moving to "${c.name}"` };
+      throw new TabAgentError(e.code, e.message, e.hint);
+    }
+    // The session ended, or something else moved it, while the owner was deciding: change nothing.
+    if (this.bindings.get(sid) !== from) throw new TabAgentError("BAD_REQUEST", "This session's profile changed while the switch was waiting for approval", "Call browsers to see where it is bound now.");
+    this.bindings.set(sid, to);
+    this.liveHub.bound(sid);
+    // Download ids are per profile: the old profile's claims mean nothing in the new one.
+    this.downloads.drop(sid);
+    this.releaseIn(from, sid);
+    const approvedBy = answer.approvedBy ?? "owner";
+    this.log(`Session "${meta.label}" moved from Chrome profile "${this.nameOf(from)}" to "${c.name}" (${approvedBy === "yolo" ? "YOLO" : "approved"})`);
+    this.audit.event("browser.switch", { from, fromName: this.nameOf(from), to, toName: c.name, session: sid, approvedBy }, { caller: meta.label, session: sid });
+    this.pushBrowsers();
+    return done(true, from);
+  }
+
+  /**
+   * #248: the profile `browserId` drops `sid`'s tab ownership now, or on its next connect when it is offline
+   * (its extension keeps sessions across restarts). Held only while the bridge runs.
+   */
+  private releaseIn(browserId: string, sid: string) {
+    const c = this.conns.get(browserId);
+    if (this.live(c)) {
+      if (c.features.has(BROWSER_SWITCH_FEATURE)) c.send({ type: "session.release", sessionId: sid });
+      return;
+    }
+    let set = this.pendingReleases.get(browserId);
+    if (!set) this.pendingReleases.set(browserId, (set = new Set()));
+    set.add(sid);
+  }
+
+  /** #248: releases queued for a profile that was offline when its session moved away. */
+  private flushReleases(c: ExtConn) {
+    const set = this.pendingReleases.get(c.browserId);
+    if (!set || !c.features.has(BROWSER_SWITCH_FEATURE)) return;
+    this.pendingReleases.delete(c.browserId);
+    for (const sid of set) if (this.bindings.get(sid) !== c.browserId) c.send({ type: "session.release", sessionId: sid });
+  }
+
+  /** #248: ask the target browser (its panel, or YOLO there) and wait for the answer, a timeout or its disconnect. */
+  private askSwitch(c: ExtConn, meta: SessionMeta, from: string, to: string): Promise<Omit<BrowserSwitchAnswer, "type" | "id">> {
+    const id = randomUUID();
+    const ms = this.opts.switchWaitMs ?? TIMEOUTS.prompt + 15_000;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish({ ok: false, error: { code: "PROMPT_TIMEOUT", message: `Nobody answered the profile switch to "${c.name}" in time`, hint: "Ask the user to open the TabAgent side panel in that profile and answer, then retry." } }), ms);
+      const finish = (a: Omit<BrowserSwitchAnswer, "type" | "id">) => {
+        if (!this.switchAsks.delete(id)) return;
+        clearTimeout(timer);
+        resolve(a);
+      };
+      this.switchAsks.set(id, { ws: c.ws, done: finish });
+      c.send({ type: "browser.switch.ask", id, session: meta, from: { id: from, name: this.nameOf(from) }, to: { id: to, name: c.name } });
+    });
+  }
+
+  /** #248: the target browser's answer; accepted only from the socket that was asked. */
+  private onSwitchAnswer(ws: WebSocket, msg: unknown): boolean {
+    const r = BrowserSwitchAnswerSchema.safeParse(msg);
+    if (!r.success) return false;
+    const w = this.switchAsks.get(r.data.id);
+    if (w && w.ws === ws) w.done({ ok: r.data.ok, ...(r.data.approvedBy ? { approvedBy: r.data.approvedBy } : {}), ...(r.data.error ? { error: r.data.error } : {}) });
+    return true;
   }
 
   /** MP11: the kill switch goes to every connected browser. */
@@ -753,6 +1054,8 @@ export class Daemon {
     this.timers.push(setInterval(() => this.refreshConfig(), 5_000));
     this.timers.push(setInterval(() => this.refreshSessionNames(), 2_000));
     this.timers.push(setInterval(() => this.pruneRecordings(), 60 * 60_000));
+    // #218: live view pings, run waits, follow switches and idle.
+    this.timers.push(setInterval(() => this.liveHub.tick(), 1_000));
     this.pruneRecordings();
     for (const t of this.timers) t.unref();
     await this.auth.start();
@@ -760,6 +1063,8 @@ export class Daemon {
 
   async stop() {
     for (const t of this.timers) clearInterval(t);
+    clearTimeout(this.rebindTimer);
+    this.liveHub.closeAll();
     await this.auth.stop();
     this.agents.stop();
     this.captcha.abortAll();
@@ -886,6 +1191,8 @@ export class Daemon {
    */
   private refuseDuplicate(ws: WebSocket, hello: Hello): boolean {
     if (!hello.browserId) return false;
+    // #224: the extension reloading itself on the owner's request is not a copied profile.
+    if (this.reloader.reloading(hello.browserId)) return false;
     const old = this.conns.get(hello.browserId);
     const t = this.now();
     if (!this.live(old) || t - old.lastSeen > HEALTHY_MS) return false;
@@ -920,12 +1227,16 @@ export class Daemon {
       name,
       tabCount: hello.tabCount ?? null,
       version: hello.extensionVersion,
+      buildId: hello.buildId ?? null,
       features: new Set(hello.features ?? []),
       lastSeen: now,
       connectedAt: old ? old.connectedAt : now,
       send: (m) => this.sendTo(ws, m),
     };
     this.conns.set(browserId, c);
+    // MP6a: a legacy browser back again keeps its sessions; a new browser may be what a dropped legacy one became.
+    if (legacy) this.legacyDrops.delete(browserId);
+    else for (const drop of this.legacyDrops.values()) drop.since.add(browserId);
     this.log(legacy ? `Extension connected (v${c.version})` : `Extension connected (v${c.version}, Chrome profile "${name}")`);
     this.rememberBrowser(c);
     this.audit.event("browser.connected", { browserId, browserName: name, version: c.version }, { caller: "bridge" });
@@ -947,17 +1258,25 @@ export class Daemon {
     this.sendRecordingConfig(c);
     this.sendSessionNames(c);
     this.sendGmailConfig(c);
+    this.sendLiveConfig(c);
+    this.flushReleases(c);
+    // #218: the extension keeps no live state across restarts; active subscriptions are sent again.
+    this.liveHub.extConnected();
     this.pushBrowsers();
+    // MP6a (#241): this may be what a dropped legacy browser became.
+    if (!c.legacy) this.scheduleLegacyRebind();
   }
 
   /** A browser's current connection closed or went silent: only its own state ends (MP12). */
   private dropConn(c: ExtConn, why: "disconnected" | "silent") {
     if (this.conns.get(c.browserId) !== c) return;
     this.conns.delete(c.browserId);
+    if (c.legacy) this.legacyDrops.set(c.browserId, { at: this.now(), since: new Set() });
     this.log(c.legacy ? "Extension disconnected" : `Extension disconnected (Chrome profile "${c.name}")`);
     this.audit.event("browser.disconnected", { browserId: c.browserId, browserName: c.name, reason: why }, { caller: "bridge" });
     this.approvals.onExtGone(c.browserId);
     this.agents.onExtGone(c.send);
+    this.liveHub.extGone(c.browserId);
     this.pushBrowsers();
   }
 
@@ -1012,6 +1331,8 @@ export class Daemon {
   }
 
   private failPending(ws: WebSocket, message: string) {
+    // #248: a profile switch waiting on this socket fails too; the session stays where it was.
+    for (const w of [...this.switchAsks.values()]) if (w.ws === ws) w.done({ ok: false, error: { code: "NO_EXTENSION", message, hint: "The session stays in its current profile. Reopen that profile, then switch again." } });
     for (const [id, p] of this.pending) {
       if (p.ws !== ws) continue;
       clearTimeout(p.timer);
@@ -1045,11 +1366,15 @@ export class Daemon {
     // AD2/AD14: agents.* only on a current paired extension socket.
     if (c && this.agents.onExtMessage(msg, c.send, c.browserId)) return;
     if (c && this.onBrowserMessage(c, msg)) return;
+    if (this.onSwitchAnswer(ws, msg)) return;
+    // #224: the ack for `tabagent extension reload`; also from a socket the reload already replaced.
+    if (this.reloader.onExtMessage(msg)) return;
     if (c && this.onTasksMessage(ws, msg)) return;
     // #174: the Replay page's Upload to S3 button; paired socket only, never forced (RD10, RD11).
     if (c && onRecordingUploadMessage(msg, (m) => this.sendTo(ws, m), { audit: this.audit })) return;
     if (c && this.onRecordingMessage(ws, msg)) return;
     if (c && this.onGmailSet(msg)) return;
+    if (c && this.onLiveMessage(c, msg)) return;
     // #172: the Replay page and the panel's Recordings list read (and delete) only over this socket (RD8).
     // #189: renames come only from the user's extension pages, over this socket; no tool can rename.
     if (c && onSessionNamesMessage(msg, { store: this.sessionNames, send: (m) => this.sendTo(ws, m as BridgeToExt), changed: () => this.sendSessionNames(), audited: (data) => this.audit.event("session.renamed", data, { caller: "extension" }) })) return;
@@ -1149,15 +1474,19 @@ export class Daemon {
     try {
       if (!tool) throw new TabAgentError("BAD_REQUEST", `Unknown tool "${toolName}"`, "GET /v1/tools lists tools.");
       const params = validateParams(tool, rawParams);
+      if (tool.name === "browsers" && params.action === "switch") return await this.switchBrowser(meta, params);
       if (tool.handledBy === "bridge") return this.bridgeTool(meta, tool.name, params);
       if (tool.name === "session.kill_all") return await this.killAll(meta, params);
       // D2: the session's own browser (bound on its first routed call); never another one.
       const conn = await this.route(meta, tool.name, params);
+      // #218 A4: follow=active watches the session that acted last.
+      this.liveHub.acted(meta.id);
       // Legacy extensions can't ask for path validation after approval; validate up front for them only.
       if (tool.name === "act.upload" && !conn.features.has("files.resolve")) params.paths = resolveUploads(params.paths as string[], this.cfg.uploadDirs);
       const resp = await this.send(meta, tool.name, params, conn);
       if (resp.ok && tool.name === "session.end") this.tasks.sessionEnded(meta.id);
-      if (resp.ok) return this.afterResult(meta, tool.name, resp);
+      // #248: a result that lands after the session switched profiles must not re-add the old profile's download ids.
+      if (resp.ok) return this.afterResult(meta, tool.name, resp, this.bindings.get(meta.id) !== conn.browserId);
       return resp;
     } catch (e) {
       const err = toTabAgentError(e);
@@ -1171,12 +1500,14 @@ export class Daemon {
     return wrapResponse(await this.dispatchRaw(meta, toolName, params), getTool(toolName)).response;
   }
 
-  private afterResult(meta: SessionMeta, tool: string, resp: OutputResponse): OutputResponse {
-    this.downloads.note(meta.id, resp.downloads);
+  private afterResult(meta: SessionMeta, tool: string, resp: OutputResponse, movedAway = false): OutputResponse {
     const r = resp.result as Record<string, any> | undefined;
-    if (tool === "downloads.wait" && r) this.downloads.noteOne(meta.id, r);
-    if (tool === "downloads.list" && r) this.downloads.note(meta.id, r.downloads);
-    if (r && typeof r === "object" && Array.isArray(r.downloads) && tool !== "downloads.list") this.downloads.note(meta.id, r.downloads);
+    if (!movedAway) {
+      this.downloads.note(meta.id, resp.downloads);
+      if ((tool === "downloads.wait" || tool === "downloads.start") && r) this.downloads.noteOne(meta.id, r);
+      if (tool === "downloads.list" && r) this.downloads.note(meta.id, r.downloads);
+      if (r && typeof r === "object" && Array.isArray(r.downloads) && tool !== "downloads.list") this.downloads.note(meta.id, r.downloads);
+    }
     if (r && typeof r === "object" && r.__bridgeRead) {
       const { __bridgeRead: br, ...rest } = r;
       try {
@@ -1217,6 +1548,9 @@ export class Daemon {
   }
 
   endSession(sessionId: string) {
+    this.liveHub.sessionEnded(sessionId);
+    // #242: a Codex thread joined to this session on timing loses the link.
+    this.agents.discovery.sessionEnded(sessionId);
     this.runs.delete(sessionId);
     this.downloads.drop(sessionId);
     this.tasks.sessionEnded(sessionId);
@@ -1262,8 +1596,10 @@ export class Daemon {
       if (Array.isArray(raw.uploadDirs)) this.cfg.uploadDirs = raw.uploadDirs;
       this.cfg.taskIdleMin = raw.taskIdleMin;
       // MP5: a default set by another process (an older CLI writing config.json directly).
+      const before = this.cfg.defaultBrowser;
       if (typeof raw.defaultBrowser === "string") this.cfg.defaultBrowser = raw.defaultBrowser;
       else delete this.cfg.defaultBrowser;
+      if (this.cfg.defaultBrowser && this.cfg.defaultBrowser !== before) this.rebindAllLegacy("default");
       this.cfg.replay = raw.replay && typeof raw.replay === "object" ? raw.replay : undefined;
       const mode = recordModeOf(this.cfg);
       const motion = motionModeOf(this.cfg);
@@ -1283,6 +1619,10 @@ export class Daemon {
         this.gmailAllow = gmail;
         this.sendGmailConfig();
       }
+      // #218: `tabagent config live.*` reaches the extension and the viewers without waiting for a request.
+      if (raw.live && typeof raw.live === "object") this.cfg.live = raw.live;
+      else delete this.cfg.live;
+      this.applyLiveSettings();
     } catch {
       /* keep current */
     }
@@ -1339,6 +1679,11 @@ export class Daemon {
     if (!run.ok) return this.err(res, "BAD_REQUEST", `x-tabagent-run: ${run.error}`);
     if (path === "/mcp") return this.onMcp(req, res, who, url);
     if (path === INBOX_PATH && req.method === "GET") return this.onInbox(req, res, who, url);
+    if (path === "/v1/live" && req.method === "GET") return this.onLive(req, res, who, url);
+    if (path === "/v1/live/sessions" && req.method === "GET") {
+      if (!this.liveSettings.enabled) return this.sendJson(res, 403, { ok: false, error: { code: "PERMISSION_DENIED", message: "Live view outside the browser is off", hint: LIVE_OFF_HINT } });
+      return this.sendJson(res, 200, { ok: true, sessions: this.liveHub.list({ name: who.name, viewer: viewerCapable(who) }) });
+    }
 
     if (path === "/v1/tools" && req.method === "GET") {
       let list;
@@ -1381,6 +1726,33 @@ export class Daemon {
         const er = toTabAgentError(e);
         return this.err(res, er.code, er.message);
       }
+    }
+    // #224: `tabagent extension reload | version`. Local owner only; never a tool, so no agent token or MCP client reaches it.
+    if (path === "/v1/extension" || path === "/v1/extension/reload") {
+      if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can reload or inspect the extension", 403);
+      if (path === "/v1/extension" && req.method === "GET") {
+        const browsers = this.liveConns().map((c) => ({ browserId: c.browserId, name: c.name, version: c.version, buildId: c.buildId, reload: c.features.has(EXTENSION_RELOAD_FEATURE) }));
+        return this.sendJson(res, 200, { ok: true, browsers });
+      }
+      if (path === "/v1/extension/reload" && req.method === "POST") {
+        try {
+          const body = ((await this.readBody(req)) ?? {}) as { browser?: unknown };
+          if (body.browser !== undefined && typeof body.browser !== "string") throw new TabAgentError("BAD_REQUEST", "Expected {browser?: <name or id>}");
+          let targets = this.liveConns();
+          if (typeof body.browser === "string") {
+            const id = this.resolveProfile(body.browser);
+            targets = targets.filter((c) => c.browserId === id);
+            if (!targets.length) throw new TabAgentError("NO_EXTENSION", `The Chrome profile "${this.nameOf(id)}" is not connected`);
+          }
+          if (!targets.length) throw new TabAgentError("NO_EXTENSION", "No TabAgent extension is connected", PAIRING_HINT);
+          const results = await this.reloader.reloadAll(targets);
+          return this.sendJson(res, 200, { ok: results.every((r) => r.outcome === "reloaded"), results });
+        } catch (e) {
+          const er = toTabAgentError(e);
+          return this.err(res, er.code, er.message);
+        }
+      }
+      return this.err(res, "NOT_FOUND", `No route ${req.method} ${path}`);
     }
     if (path === "/v1/pair" && req.method === "POST") {
       if (who.kind !== "secret") return this.err(res, "UNAUTHORIZED", "Only the local owner can create pairing codes", 403);
@@ -1440,6 +1812,8 @@ export class Daemon {
       if (!getTool(String(toolName ?? ""))) return this.err(res, "NOT_FOUND", `No tool "${toolName}"`);
       const params = legacy ? (body.params ?? (m[1] ? body : {})) : body;
       const meta = this.restMeta(req, who, url, legacy ? body.session : undefined);
+      // #242: a stdio proxy's commands are the evidence for joining a Codex thread to its session on timing.
+      if (req.headers["x-tabagent-mcp"] === "1") this.agents.discovery.noteCommand(meta.id, String(toolName));
       const out = await this.call(meta, String(toolName), params);
       // AD8: held panel messages ride on the session's next successful result, outside the PAGE_DATA wrapping.
       if (out.ok) this.attachHeld(res, this.restKey(req, who, url, legacy ? body.session : undefined), out);
@@ -1494,6 +1868,62 @@ export class Daemon {
     conn.write("ready", { sessionId: meta.id });
   }
 
+  /**
+   * #218 LV5: `GET /v1/live?session=|run=|follow=active[&fps=][&format=jpeg|png]`, a server-sent event stream of
+   * masked frames, steps and status. Bearer auth only (never a token in the query), behind hostOk/originOk.
+   */
+  private onLive(req: IncomingMessage, res: ServerResponse, who: Principal, url: URL) {
+    const q = url.searchParams;
+    const session = q.get("session");
+    const run = q.get("run");
+    const follow = q.get("follow");
+    const given = [session, run, follow].filter((x) => x !== null).length;
+    if (given !== 1) return this.err(res, "BAD_REQUEST", "Pass exactly one of session=<id>, run=<id> or follow=active");
+    let target: LiveTarget;
+    if (session !== null) {
+      if (!session || session.length > 300) return this.err(res, "BAD_REQUEST", "session must be a session id from GET /v1/live/sessions");
+      target = { kind: "session", sessionId: session };
+    } else if (run !== null) {
+      if (!RUN_ID.test(run)) return this.err(res, "BAD_REQUEST", "run must be 1-128 characters of A-Z a-z 0-9 : _ -");
+      target = { kind: "run", runId: run };
+    } else {
+      if (follow !== "active") return this.err(res, "BAD_REQUEST", "follow must be active");
+      target = { kind: "follow" };
+    }
+    const format = (q.get("format") ?? "jpeg") as LiveFormat;
+    if (!(LIVE_FORMATS as readonly string[]).includes(format)) return this.err(res, "BAD_REQUEST", "format must be jpeg or png");
+    const fpsRaw = q.get("fps");
+    const fps = fpsRaw === null ? undefined : Number(fpsRaw);
+    if (fps !== undefined && (!Number.isInteger(fps) || fps < 1)) return this.err(res, "BAD_REQUEST", "fps must be a whole number from 1 to 5");
+    let open = true;
+    const r = this.liveHub.open(
+      { who: { name: who.name, viewer: viewerCapable(who) }, client: liveClientOf(req.headers), target, fps, format },
+      {
+        write: (chunk) => {
+          if (!open) return true;
+          if (!res.headersSent) res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "close", "x-accel-buffering": "no" });
+          return res.write(chunk);
+        },
+        onDrain: (fn) => res.on("drain", fn),
+        end: () => {
+          if (!open) return;
+          open = false;
+          if (!res.headersSent) res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "close" });
+          res.end();
+        },
+      },
+    );
+    if (!r.ok) return this.sendJson(res, r.status, { ok: false, error: { code: r.code, message: r.message, ...(r.hint ? { hint: r.hint } : {}) } });
+    if (!res.headersSent) {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "close", "x-accel-buffering": "no" });
+      res.flushHeaders();
+    }
+    res.on("close", () => {
+      open = false;
+      this.liveHub.close(r.viewer);
+    });
+  }
+
   private restKey(req: IncomingMessage, who: Principal, url: URL, bodySession?: string) {
     const sess = String(req.headers["x-tabagent-session"] ?? url.searchParams.get("session") ?? bodySession ?? "default").slice(0, 100);
     return `${who.name}:${sess}`;
@@ -1510,13 +1940,19 @@ export class Daemon {
     let s = this.restSessions.get(key);
     if (!s) {
       const label = who.kind === "token" ? who.name : (proxy && client) || "local";
-      s = { meta: { id: `${proxy ? "mcp" : "rest"}:${key}`, label, ...principalMeta(who) }, lastSeen: this.now(), persistent: proxy };
+      s = { meta: { id: `${proxy ? "mcp" : "rest"}:${key}`, label, ...principalMeta(who) }, lastSeen: this.now(), createdAt: this.now(), persistent: proxy };
       this.restSessions.set(key, s);
     } else if (proxy && who.kind === "secret" && client && s.meta.label === "local") s.meta.label = client;
     // `tabagent token auto-captcha` takes effect on the session's next call.
     if (who.autoCaptcha) s.meta.autoCaptcha = true;
     else delete s.meta.autoCaptcha;
     s.lastSeen = this.now();
+    if (proxy) {
+      // A header that turns malformed clears the chain: a bad header never joins.
+      const raw = req.headers[INBOX_HEADERS.pids];
+      if (raw !== undefined) s.pids = parsePidChain(String(raw));
+    }
+    this.liveHub.noteSession(s.meta.id, who.name, s.meta.label);
     this.noteRun(s.meta.id, req.headers);
     // MP3: the Chrome profile this session asked for; read only until it is bound.
     const browser = String(req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
@@ -1540,6 +1976,7 @@ export class Daemon {
         return this.sendJson(res, 400, { jsonrpc: "2.0", error: { code: -32602, message: (e as Error).message }, id: null });
       }
       const meta: SessionMeta = { id: `mcp-${randomUUID().slice(0, 8)}`, label: who.kind === "token" ? who.name : "local", ...principalMeta(who) };
+      this.liveHub.noteSession(meta.id, who.name, meta.label);
       // MP3: /mcp?browser=<name> (or the header) picks the Chrome profile for this whole MCP session.
       const browser = String(url.searchParams.get("browser") ?? req.headers["x-tabagent-browser"] ?? "").trim().slice(0, 100);
       if (browser) this.wants.set(meta.id, browser);

@@ -46,10 +46,10 @@ test("design screenshots", async () => {
     const launcher = join(dir, "claude");
     symlinkSync(process.execPath, launcher);
     const pidFile = join(dir, "pid");
-    const env: Record<string, string> = { ...(process.env as Record<string, string>), TABAGENT_HOME: h.home, TA_NODE: process.execPath, TA_CLI: CLI, TA_PID_FILE: pidFile };
+    const env = h.cliEnv({ TA_NODE: process.execPath, TA_CLI: CLI, TA_PID_FILE: pidFile });
     const transport = new StdioClientTransport({ command: launcher, args: [TREE, "claude", "--dangerously-load-development-channels", "server:tabagent", "--profile", "full"], env, stderr: "pipe" });
     const linked = new Client({ name: "claude-code", version: "2.1.332" });
-    await linked.connect(transport);
+    await h.connectMcp(linked, transport);
     clients.push(linked);
     await expect.poll(() => existsSync(pidFile)).toBe(true);
     const pid = Number(readFileSync(pidFile, "utf8"));

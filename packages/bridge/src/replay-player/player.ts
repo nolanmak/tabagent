@@ -79,9 +79,10 @@ export interface MountOptions {
    */
   motion?: false | { url?: (name: string) => string | null | undefined; lines?: MotionLine[] | string | string[] };
   /**
-   * Let the rebuilt page load its images, styles and fonts from the recorded site. Default false: a recorded
-   * page can plant URLs (beacons, path-only GET actions) that would fire, with the viewer's cookies, every time
-   * anyone watches. Turn it on only for a recording you trust.
+   * Let the rebuilt page load what wasn't captured at record time (images, fonts, sheets) from the recorded
+   * site by URL. Default true (full-site replay, the owner's accepted risk): a recorded page can plant URLs
+   * (beacons, path-only GET actions) that fire, with the viewer's cookies, when anyone watches. Pass false
+   * for a recording you don't trust: captured styles, images and fonts still show, and nothing is fetched.
    */
   resources?: boolean;
   /** Step index to open at (default 0). */
@@ -355,7 +356,7 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   if (typeof manifest.formatVersion === "number" && manifest.formatVersion > PLAYER_FORMAT_VERSION) notes.push(`This recording uses format ${manifest.formatVersion}; this player knows ${PLAYER_FORMAT_VERSION}. Some details may be missing.`);
   if (manifest.maskFailed) notes.push("Masking failed for at least one step; those steps show a placeholder.");
   const tl = motionLines.length ? new MotionTimeline(motionLines) : null;
-  if (tl) tl.resources = opts.resources === true;
+  if (tl) tl.resources = opts.resources !== false;
   if (manifest.modes?.includes("motion") && !tl) notes.push(motionError ? `Motion could not be loaded (${motionError}); showing steps.` : "This recording has motion, but none was loaded; showing steps.");
   for (const n of notes) wrap.appendChild(h(doc, "div", "tar-note", n));
 
@@ -375,7 +376,7 @@ function render(doc: Document, wrap: HTMLElement, manifest: ReplayManifest, step
   let motionDoc: Document | null = null;
   let motionFrame: HTMLIFrameElement | null = null;
   if (tl) {
-    const { frame, ready } = createMotionFrame(doc, { resources: opts.resources === true, title: "Recorded page (replay; scripts never run)" });
+    const { frame, ready } = createMotionFrame(doc, { resources: opts.resources !== false, title: "Recorded page (replay; scripts never run)" });
     motionFrame = frame;
     motionBox.appendChild(frame);
     void ready.then((fr) => {

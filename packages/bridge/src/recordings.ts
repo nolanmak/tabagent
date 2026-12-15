@@ -392,6 +392,9 @@ export class RecordingStore {
     }
     this.writeChunk(o, lines);
     info.events += lines.length;
+    // R3 amended: stylesheets left as links because their text was over the size caps.
+    const skipped = m.events.filter((e) => e.k === "c" && (e as { skip?: unknown }).skip != null).length;
+    if (skipped) info.sheetsSkipped = (info.sheetsSkipped ?? 0) + skipped;
     this.saveManifest(o);
     return { ok: true };
   }

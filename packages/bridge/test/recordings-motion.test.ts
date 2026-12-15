@@ -81,6 +81,16 @@ describe("RecordingStore.motion", () => {
     expect(man.motion!.bytes).toBeLessThan(2000 + 1024);
   });
 
+  it("stylesheets skipped for size (k: c, skip) are counted in the manifest as sheetsSkipped", () => {
+    const s = new RecordingStore(root());
+    const st = start();
+    s.start(st);
+    s.motion(motion(st.recordingId, [ev(T0 + 1, { k: "c", hash: "h", css: "a{}", url: "https://cdn.example/a.css" } as Partial<MotionEvent>)]));
+    expect(s.get(st.recordingId)!.manifest.motion!.sheetsSkipped).toBeUndefined();
+    s.motion(motion(st.recordingId, [ev(T0 + 2, { k: "c", skip: "size", url: "https://cdn.example/big.css" } as Partial<MotionEvent>), ev(T0 + 3, { k: "c", skip: "size", url: "https://cdn.example/big2.css" } as Partial<MotionEvent>)]));
+    expect(s.get(st.recordingId)!.manifest.motion!.sheetsSkipped).toBe(2);
+  });
+
   it("refuses unknown, ended and deleted recordings, and oversized batches", () => {
     const s = new RecordingStore(root());
     expect(s.motion(motion(newRecordingId(), [ev(1)]))).toEqual({ ok: false });

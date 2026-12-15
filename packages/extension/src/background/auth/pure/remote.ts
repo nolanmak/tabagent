@@ -90,6 +90,8 @@ export interface OpenResult {
 interface Entry {
   tabId: number;
   attached: boolean;
+  attaching?: Promise<void>;
+  closed: boolean;
 }
 
 const NONE: OpenResult = { handoffId: null, url: null, timeoutMs: null };
@@ -101,21 +103,36 @@ export function createRemoteHandoffs(deps: RemoteDeps) {
   const st = deps.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
   const ct = deps.clearTimeout ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
+  function requireOpen(e: Entry) {
+    if (e.closed) throw new TabAgentError("NOT_FOUND", "The remote handoff ended");
+  }
+
   const call = (e: Entry, method: string, params: Record<string, unknown>) => {
+    requireOpen(e);
     if (!REMOTE_CDP_METHODS.has(method)) throw new TabAgentError("PERMISSION_DENIED", `${method} is not allowed during a remote handoff`);
     return deps.cdp(e.tabId, method, params);
   };
 
   async function ensure(e: Entry) {
+    requireOpen(e);
+    if (e.attaching) return e.attaching;
     if (e.attached) return;
-    await deps.attach(e.tabId);
-    e.attached = true;
-    // A background tab neither paints nor takes input without focus emulation (driver.ts wake()).
-    await call(e, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+    e.attaching = deps.attach(e.tabId).then(async () => {
+      e.attached = true;
+      if (e.closed) return;
+      // A background tab neither paints nor takes input without focus emulation (driver.ts wake()).
+      await call(e, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+    });
+    try {
+      await e.attaching;
+    } finally {
+      delete e.attaching;
+    }
   }
 
   const fail = (type: string, id: string, code: TabAgentError["code"], message: string) => deps.send({ type, id, ok: false, error: { code, message } });
   const codeOf = (err: unknown) => (err instanceof TabAgentError ? err.code : "INTERNAL");
+  const wasDetached = (err: unknown) => err instanceof Error && /debugger is not attached/i.test(err.message);
 
   async function frame(msg: { id: string; handoffId: string }) {
     const e = byId.get(String(msg.handoffId));
@@ -123,9 +140,10 @@ export function createRemoteHandoffs(deps: RemoteDeps) {
     try {
       await ensure(e);
       const r = await call(e, "Page.captureScreenshot", { format: "jpeg", quality: 60 });
+      requireOpen(e);
       deps.send({ type: "handoff.frame.result", id: msg.id, ok: true, mime: "image/jpeg", dataBase64: String(r?.data ?? "") });
     } catch (err) {
-      e.attached = false;
+      if (wasDetached(err)) e.attached = false;
       fail("handoff.frame.result", msg.id, codeOf(err), "The tab could not be captured");
     }
   }
@@ -142,9 +160,10 @@ export function createRemoteHandoffs(deps: RemoteDeps) {
       const vp = { w: Number(v?.clientWidth) || 0, h: Number(v?.clientHeight) || 0 };
       if (!vp.w || !vp.h) throw new TabAgentError("INTERNAL", "No viewport size");
       for (const c of inputToCdp(p.data, vp)) await call(e, c.method, c.params);
+      requireOpen(e);
       deps.send({ type: "handoff.input.result", id: msg.id, ok: true });
     } catch (err) {
-      e.attached = false;
+      if (wasDetached(err)) e.attached = false;
       fail("handoff.input.result", msg.id, codeOf(err), "The input could not be delivered");
     }
   }
@@ -164,7 +183,7 @@ export function createRemoteHandoffs(deps: RemoteDeps) {
           done: (m) => {
             const timeoutMs = typeof m?.timeoutMs === "number" && m.timeoutMs > 0 ? m.timeoutMs : null;
             if (m?.ok === true && typeof m.handoffId === "string" && m.handoffId) {
-              byId.set(m.handoffId, { tabId, attached: false });
+              byId.set(m.handoffId, { tabId, attached: false, closed: false });
               resolve({ handoffId: m.handoffId, url: typeof m.url === "string" ? m.url : null, timeoutMs });
             } else resolve({ handoffId: null, url: null, timeoutMs });
           },
@@ -176,6 +195,10 @@ export function createRemoteHandoffs(deps: RemoteDeps) {
     async close(handoffId: string, outcome: string): Promise<void> {
       const e = byId.get(handoffId);
       byId.delete(handoffId);
+      if (e) {
+        e.closed = true;
+        await e.attaching?.catch(() => {});
+      }
       if (e?.attached) {
         e.attached = false;
         await deps.detach(e.tabId).catch(() => {});

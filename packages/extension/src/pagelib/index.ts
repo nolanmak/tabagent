@@ -11,6 +11,7 @@ import { authApi, isAuthMasked } from "./auth";
 import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
+import { dropApi } from "./drop";
 import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
 export type El = Element;
@@ -1130,11 +1131,12 @@ async function callLite(_self: unknown, name: string, id: number | null, docId: 
 let motion: MotionRecorder | null = null;
 function motionStart() {
   motion ??= createMotionRecorder({ doc: document, filled: isAuthMasked });
-  return { events: motion.start(), url: location.href };
+  return { events: motion.start(), need: motion.need(), url: location.href };
 }
-function motionDrain() {
+/** `texts`: stylesheet text by URL that the worker read through CDP for the URLs `need` listed. */
+function motionDrain(texts?: Record<string, string>) {
   if (!motion) return { running: false, url: location.href };
-  return { running: true, events: motion.drain(), url: location.href };
+  return { running: true, events: motion.drain(texts), need: motion.need(), url: location.href };
 }
 function motionStop() {
   motion?.stop();
@@ -1145,6 +1147,7 @@ function motionStop() {
 const api = {
   ...authApi, // M6 auth (pagelib/auth.ts)
   ...captchaApi, // #61 CAPTCHA (pagelib/captcha.ts)
+  ...dropApi, // #230 act.upload drop fallback (pagelib/drop.ts)
   invoke: (self: El | null, name: string, args: unknown[]) => invoke(self, name, args),
   callLite,
   // lite registry
@@ -1207,7 +1210,7 @@ const api = {
   recordMaskRects: (_self: unknown, ...extra: El[]) => recordMaskRects(document, isAuthMasked, extra),
   // #173 motion recording (read-only observers in this isolated world)
   motionStart,
-  motionDrain,
+  motionDrain: (_s: unknown, texts?: Record<string, string>) => motionDrain(texts),
   motionStop,
   // lite mode
   syntheticDragTo,

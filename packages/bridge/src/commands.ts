@@ -8,6 +8,7 @@ import type { Flags } from "./args";
 import { auditPath, configPath, loadConfig, saveConfig } from "./config";
 import { renderCli } from "./format";
 import { gmailConfigCommand } from "./gmail";
+import { liveConfigCommand } from "./liveConfig";
 import { handoffTimeoutMs, validateWebhookUrl, writeHandoffConfig } from "./handoff/config";
 import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
@@ -44,13 +45,18 @@ export function tokenCommand(rest: string[], f: Flags): Out {
       const cap = String(f.caps ?? f.cap ?? "act");
       const sites = parseSites(typeof f.sites === "string" ? f.sites : undefined);
       const autoCaptcha = f["auto-captcha"] === true || f["auto-captcha"] === "on";
-      const tok = createToken(cfg, name, cap, sites, new Date(), { autoCaptcha });
+      const viewer = f.viewer === true || f.viewer === "on";
+      const tok = createToken(cfg, name, cap, sites, new Date(), { autoCaptcha, viewer });
       saveConfig(cfg);
-      return ok([tok], [`Created token "${name}" (caps=${cap}${sites.length ? `, sites=${sites.join(",")}` : ""}${autoCaptcha ? ", auto-captcha" : ""}). It is shown once.`, "Use it as: TABAGENT_TOKEN=<token> tabagent mcp   or   Authorization: Bearer <token>"]);
+      return ok([tok], [
+        `Created token "${name}" (caps=${cap}${sites.length ? `, sites=${sites.join(",")}` : ""}${autoCaptcha ? ", auto-captcha" : ""}${viewer ? ", viewer" : ""}). It is shown once.`,
+        "Use it as: TABAGENT_TOKEN=<token> tabagent mcp   or   Authorization: Bearer <token>",
+        ...(viewer ? ["Viewer: it can watch every client's sessions live (GET /v1/live) while `tabagent config live.enabled on`."] : []),
+      ]);
     }
     if (sub === "list") {
       if (!cfg.tokens.length) return ok(["No tokens."]);
-      return ok(cfg.tokens.map((t) => `${t.name.padEnd(20)} caps=${t.cap.padEnd(5)} sites=${t.sites.join(",") || "*"}  created ${t.created}${t.autoCaptcha ? "  auto-captcha" : ""}`));
+      return ok(cfg.tokens.map((t) => `${t.name.padEnd(20)} caps=${t.cap.padEnd(5)} sites=${t.sites.join(",") || "*"}  created ${t.created}${t.autoCaptcha ? "  auto-captcha" : ""}${t.viewer ? "  viewer" : ""}`));
     }
     if (sub === "auto-captcha") {
       const name = String(rest[1] ?? f.name ?? "");
@@ -69,7 +75,7 @@ export function tokenCommand(rest: string[], f: Flags): Out {
   } catch (e) {
     return fail(e instanceof TabAgentError ? e.message : String(e));
   }
-  return fail("Usage: tabagent token create --name <n> [--caps read|act|full] [--sites a.com,*.b.com] [--auto-captcha] | list | revoke <name> | auto-captcha <name> on|off");
+  return fail("Usage: tabagent token create --name <n> [--caps read|act|full] [--sites a.com,*.b.com] [--auto-captcha] [--viewer] | list | revoke <name> | auto-captcha <name> on|off");
 }
 
 export function formatAuditLine(l: string): string {
@@ -350,6 +356,7 @@ export function configCommand(rest: string[]): Out {
   if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("replay.")) return replayConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("gmail.")) return gmailConfigCommand(rest[0], rest[1]);
+  if (rest[0]?.startsWith("live.")) return liveConfigCommand(rest[0], rest[1]);
   const cfg = loadConfig();
   const [sub, a, b] = rest;
   if (sub === "show" || !sub) {
@@ -489,7 +496,7 @@ Usage:
   tabagent profiles [list] | default <name|id> | default --clear
                                        Chrome profiles paired with this bridge, and the default for new sessions
   tabagent tools [--profile P]         List tools (profiles: ${PROFILES.join(", ")})
-  tabagent token create --name N [--caps read|act|full] [--sites a.com,*.b.com] [--auto-captcha]
+  tabagent token create --name N [--caps read|act|full] [--sites a.com,*.b.com] [--auto-captcha] [--viewer]
   tabagent token list | revoke <name> | auto-captcha <name> on|off
   tabagent captcha enable [capsolver|2captcha|vision] [--fallback vision] [--base-url URL --model M]
   tabagent captcha disable [provider] | status [--check]   CAPTCHA solving (key read from stdin or env)
@@ -500,6 +507,14 @@ Usage:
   tabagent recordings [list] [--session S] [--run R] [--json] | show <id> [--json] | delete <id> | prune [--dry-run]
                                        Session recordings (masked steps; turned on in the side panel).
                                        list --json prints one JSON array (docs/recording-format.md)
+  tabagent watch [--session <id> | --run <id>] [--format kitty|iterm|text] [--fps n] [--once]
+                                       Watch an agent's tab live in this terminal (default: the active session).
+                                       Kitty graphics in Ghostty, kitty and WezTerm; inline images in iTerm2; else text.
+                                       Keys: q quit, p pause, s save the frame. Needs \`tabagent config live.enabled on\`
+  tabagent watch --list [--json]       Sessions you can watch
+  tabagent extension reload [--browser <name>]   Reload the TabAgent extension from disk (every connected profile)
+                                       and wait for it to reconnect; prints its version and build id
+  tabagent extension version [--json]  The connected extension's version and build id, per Chrome profile
   tabagent settings show [--json]      Denylist, site policies, YOLO and preferences (never secrets)
   tabagent kill                        Stop every agent now (resume only from the side panel)
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
@@ -508,12 +523,18 @@ Usage:
                                        Point Claude Code's tabagent MCP server at the latest TabAgent
   tabagent setup codex [--profile P] [--dry-run] [--local]   The same for Codex
   tabagent skill install [--claude] [--codex] [--force] | uninstall | print
+  tabagent details [show [--reveal]] | setup | set <key> <value> | unset <key> | path
+                                       Your personal details for form filling (name, phone, address), kept in
+                                       ~/.tabagent/details.json (0600), outside any repo; agents read them with form.details
   tabagent config [show] | add-upload-dir <dir> | set port <n> | set task-idle <minutes>
   tabagent config auth.sms on|off      SMS/iMessage one-time codes for auth.code (macOS)
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
   tabagent config handoff.webhook <url>|off    POST a notice with the link when a handoff starts
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
   tabagent config gmail.allow on|off   Let agents use Gmail: read, write, reply (default off; every send still asks)
+  tabagent config live.enabled on|off  Live view of agent tabs outside the browser, GET /v1/live (default off)
+  tabagent config live.fps <1-5>|default   Live frames per second (default 2); live.allowGmail on|off (default off)
+  tabagent config live.unmasked on|off  Show sensitive fields in the live view, unmasked (default off; recordings stay masked)
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
   tabagent config replay.motion off|on         Recordings also keep motion, a masked DOM replay (default off)
   tabagent config replay.motionMaxMB <n>       Motion kept per recording (default 50 MB)

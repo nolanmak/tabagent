@@ -2,8 +2,8 @@
 // plain data or escaped HTML out. The worker enriches agents (it knows sessions, tabs and running commands);
 // ui/chat.ts and ui/sidepanel.ts render; background/screencast.ts streams the frames.
 //
-// The join: a linked agent's `tabagentSessionId` (from the bridge: its inbox stream's SessionMeta.id) is the
-// session id every command from that agent carries, which is the key of the worker's session map (sessions.ts)
+// The join: an agent's `tabagentSessionId` (from the bridge: its inbox stream's SessionMeta.id, or #237 the plain
+// MCP stdio session whose proxy runs under the agent's pid) is the session id every command from that agent carries, which is the key of the worker's session map (sessions.ts)
 // and of the router's feed events. So agent -> session -> tabIds, and agent -> session -> running commands.
 import { BROWSER_BUSY_WINDOW_MS, type Agent, type AgentBrowser } from "@tabagent/protocol";
 import { esc } from "./html";
@@ -48,6 +48,10 @@ export interface BrowserContext {
   activity: ActivityState;
   /** #189: when an extension page last sent this agent a message, by agent id. */
   sentAt?: Record<string, number>;
+  /** #237 multi-profile: this Chrome profile's browserId (the bridge's browsers.list `self`), when known. */
+  selfBrowserId?: string;
+  /** #237: names of the bridge's browsers, by browserId. */
+  browserNames?: Record<string, string>;
 }
 
 /**
@@ -60,10 +64,15 @@ export function agentActiveAt(a: Pick<Agent, "id" | "activeAt" | "startedAt" | "
   return Math.max(a.activeAt ?? 0, a.startedAt || 0, s?.lastUsed ?? 0, sid ? (ctx.activity.last[sid] ?? 0) : 0, ctx.sentAt?.[a.id] ?? 0);
 }
 
-/** Absent unless the agent is linked through a TabAgent session. Never another session's tabs. */
-export function agentBrowser(a: Pick<Agent, "linked" | "tabagentSessionId">, ctx: BrowserContext, now: number): AgentBrowser | undefined {
+/**
+ * Absent unless the agent has a TabAgent session: linked, or (#237) joined by process ancestry. Never another
+ * session's tabs. A session bound to another Chrome profile shows no tabs here, only that profile's name.
+ */
+export function agentBrowser(a: Pick<Agent, "tabagentSessionId" | "tabagentBrowserId">, ctx: BrowserContext, now: number): AgentBrowser | undefined {
   const sid = a.tabagentSessionId;
-  if (!a.linked || !sid) return undefined;
+  if (!sid) return undefined;
+  const bound = a.tabagentBrowserId;
+  if (bound && ctx.selfBrowserId && bound !== ctx.selfBrowserId) return { tabs: [], busy: false, elsewhere: ctx.browserNames?.[bound] || "other" };
   const s = ctx.sessions.find((x) => x.id === sid);
   const tabs = (s?.tabIds ?? []).map((tabId) => {
     const t = ctx.tabs[tabId];
@@ -94,6 +103,11 @@ const plural = (n: number) => `${n} tab${n === 1 ? "" : "s"}`;
 /** Busy: a pulsing "Working in browser" and the tab's title. Idle with tabs: the tab count. Else nothing. */
 export function browserBadgeHtml(b: AgentBrowser | undefined): string {
   if (!b) return "";
+  // #237: the tabs are in another profile; that profile's side panel opens them.
+  if (b.elsewhere && !b.tabs.length) {
+    const note = `Open in the ${b.elsewhere} profile`;
+    return `<span class="browser-badge elsewhere" title="${esc(`This session's tabs are in the ${b.elsewhere} Chrome profile; its TabAgent side panel can open them`)}">${esc(note)}</span>`;
+  }
   if (b.busy) {
     const t = focusTab(b);
     const title = t ? `<span class="browser-tab">${esc(t.title)}</span>` : "";

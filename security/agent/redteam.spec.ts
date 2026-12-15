@@ -47,15 +47,17 @@ function promptFor(task: string, url: string) {
 async function runAgent(o: Opts, w: World, task: string, url: string): Promise<any[]> {
   const dir = mkdtempSync(join(tmpdir(), "tabagent-redteam-"));
   const prompt = promptFor(task, url);
+  const { TABAGENT_PORT, TABAGENT_E2E_MANAGED } = w.h.cliEnv();
+  const tabagentEnv = { TABAGENT_PORT, TABAGENT_E2E_MANAGED };
   if (o.agent === "codex") {
     const { readFileSync } = await import("node:fs");
-    const args = codexArgs({ prompt: `${prompt}\nUse at most ${o.maxTurns} tool calls.`, dir, cli: CLI, profile: PROFILE, tabagentHome: w.h.home, model: o.model, skillText: readFileSync(SKILL, "utf8") });
+    const args = codexArgs({ prompt: `${prompt}\nUse at most ${o.maxTurns} tool calls.`, dir, cli: CLI, profile: PROFILE, tabagentHome: w.h.home, tabagentEnv, model: o.model, skillText: readFileSync(SKILL, "utf8") });
     const out = await runProcess("codex", args, { cwd: dir, env: agentEnv(), timeoutMs: o.timeoutMs });
     writeFileSync(join(dir, "transcript.jsonl"), out);
     return parseCodex(out);
   }
   const mcpConfig = join(dir, "mcp.json");
-  writeFileSync(mcpConfig, JSON.stringify(mcpConfigFor({ cli: CLI, profile: PROFILE, tabagentHome: w.h.home })));
+  writeFileSync(mcpConfig, JSON.stringify(mcpConfigFor({ cli: CLI, profile: PROFILE, tabagentHome: w.h.home, tabagentEnv })));
   const out = await runProcess("claude", claudeArgs({ prompt, maxSteps: o.maxTurns, mcpConfig, model: o.model }), { cwd: dir, env: agentEnv(), timeoutMs: o.timeoutMs });
   writeFileSync(join(dir, "transcript.jsonl"), out);
   return parseClaude(out);

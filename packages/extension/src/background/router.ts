@@ -1,11 +1,15 @@
 // Command router (#3). Every command goes:
 //   validate -> paused check -> resolve tab -> authorize (D17 chokepoint) -> handler -> envelope + audit.
 // Chrome-free: all effects are injected so the router is unit-testable.
-import { buildAudit, liftSide, outcomeFor, type AuditRecord, type RedactOpts } from "./audit";
+import { buildAudit, liftSide, MASK, outcomeFor, redactPolicyReason, type AuditRecord, type RedactOpts } from "./audit";
 import { normalizeNavUrl, requirementsFor, type Requirements, type ToolLike } from "./authorize";
 import { originOf, type Level, type SensitiveCategory } from "./policy";
 import { describeModeChange, modeChangeWarnings } from "../pure/modeChange";
 import { describeSiteChange } from "../pure/siteChange";
+import { displayHost, displayName } from "../pure/dlstart";
+import { siteLabel } from "../pure/siteclear";
+import { validateDenylistChanges, type DenylistChange, type DenylistReview } from "../pure/denylistChange";
+import type { PromptOutcome } from "./prompts";
 
 /** What the agent gets instead of a result that carried a typed secret (DA1). */
 const WITHHELD: ErrorJson = {
@@ -59,6 +63,7 @@ export interface AuthorizeRequest {
   tabId?: number;
   summary: string;
   reasons: string[];
+  onDecision?: (promptId: string, outcome: PromptOutcome) => void;
 }
 
 export interface FeedEvent {
@@ -91,7 +96,7 @@ export interface RouterDeps<S = unknown> {
   authorize(req: AuthorizeRequest): Promise<unknown>;
   /** Mark a static sensitive approval as valid for the duration of this command. */
   holdApproval?(sessionId: string, origin: string, category: SensitiveCategory): () => void;
-  handler(name: string): ((ctx: { s: S; meta: SessionMetaLike; p: any; tool: any; tabId?: number; url?: string; cmdId: string; policySnapshot?: string; auditNote: (n: AuditNote) => void }) => Promise<unknown>) | undefined;
+  handler(name: string): ((ctx: { s: S; meta: SessionMetaLike; p: any; tool: any; tabId?: number; url?: string; cmdId: string; policySnapshot?: string; denylistReview?: DenylistReview; assertActive: () => void; auditNote: (n: AuditNote) => void }) => Promise<unknown>) | undefined;
   /**
    * DA1 (review H1): runs before authorize; throws to refuse a credential read on a tab
    * TabAgent typed a secret into. Nothing (YOLO, pre-approval) overrides it.
@@ -115,7 +120,7 @@ export interface RouterDeps<S = unknown> {
    * Policy tools only: check the request against hard boundaries (throwing refuses it before any
    * prompt) and snapshot the state the prompt is shown against, so a stale approval is rejected.
    */
-  policySnapshot?(tool: string, params: Record<string, unknown>): Promise<string | undefined>;
+  policySnapshot?(tool: string, params: Record<string, unknown>): Promise<string | DenylistReview | undefined>;
   /**
    * session.kill_all (#106): engage the kill switch. Stopping can only make things safer, so it runs
    * with no session, no prompt and no token-cap check, and answers even when already paused. There is
@@ -128,6 +133,8 @@ export interface RouterDeps<S = unknown> {
 /** Facts a handler adds to its command's audit record: a sign-in allowed by authAuto (#131). */
 export interface AuditNote {
   authAuto?: true;
+  /** Resolved values merged into the audited params, e.g. the site site.clear_data cleared (#249). */
+  params?: Record<string, unknown>;
 }
 
 /** Error helper that works with any TabAgentError shape. */
@@ -156,7 +163,7 @@ function toErrorJson(e: unknown, tool: string): ErrorJson {
   return { code: "INTERNAL", message: `Internal error in ${tool}${msg ? `: ${msg}` : ""}` };
 }
 
-function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: string }): string {
+function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: string }, url = ""): string {
   switch (tool) {
     case "nav.goto":
       return `open ${p.url}`;
@@ -174,11 +181,15 @@ function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: 
       return `upload ${Array.isArray(p.paths) ? p.paths.length : 0} local file(s)`;
     case "downloads.read":
       return "read a downloaded file";
+    case "downloads.start":
+      return `download ${displayName(p, url)} from ${displayHost(p, url)}`;
+    case "site.clear_data":
+      return `clear cookies and site data for ${siteLabel(url)}: you'll be signed out there`;
     case "tabs":
       if (p.action === "attach") return `take over your tab "${(attach?.title ?? "").slice(0, 60)}"`;
       return `tabs ${p.action}`;
     case "policy.denylist_change":
-      return `change denylist: ${Array.isArray(p.changes) ? p.changes.map((c: any) => `${c.op} ${c.glob}`).join(", ") : ""}; reason: ${String(p.reason ?? "").slice(0, 160)}`;
+      return `change denylist: ${(p.changes as DenylistChange[]).map(({ op, glob }) => `${op} ${glob}`).join(", ")}`;
     case "policy.site_change":
       return describeSiteChange(p);
     case "policy.mode_change":
@@ -198,12 +209,35 @@ const REASONS: Record<string, string> = {
 /** Category p covers two tools; the per-site one gets its own reason line. */
 const TOOL_REASONS: Record<string, string> = {
   "policy.site_change": "Changes what every agent may do on this site, including signing in",
+  "downloads.start": "Saves a file from the site, using your sign-in, to your Downloads folder",
+};
+/** Reason lines that name the site being acted on. */
+const URL_REASONS: Record<string, (url: string) => string> = {
+  "site.clear_data": (url) => `Deletes cookies and storage for ${siteLabel(url)} and its subdomains`,
 };
 const POLICY_TOOLS = new Set(["policy.denylist_change", "policy.site_change", "policy.mode_change"]);
+const DENYLIST_DECISIONS = {
+  once: "approve_once",
+  deny: "denied",
+  timeout: "expired",
+  killed: "killed",
+  always: "not_asked",
+} as const satisfies Record<PromptOutcome, string>;
 
 /** The reason lines a prompt shows; policy.mode_change spells out what each mode being turned on allows. */
-function reasonsFor(tool: string, sensitive: SensitiveCategory | undefined, p: Record<string, unknown>): string[] {
+function reasonsFor(tool: string, sensitive: SensitiveCategory | undefined, p: Record<string, unknown>, url = ""): string[] {
   if (!sensitive) return [];
+  if (URL_REASONS[tool]) return [URL_REASONS[tool](url)];
+  if (tool === "policy.denylist_change") {
+    const changes = p.changes as DenylistChange[];
+    const globs = (op: DenylistChange["op"]) => changes.filter((change) => change.op === op).map(({ glob }) => glob).join(", ") || "none";
+    return [
+      `Before (affected entries): ${globs("remove")}`,
+      `After (affected entries): ${globs("add")}`,
+      `Reason: ${p.reason}`,
+      REASONS.p,
+    ];
+  }
   if (tool === "policy.mode_change") return modeChangeWarnings(p);
   const r = TOOL_REASONS[tool] ?? REASONS[sensitive];
   return r ? [r] : [];
@@ -228,19 +262,28 @@ export function createRouter<S>(deps: RouterDeps<S>) {
     let action: string | undefined;
     let origin: string | null = null;
     let params: Record<string, unknown> = (cmd.params ?? {}) as Record<string, unknown>;
-    let redact: RedactOpts = {};
+    let isDenylistChange = false;
+    let denylistAuditParams: Record<string, unknown> = {};
+    let decision: { promptId: string; outcome: PromptOutcome } | undefined;
+    const redact: RedactOpts = {};
     /** #171: the tab this command ran on, for the recording hook. */
     let cmdTab: number | undefined;
     const note: AuditNote = {};
     const auditNote = (n: AuditNote) => {
       if (n.authAuto) note.authAuto = true;
+      if (n.params) note.params = { ...note.params, ...n.params };
     };
     const feedBase = () => ({ id: feedId, ts: started, sessionId: cmd.session.id, label: cmd.session.label, tool: toolName, action, origin });
     let release: (() => void) | undefined;
     let abortReject: ((e: RouterError) => void) | undefined;
     const aborted = new Promise<never>((_, rej) => (abortReject = rej));
     aborted.catch(() => {});
-    inflight.set(cmd.id, (e) => abortReject!(e));
+    let abortError: RouterError | undefined;
+    const assertActive = () => { if (abortError) throw abortError; };
+    inflight.set(cmd.id, (e) => {
+      abortError = e;
+      abortReject!(e);
+    });
     setInflight();
 
     const finish = async (ok: boolean, result: unknown, err?: ErrorJson): Promise<Envelope> => {
@@ -253,7 +296,17 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         err = { ...WITHHELD };
       }
       const ms = now() - started;
-      const audit = await buildAudit({ tool: toolName, action, origin, params, outcome: ok ? "ok" : outcomeFor(err?.code), errorCode: err?.code, result: clean, redact, ...note, durationMs: ms });
+      const { params: noteParams, ...noteRest } = note;
+      const audited = isDenylistChange ? denylistAuditParams : noteParams ? { ...params, ...noteParams } : params;
+      const audit = await buildAudit({ tool: toolName, action, origin, params: audited, outcome: ok ? "ok" : outcomeFor(err?.code), errorCode: err?.code, result: clean, redact, ...noteRest, durationMs: ms });
+      if (isDenylistChange) {
+        audit.denylistChange = {
+          requestId: cmd.id,
+          ...(decision ? { promptId: decision.promptId } : {}),
+          decision: decision ? DENYLIST_DECISIONS[decision.outcome] : err?.code === "KILLED" ? "killed" : "not_asked",
+          persistedApproval: false,
+        };
+      }
       deps.feed?.({ ...feedBase(), params: audit.params, status: ok ? "ok" : audit.outcome === "denied" ? "denied" : "error", errorCode: err?.code, ms, resultSummary: audit.resultSummary });
       if (deps.afterCommand) {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -271,7 +324,19 @@ export function createRouter<S>(deps: RouterDeps<S>) {
       const tool = deps.getTool(cmd.tool);
       if (!tool) throw new RouterError("BAD_REQUEST", `Unknown tool "${cmd.tool}"`, "tools/list shows the available tools.");
       toolName = tool.name;
+      isDenylistChange = toolName === "policy.denylist_change";
       params = deps.validate(tool, cmd.params);
+      if (isDenylistChange) {
+        redact.maxString = 500;
+        const reason = String(params.reason);
+        denylistAuditParams = { reason: deps.leaks?.(reason) ? MASK : redactPolicyReason(reason) };
+        try {
+          params = { changes: validateDenylistChanges(params.changes as DenylistChange[]), reason };
+        } catch {
+          throw new RouterError("BAD_REQUEST", "Use exact hostname globs such as example.com or *.example.com.");
+        }
+        denylistAuditParams.changes = params.changes;
+      }
       if (tool.name === "tabs") action = String(params.action);
       if (tool.name === "session.kill_all") {
         if (!deps.killAll) throw new RouterError("UNSUPPORTED", "This extension version has no session.kill_all; use the kill switch in the side panel");
@@ -298,7 +363,8 @@ export function createRouter<S>(deps: RouterDeps<S>) {
             url = tool.name === "nav.goto" ? normalizeNavUrl(String(params.url ?? "")) : String(params.url ?? "");
             break;
           case "tab-or-param":
-            if (params.url) url = String(params.url);
+            // site.clear_data takes a bare host or origin too (#249), read as https like nav.goto.
+            if (params.url) url = tool.name === "site.clear_data" ? normalizeNavUrl(String(params.url)) : String(params.url);
             break;
           case "download":
             url = deps.downloadUrl(Number(params.id), cmd.session.id) ?? "";
@@ -313,10 +379,25 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         origin = url ? originOf(url) : null;
         cmdTab = tabId;
         await deps.guard?.({ tool: tool.name, sensitive: req.sensitive, tabId, url });
-        const policySnapshot = POLICY_TOOLS.has(tool.name) ? await deps.policySnapshot?.(tool.name, params) : undefined;
+        const review = POLICY_TOOLS.has(tool.name) ? await deps.policySnapshot?.(tool.name, params) : undefined;
+        const policySnapshot = typeof review === "string" ? review : undefined;
+        const denylistReview = typeof review === "object" ? review : undefined;
+        if (isDenylistChange) {
+          if (!denylistReview) throw new RouterError("UNSUPPORTED", "This extension cannot review denylist changes");
+          params = { ...params, changes: denylistReview.changes };
+          denylistAuditParams.changes = denylistReview.changes;
+          if (!denylistReview.changes.length) throw new RouterError("BAD_REQUEST", "Nothing to change in the denylist");
+        }
+        assertActive();
         // The D17 chokepoint: exactly one authorize() per command, before any handler.
         // authorize() asks about the site first and the sensitive category second.
-        await deps.authorize({ meta: cmd.session, tool: tool.name, action, url, level: req.level, sensitive: req.sensitive, tabId, summary: summaryFor(tool.name, params, attach), reasons: reasonsFor(tool.name, req.sensitive, params) });
+        await deps.authorize({
+          meta: cmd.session, tool: tool.name, action, url, level: req.level, sensitive: req.sensitive, tabId,
+          summary: summaryFor(tool.name, params, attach, url),
+          reasons: reasonsFor(tool.name, req.sensitive, params, url),
+          ...(isDenylistChange ? { onDecision: (promptId, outcome) => { decision = { promptId, outcome }; } } : {}),
+        });
+        if (isDenylistChange && decision?.outcome !== "once") throw new RouterError("PERMISSION_DENIED", "The exact denylist change requires extension approval");
         // nav.goto resolves its tab inside the handler, so look up the session's current tab here
         // for capture only. No tab yet means nothing can be capturing; the handler still runs.
         let captureTab = tabId;
@@ -325,15 +406,16 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         if (req.sensitive && deps.holdApproval && origin) release = deps.holdApproval(cmd.session.id, origin, req.sensitive);
         if (deps.sensitivePaths) {
           try {
-            redact = { sensitivePaths: await deps.sensitivePaths(tool.name, params, tabId, url) };
+            redact.sensitivePaths = await deps.sensitivePaths(tool.name, params, tabId, url);
           } catch {
-            redact = {};
+            // No additional sensitive fields were identified.
           }
         }
-        deps.feed?.({ ...feedBase(), params: (await buildAudit({ tool: tool.name, action, origin, params, outcome: "ok", redact })).params, status: "running" });
+        deps.feed?.({ ...feedBase(), params: (await buildAudit({ tool: tool.name, action, origin, params: isDenylistChange ? denylistAuditParams : params, outcome: "ok", redact })).params, status: "running" });
         const h = deps.handler(tool.name);
         if (!h) throw new RouterError("UNSUPPORTED", `No handler for ${tool.name} in this extension version`);
-        const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, policySnapshot, auditNote });
+        assertActive();
+        const result = await h({ s: session, meta: cmd.session, p: params, tool, tabId, url, cmdId: cmd.id, policySnapshot, denylistReview, assertActive, auditNote });
         await deps.recordWorkflowStep?.(captured, result);
         // nav.goto and tabs new find or open their tab inside the handler.
         if (deps.afterCommand && (tool.name === "tabs" || tool.name.startsWith("nav."))) {

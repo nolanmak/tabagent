@@ -6,8 +6,11 @@ export const test = base.extend<{}, { h: Harness }>({
     async ({}, use) => {
       const h = new Harness();
       await h.start();
-      await use(h);
-      await h.stop();
+      try {
+        await use(h);
+      } finally {
+        await h.stop();
+      }
     },
     { scope: "worker", timeout: 60_000 },
   ],

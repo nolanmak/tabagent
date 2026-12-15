@@ -240,3 +240,39 @@ test("#107 workflow.edit_draft edits a captured draft that still needs side-pane
     expect.objectContaining({ recipeId: recipe.id, source: "agent", op: "parameterize", index: 2, placeholder: "{{QUERY}}" }),
   ]);
 });
+
+test("reviewed profile replay uses a runtime URL and keeps it out of workflow history", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "profile-workflow-e2e" });
+  const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  const captureUrl = `${h.A}/tall.html?profile=placeholder-capture`;
+  const profileUrl = `${h.A}/tall.html?profile=placeholder-runtime`;
+  await h.ok(c, "workflow.capture_start", { tabId, source: "agent", name: "fixture profile" });
+  await h.ok(c, "nav.goto", { tabId, url: captureUrl });
+  await h.ok(c, "nav.wait", { tabId, for: "load" });
+  await h.ok(c, "act.scroll", { tabId, dy: 500 });
+  const { id } = (await h.ok(c, "workflow.capture_stop", { tabId })).json.recipe;
+  const panel = await h.openPanel();
+  try {
+    await panel.locator(`button[data-parameterize-workflow-step="${id}"]`).click();
+    await expect(panel.locator("#workflows")).toContainText("{{PROFILE_URL}}");
+    await panel.locator(`input[data-dedupe-key="${id}"]`).fill("{{PROFILE_URL}}-{{DATE}}");
+    await panel.locator(`button[data-review-workflow="${id}"]`).click();
+    await expect(panel.locator(`button[data-review-workflow="${id}"]`)).toHaveCount(0);
+  } finally {
+    await panel.close();
+  }
+  const { workflows } = (await h.ok(c, "workflow.list", {})).json;
+  expect(JSON.stringify(workflows.find((recipe: { id: string }) => recipe.id === id))).not.toContain(captureUrl);
+
+  const run = async (url: string, date = "2026-01-01") => (await h.ok(c, "workflow.run", {
+    id, tabId, inputs: { "{{PROFILE_URL}}": url, "{{DATE}}": date },
+  })).json.run;
+  expect(await run("javascript:void(0)")).toMatchObject({ state: "blocked", reasonCode: "ASSERTION_FAILED" });
+  expect(await run(profileUrl)).toMatchObject({ state: "succeeded" });
+  expect(h.ctx.pages().some((page) => page.url() === profileUrl)).toBe(true);
+  expect(await run(profileUrl)).toMatchObject({ state: "skipped" });
+  expect(await run(profileUrl, "2026-01-02")).toMatchObject({ state: "succeeded" });
+  const history = await h.ok(c, "workflow.runs", { id });
+  expect(JSON.stringify(history.json)).not.toContain(profileUrl);
+});

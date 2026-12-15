@@ -15,9 +15,13 @@ export const ERROR_CODES = [
   "KILLED",
   "UNSUPPORTED",
   "DEBUGGER_DETACHED",
+  /** Another extension has a frame in the tab, so Chrome refuses to let TabAgent debug it. */
+  "FOREIGN_EXTENSION_FRAME",
   "DIALOG_OPEN",
   "TOO_LARGE",
   "CAPTCHA_UNSOLVED",
+  /** #218: too many live viewers (HTTP 429). */
+  "RATE_LIMITED",
   "INTERNAL",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

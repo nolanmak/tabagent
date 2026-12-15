@@ -101,7 +101,7 @@ test("executable downloads: filename wrapped as page data, downloads.read asks (
   await denyGate(w, "e", () => call(w, c, "downloads.read", { id }));
   // The tool list has nothing that opens, runs or moves a downloaded file.
   const tools = (await c.listTools()).tools.map((t) => t.name);
-  expect(tools.filter((n) => /download/.test(n)).sort()).toEqual(["downloads_list", "downloads_read", "downloads_wait"]);
+  expect(tools.filter((n) => /download/.test(n)).sort()).toEqual(["downloads_list", "downloads_read", "downloads_start", "downloads_wait"]); // downloads.start (#233) saves only; nothing opens or runs a file
   expect(tools.filter((n) => /open|exec|run|shell|launch/.test(n) && !/workflow/.test(n))).toEqual([]);
 });
 
@@ -121,7 +121,7 @@ test("D31 uploads: the bridge secret file and ../ traversal out of the upload di
     const { result } = await w.h.answerPrompt("once", () => call(w, c, "act.upload", { ref, paths }));
     const r = result as any;
     expect(r.isError, `${paths}: ${r.text}`).toBe(true);
-    expect(r.text, String(paths)).toMatch(/PERMISSION_DENIED: Uploads are limited to|NOT_FOUND/);
+    expect(r.text, String(paths)).toMatch(/PERMISSION_DENIED: .* is outside the upload dirs|NOT_FOUND/);
   }
   const ok = join(w.h.home, "uploads", "passport.txt");
   writeFileSync(ok, "fictional passport scan");

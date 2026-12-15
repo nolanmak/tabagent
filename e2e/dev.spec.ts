@@ -140,3 +140,31 @@ test("js.eval, cookies.get, storage.get ask the user first (#18)", async ({ h })
 });
 
 // iframe + shadow DOM coverage moved to frames.spec.ts (#19)
+
+test("site.clear_data clears the site's cookie and localStorage after asking; a sibling site keeps its own (#249)", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp();
+  // Sibling site first (B = 127.0.0.1), then the site to clear (A = localhost) in a second session tab.
+  await h.ok(c, "nav.goto", { url: `${h.B}/storage.html` });
+  const bTab = payload(await h.ok(c, "tabs", { action: "list" })).tabs[0].tabId as number;
+  const aTab = (await h.ok(c, "tabs", { action: "new", url: `${h.A}/storage.html` })).json.tabId as number;
+  await h.ok(c, "tabs", { action: "select", tabId: aTab });
+  const read = async () => payload(await h.ok(c, "js.eval", { expression: "document.cookie + '|' + localStorage.getItem('theme')" })).value;
+  expect(await read()).toBe("sid=abc123|dark");
+
+  const asked = await h.answerPrompt("once", () => h.ok(c, "site.clear_data", { reload: false }));
+  expect(`${asked.title} ${asked.summary}`).toContain("clear cookies and site data for localhost");
+  const r = payload(asked.result as any);
+  expect(r).toMatchObject({ site: "localhost", reloaded: 0 });
+  expect(r.cookies).toBeGreaterThanOrEqual(1);
+
+  // A page on the cleared site that sets nothing sees neither the cookie nor localStorage.
+  await h.ok(c, "nav.goto", { url: `${h.A}/p/after-clear`, tabId: aTab });
+  expect(await read()).toBe("|null");
+  await h.ok(c, "tabs", { action: "select", tabId: bTab });
+  expect(await read()).toBe("sid=abc123|dark");
+
+  // Pre-approved (devAllowSensitive): no prompt; the session's tab on the site is reloaded by default.
+  await h.ok(c, "tabs", { action: "select", tabId: aTab });
+  expect(payload(await h.ok(c, "site.clear_data")).reloaded).toBe(1);
+});

@@ -99,15 +99,18 @@ export async function sessionsView(): Promise<SessionView[]> {
     }),
   );
   const names = namesOf();
-  return list.map((s) => sessionView(s, titles, recordingOf(s.id), { names, running: runningOf(s.id) }));
+  return list.map((s) => sessionView(s, titles, recordingOf(s.id), { names, running: runningOf(s.id), live: liveOf(s.id) }));
 }
 
 /** #189: the user's session names (from the bridge) and whether a session has a command running (index.ts owns both). */
 let namesOf: () => Record<string, string> = () => ({});
 let runningOf: (sessionId: string) => boolean = () => false;
-export function setSessionViewLookups(o: { names?: () => Record<string, string>; running?: (sessionId: string) => boolean }) {
+/** #218: how many people watch a session live (outside the browser). */
+let liveOf: (sessionId: string) => number = () => 0;
+export function setSessionViewLookups(o: { names?: () => Record<string, string>; running?: (sessionId: string) => boolean; live?: (sessionId: string) => number }) {
   if (o.names) namesOf = o.names;
   if (o.running) runningOf = o.running;
+  if (o.live) liveOf = o.live;
 }
 
 /** #189: activity reorders the panel's lists; re-send the view at most this often while a session is busy. */

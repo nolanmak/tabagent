@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, shouldSkipDuplicate, type LocatorCandidate } from "../src/pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate } from "../src/pure/workflow";
 
 describe("workflow capture (#68, #69)", () => {
   it("redacts secrets and retains a semantic locator instead of a raw DOM snapshot", () => {
@@ -197,6 +197,23 @@ describe("draft recipe edits (#107)", () => {
     }
     throw new Error("no throw");
   };
+
+  it("replaces a captured navigation URL and removes the scroll's redundant page URL", () => {
+    const url = "https://profiles.example/placeholder";
+    const r = draft({ steps: [{ kind: "navigate", url }, { kind: "wait", waitFor: "load" }, { kind: "scroll", url, dy: 500 }] });
+    const { recipe, applied } = applyDraftEdits(r, [{ op: "parameterize", index: 0, name: "PROFILE_URL" }]);
+    expect(JSON.stringify(recipe)).not.toContain(url);
+    expect(applied).toEqual([{ op: "parameterize", index: 0, kind: "navigate", placeholder: "{{PROFILE_URL}}" }]);
+    expect(isReadOnlyNavigationRecipe(recipe.steps)).toBe(true);
+    expect(isReadOnlyNavigationRecipe([...recipe.steps, { kind: "click" }])).toBe(false);
+    const step = recipe.steps[0];
+    expect(replayBlockReason(step)).toBeNull();
+    expect(resolveReplayUrl(step, { "{{PROFILE_URL}}": url })).toBe(url);
+    expect(resolveReplayUrl(step, {})).toBeNull();
+    for (const invalid of ["/relative", "https:relative", "file:///profile", "https://user:pass@profiles.example/placeholder"]) {
+      expect(resolveReplayUrl(step, { "{{PROFILE_URL}}": invalid })).toBeNull();
+    }
+  });
 
   it("applies ops in order; each index refers to the list left by the previous ops", () => {
     // Removing step 1 (wait) shifts the Search input from 3 to 2.

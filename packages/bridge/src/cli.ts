@@ -1,16 +1,16 @@
-// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | settings | kill | approve | skill | config | setup | <tool>
+// tabagent CLI: serve | mcp | pair | status | tools | token | audit | tasks | sessions | recordings | watch | extension | settings | kill | approve | skill | config | setup | <tool>
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync, watchFile } from "node:fs";
+import { existsSync, readFileSync, statSync, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { getTool, INBOX_EVENT_PATH, runHeaders, runTagFromEnv, TIMEOUTS, toolsForProfiles, type OutputResponse } from "@tabagent/protocol";
+import { getTool, INBOX_EVENT_PATH, INBOX_HEADERS, runHeaders, runTagFromEnv, TIMEOUTS, toolsForProfiles, type OutputResponse } from "@tabagent/protocol";
 import { parseFlags, toolParamsFromArgs, type Flags } from "./args";
 import { api, ensureDaemon, health, restCall } from "./client";
 import { auditPath, configPath, loadConfig } from "./config";
 import { Daemon } from "./daemon";
 import { buildMcpServer, channelPushHandler } from "./mcp";
-import { findAgentPid, readPs } from "./agents/ancestry";
+import { findAgentPid, pidChain, readPs } from "./agents/ancestry";
 import { channelName, channelsFlag, readArgs } from "./agents/channels";
 import { InboxClient } from "./inbox-client";
 import { approveCommand, profilesCommand, statusLines, auditTail, configCommand, formatAuditLine, helpText, killCommand, recordingsCommand, sessionsCommand, settingsCommand, skillCommand, tasksCommand, tokenCommand, toolOutput, toolsCommand, type Out, type ToolCall } from "./commands";
@@ -20,6 +20,10 @@ import { recordingsS3Command } from "./recordings/s3-cli";
 import { BRIDGE_VERSION } from "./version";
 import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
+import { watchCommand } from "./watch/command";
+import { extensionCommand } from "./extensionCli";
+import { detailsCommand } from "./details";
+import { createInterface } from "node:readline/promises";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
@@ -83,6 +87,8 @@ async function cmdMcp(f: Flags) {
   const detected = findAgentPid(process.ppid, readPs)
     .catch(() => undefined)
     .then(async (pid) => ({ pid, channels: await channelsFlag(pid, readArgs, channelName(process.env)) }));
+  // #237: this proxy's pid chain, so the bridge can join the session to its agent even with no inbox link.
+  const chain = pidChain(process.pid, readPs).catch(() => [process.pid]);
 
   const up = await ensureDaemon(cfg.port, CLI_PATH);
   if (!up.health) log(`could not start a bridge on port ${cfg.port}; see ${join(dirname(configPath()), "bridge.log")}`);
@@ -94,7 +100,8 @@ async function cmdMcp(f: Flags) {
 
   // Multi-profile MP3: the Chrome profile for this whole session (`--profile` already picks the tool set).
   const browser = typeof f.browser === "string" ? f.browser : (process.env.TABAGENT_BROWSER ?? "");
-  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(client ? { "x-tabagent-client": client } : {}), ...(browser ? { "x-tabagent-browser": browser } : {}), ...run });
+  let pids = "";
+  const headers = () => ({ "x-tabagent-mcp": "1", "x-tabagent-session": sessionId, ...(pids ? { [INBOX_HEADERS.pids]: pids } : {}), ...(client ? { "x-tabagent-client": client } : {}), ...(browser ? { "x-tabagent-browser": browser } : {}), ...run });
   const call = async (tool: string, params: Record<string, unknown>): Promise<OutputResponse> => {
     let r = await restCall({ port: cfg.port, token, headers: headers() }, tool, params);
     if (!r.ok && r.error?.code === "NO_EXTENSION" && /Cannot reach/.test(r.error.message)) {
@@ -105,6 +112,7 @@ async function cmdMcp(f: Flags) {
   };
   // AD4/AD5: the agent inbox. Registered right after initialize; reconnects and re-registers on its own.
   const { pid, channels } = await detected;
+  pids = (await chain).join(",");
   if (channels === "1") log("instant delivery: this agent loaded TabAgent as a channel (experimental)");
   // AD9: an ignored channel permission request is logged here and audited by the bridge.
   const onIgnored = (method: string) => {
@@ -265,6 +273,31 @@ async function bridgeCall(f: Flags): Promise<ToolCall> {
   return (tool, params) => restCall({ port: cfg.port, token: process.env.TABAGENT_TOKEN ?? cfg.secret }, tool, params);
 }
 
+/** LV7: `tabagent watch`, with the CLI's own token (viewer-capable, LV5). */
+async function cmdWatch(pos: string[], f: Flags) {
+  const cfg = portOf(f);
+  if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
+  const code = await watchCommand(pos, f, {
+    port: cfg.port,
+    token: process.env.TABAGENT_TOKEN ?? cfg.secret,
+    env: process.env,
+    cwd: process.cwd(),
+    stdout: process.stdout,
+    stderr: process.stderr,
+    stdin: process.stdin,
+    writeFile: (p, bytes) => writeFileSync(p, bytes, { mode: 0o600 }),
+    onSignal: (cb) => {
+      const sigs = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+      for (const s of sigs) process.on(s, cb);
+      return () => {
+        for (const s of sigs) process.off(s, cb);
+      };
+    },
+  });
+  // The kitty/iTerm2 payload can be megabytes: let stdout drain before exiting.
+  process.stdout.write("", () => process.exit(code));
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 const { f, rest: pos } = parseFlags(rest);
 switch (cmd) {
@@ -318,6 +351,26 @@ switch (cmd) {
     const cfg = portOf(f);
     if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
     print(await approveCommand(pos, f, { platform: process.platform, api: (path, method, body) => api(cfg.port, cfg.secret, path, method, body) }));
+    break;
+  }
+  case "watch":
+    await cmdWatch(pos, f);
+    break;
+  case "extension": {
+    // #224: always the CLI's own secret (never TABAGENT_TOKEN): only the local owner reloads the extension.
+    const cfg = portOf(f);
+    if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
+    print(await extensionCommand(pos, f, (path, method, body) => api(cfg.port, cfg.secret, path, method, body)));
+    break;
+  }
+  case "details": {
+    // `details setup` asks questions only on a real terminal; piped or scripted runs use `details set`.
+    const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
+    try {
+      print(await detailsCommand(pos, f, { ask: rl ? (q) => rl.question(q) : undefined }));
+    } finally {
+      rl?.close();
+    }
     break;
   }
   case "skill":

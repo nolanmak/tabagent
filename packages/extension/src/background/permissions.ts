@@ -118,7 +118,8 @@ export interface GateRequest {
   summary: string;
   reasons: string[];
   tabId?: number;
-  /** Category g only. `signup` (#112): asked every time; "Always" neither skips nor is stored. */
+  onDecision?: (promptId: string, outcome: PromptOutcome) => void;
+  /** Category g only. For signups (#112), "Always" neither skips the prompt nor is stored. */
   auth?: { accountId: string; accountMasked: string; provider: string; signup?: boolean };
 }
 
@@ -132,7 +133,8 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
     const st = await policyState();
     const signup = !!g.auth?.signup;
     // #112 D1: a sign-up has no saved account to be "Always" for, and authAuto never skips it either.
-    const d = resolve(st, { sessionId: meta.id, cap: (meta.cap as Level) ?? "full", sites: meta.sites ?? [], url: g.url, level: g.level, sensitive: g.sensitive, accountId: signup ? undefined : g.auth?.accountId, signup });
+    const localQaSignup = signup && g.tool === "auth.signup" && g.auth?.provider === "local-qa";
+    const d = resolve(st, { sessionId: meta.id, cap: (meta.cap as Level) ?? "full", sites: meta.sites ?? [], url: g.url, level: g.level, sensitive: g.sensitive, accountId: signup ? undefined : g.auth?.accountId, signup, localQaSignup });
     if (d.decision === "allow") return d.via;
     if (d.decision === "deny") throw err(d.code, d.message, d.hint);
     if (d.kind === "sensitive" && !signup && held.has(`${meta.id}|${d.origin}|${d.category}`)) return undefined;
@@ -155,8 +157,9 @@ export async function authorize(g: GateRequest): Promise<AllowedVia> {
     const cat = d.category;
     const kind: PromptKind = cat === "f" ? "attach" : "sensitive";
     const summary = cat === "g" && g.auth && !signup ? `sign in to ${d.origin} as ${g.auth.accountMasked} with ${g.auth.provider}` : g.summary;
-    const { outcome } = prompts.request({ kind, sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, sensitive: { category: cat, description: CATEGORY_TEXT[cat] }, ...(cat === "g" && g.auth ? { auth: g.auth } : {}), tool: g.tool, summary, reasons: g.reasons, tabId: g.tabId });
+    const { promptId, outcome } = prompts.request({ kind, sessionId: meta.id, sessionLabel: meta.label, origin: d.origin, sensitive: { category: cat, description: CATEGORY_TEXT[cat] }, ...(cat === "g" && g.auth ? { auth: g.auth } : {}), tool: g.tool, summary, reasons: g.reasons, tabId: g.tabId });
     const o = await outcome;
+    g.onDecision?.(promptId, o);
     if (o === "always" && !signup) {
       const next = applySensitiveAnswer(st, d.origin, cat, o, g.auth?.accountId);
       if (next !== st) await updateSettings({ sites: next.sites });
@@ -173,7 +176,27 @@ export async function requireSite(meta: SessionMeta, url: string, level: Level, 
   await authorize({ meta, url, level, tool, summary, reasons: [] });
 }
 
-const CATS = new Set(["a", "b", "c", "d", "e", "f", "g", "p", "r"]);
+/**
+ * #248 (multi-profile MP3a): may this session move into this Chrome profile from `fromName`? Asked in this
+ * profile's panel every time (Deny / Allow once); YOLO here lets it through without a prompt. Throws
+ * PERMISSION_DENIED, PROMPT_TIMEOUT or KILLED; resolves with who approved it.
+ */
+export async function requireSwitch(meta: SessionMeta | GateRequest["meta"], fromName: string, toName: string): Promise<"owner" | "yolo"> {
+  let asked = false;
+  await authorize({
+    meta,
+    url: "",
+    level: null,
+    sensitive: "s",
+    tool: "browsers",
+    summary: `move from "${fromName}" to "${toName}"`,
+    reasons: [`It leaves "${fromName}" and acts with the accounts signed in here`],
+    onDecision: () => (asked = true),
+  });
+  return asked ? "owner" : "yolo";
+}
+
+const CATS = new Set(["a", "b", "c", "d", "e", "f", "g", "p", "r", "s"]);
 
 export interface SensitiveOpts {
   tabId?: number;
@@ -209,7 +232,7 @@ export async function requireSensitive(meta: SessionMeta, url: string, a: string
 }
 
 function legacyCategory(tool: string, reasons: string[]): SensitiveCategory {
-  const stat: Record<string, SensitiveCategory> = { "js.eval": "c", "nav.wait": "c", "cookies.get": "d", "storage.get": "d", "network.get": "d", "act.upload": "e", "downloads.read": "e", tabs: "f" };
+  const stat: Record<string, SensitiveCategory> = { "js.eval": "c", "nav.wait": "c", "cookies.get": "d", "storage.get": "d", "network.get": "d", "act.upload": "e", "downloads.read": "e", "downloads.start": "e", "site.clear_data": "b", tabs: "f" };
   if (stat[tool]) return stat[tool];
   if (reasons.some((r) => /password|card|ssn|bank account|form with/i.test(r))) return "a";
   return "b";

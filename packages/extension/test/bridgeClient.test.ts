@@ -74,6 +74,29 @@ describe("bridge client", () => {
     expect(ws.sent[0]).toMatchObject({ type: "hello", protocolVersion: 1, extensionVersion: "0.1.0", secret: "s3", features: ["files.resolve"] });
     expect(ws.sent[0].browserId).toBeUndefined();
   });
+  it("#224: the hello carries the build id when there is one", async () => {
+    const mk = (buildId?: string) =>
+      createBridgeClient({
+        makeSocket: (u) => new FakeWs(u),
+        loadConfig: async () => ({ port: 4000, secret: "s3" }),
+        saveSecret: async () => {},
+        onMessage: () => {},
+        protocolVersion: 1,
+        extensionVersion: "0.1.0",
+        extensionId: "ext",
+        ...(buildId ? { buildId } : {}),
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval: (h) => clearInterval(h as any),
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (h) => clearTimeout(h as any),
+      });
+    await mk("abc123").connect();
+    FakeWs.all[0].open();
+    expect(FakeWs.all[0].sent[0].buildId).toBe("abc123");
+    await mk().connect();
+    FakeWs.all[1].open();
+    expect("buildId" in FakeWs.all[1].sent[0]).toBe(false);
+  });
   it("multi-profile: the hello carries this profile's browserId, name and tab count", async () => {
     const identity = vi.fn(async () => ({ browserId: "aaaaaaaa-1111-4111-8111-111111111111", browserName: "work@x.com", tabCount: 4 }));
     const c = createBridgeClient({

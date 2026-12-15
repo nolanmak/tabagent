@@ -27,7 +27,7 @@ export const SENSITIVE_CATEGORIES: Record<SensitiveCategory, string> = {
   r: "Accepting a proposed workflow repair",
 };
 
-export type Group = "tabs" | "nav" | "page" | "act" | "form" | "extract" | "dialog" | "dev" | "files" | "session" | "auth" | "policy" | "settings" | "workflow" | "task";
+export type Group = "tabs" | "nav" | "page" | "act" | "form" | "extract" | "dialog" | "dev" | "files" | "site" | "session" | "auth" | "policy" | "settings" | "workflow" | "task";
 export type Profile = "core" | "forms" | "data" | "dev" | "full" | "auth";
 export const PROFILES: Profile[] = ["core", "forms", "data", "dev", "full", "auth"];
 
@@ -75,7 +75,8 @@ export function isPageField(s: z.ZodType): boolean {
 
 /** Integer without zod's ±2^53 bounds, which bloat the MCP tools/list JSON (#30 budget). */
 const zint = () => z.number().refine(Number.isInteger, { message: "Expected an integer" });
-const tabId = zint().optional().describe("Default: active tab");
+// #230: no per-param description (it cost ~9 tokens a tool); the MCP instructions say tabId defaults to the active tab.
+const tabId = zint().optional();
 const ref = refParam().describe("Element ref, e.g. e12");
 const actTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, default ${TIMEOUTS.action}`);
 const navTimeout = zint().positive().max(TIMEOUTS.max).optional().describe(`ms, default ${TIMEOUTS.navigation}`);
@@ -83,11 +84,27 @@ const loose = <T extends z.ZodRawShape>(shape: T) => z.looseObject(shape);
 const empty = loose({});
 const urlTitle = { url: page(z.string()).optional(), title: page(z.string()).optional() };
 
+/** site.clear_data (#249): Chrome browsingData types it clears; `cache` (the HTTP cache) only when asked. */
+export const SITE_DATA_TYPES = ["cookies", "localStorage", "indexedDB", "cacheStorage", "serviceWorkers", "fileSystems", "cache"] as const;
+export type SiteDataType = (typeof SITE_DATA_TYPES)[number];
+export const isSiteDataType = (s: string): s is SiteDataType => (SITE_DATA_TYPES as readonly string[]).includes(s);
+
 function def<S extends z.ZodObject>(d: ToolDef<S>): ToolDef<S> {
   return d;
 }
 
 const NAV_RESULT = loose({ ...urlTitle, status: z.number().optional() });
+/**
+ * Another extension's frame blocked debugging the tab (FOREIGN_EXTENSION_FRAME), so nav.goto opened
+ * the url once in a fresh tab of the session: `tabId` is that tab, `replacedTabId` the one it left.
+ */
+const NAV_GOTO_RESULT = loose({
+  ...urlTitle,
+  status: z.number().optional(),
+  recovered: z.literal("fresh-tab").optional(),
+  tabId: z.number().int().optional(),
+  replacedTabId: z.number().int().optional(),
+});
 /** #64: a submit click that changed nothing returns the form's remaining blockers. */
 const SUBMIT_RESULT = loose({ blockers: page(z.array(z.unknown())).optional(), hint: z.string().optional() });
 
@@ -96,7 +113,7 @@ export const TOOLS = [
   def({
     name: "tabs",
     group: "tabs",
-    description: "Manage this session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.",
+    description: "This session's tabs. attach adopts the user's active tab (always asks). profile: a Chrome profile from browsers.",
     params: z.object({
       action: z.enum(["list", "new", "select", "close", "attach"]),
       tabId,
@@ -126,14 +143,14 @@ export const TOOLS = [
   def({
     name: "nav.goto",
     group: "nav",
-    description: "Navigate the tab to a URL and wait for load.",
+    description: "Go to a URL and wait for load.",
     params: z.object({
       url: z.string(),
       tabId,
       waitUntil: z.enum(["load", "domcontentloaded", "networkidle", "none"]).optional(),
       timeout: navTimeout,
     }),
-    result: NAV_RESULT,
+    result: NAV_GOTO_RESULT,
     level: "act",
     pageContent: ["url", "title"],
     profiles: ["core"],
@@ -364,7 +381,7 @@ export const TOOLS = [
   def({
     name: "act.press",
     group: "act",
-    description: "Press a key or chord, e.g. Enter, Tab, Escape, ArrowDown, Control+a, Meta+Shift+k.",
+    description: "Press a key or chord, e.g. Enter, Escape, Control+a, Meta+Shift+k.",
     params: z.object({ key: z.string(), ref: ref.optional(), tabId, timeout: actTimeout }),
     result: empty,
     level: "act",
@@ -425,13 +442,15 @@ export const TOOLS = [
   def({
     name: "act.upload",
     group: "act",
-    description: "Set files on a file input. Paths must be inside the bridge's upload dirs (default ~/.tabagent/uploads). Asks the user.",
+    // #230: in core, so every agent can attach files; ref may be a drop zone (smart target, then a real drop).
+    description: "Attach files via a file input, drop zone or upload button ref. Paths must be in the upload dirs (~/.tabagent/uploads). Asks the user.",
     params: z.object({ ref, paths: z.array(z.string()).min(1), tabId, timeout: actTimeout }),
-    result: loose({ files: z.array(loose({ name: z.string(), size: z.number().optional() })).optional() }),
+    // input: the file input used; via: self | descendant | label | zone | page | chooser | drop.
+    result: loose({ files: z.array(loose({ name: z.string(), size: z.number().optional() })).optional(), input: z.string().optional(), via: z.string().optional() }),
     level: "act",
     sensitive: "e",
     pageContent: [],
-    profiles: ["forms"],
+    profiles: ["core"],
     lite: "unsupported",
     handledBy: "both",
   }),
@@ -464,6 +483,19 @@ export const TOOLS = [
     profiles: ["core"],
     lite: "supported",
     handledBy: "extension",
+  }),
+  def({
+    name: "form.details",
+    group: "form",
+    description: "The user's saved name, email, phone and address for form.fill. Empty: ask them to run `tabagent details setup`.",
+    params: z.object({}),
+    result: loose({ details: z.record(z.string(), z.string()), hint: z.string().optional() }),
+    level: "none",
+    pageContent: [],
+    // Not core (#30 budget); forms and auth (sign-up forms) list it.
+    profiles: ["forms", "auth"],
+    lite: "supported",
+    handledBy: "bridge",
   }),
   def({
     name: "form.blockers",
@@ -677,7 +709,7 @@ export const TOOLS = [
   def({
     name: "downloads.list",
     group: "files",
-    description: "Downloads started by this session's tabs.",
+    description: "This session's downloads.",
     params: z.object({}),
     result: loose({ downloads: z.array(loose({ id: z.number(), filename: page(z.string()), url: page(z.string()).optional(), state: z.string() })) }),
     level: "none",
@@ -689,7 +721,7 @@ export const TOOLS = [
   def({
     name: "downloads.wait",
     group: "files",
-    description: "Wait for the next (or a given) download of this session to complete.",
+    description: "Wait for this session's next (or given) download to finish.",
     params: z.object({ id: zint().optional(), timeout: navTimeout }),
     result: loose({ id: z.number(), filename: page(z.string()), url: page(z.string()).optional(), state: z.string() }),
     level: "none",
@@ -701,7 +733,7 @@ export const TOOLS = [
   def({
     name: "downloads.read",
     group: "files",
-    description: "Read a completed download of this session (UTF-8 text or base64; max 5 MB). Asks the user.",
+    description: "Read this session's completed download (UTF-8 or base64, max 5 MB). Asks the user.",
     params: z.object({ id: zint() }),
     result: loose({
       id: z.number(),
@@ -718,6 +750,42 @@ export const TOOLS = [
     lite: "supported",
     handledBy: "both",
   }),
+  def({
+    name: "downloads.start",
+    group: "files",
+    // #233: saves with the user's cookies, so a signed-in PDF in Chrome's viewer works. Gated like
+    // act.upload (category e). Short description and a bare tabId: the full profile is at its 8000-token budget.
+    description: "Download url, or the tab's document (e.g. an open PDF). Asks unless YOLO.",
+    params: z.object({ url: z.string().optional(), filename: z.string().optional(), tabId: zint().optional() }),
+    result: loose({ id: z.number(), filename: page(z.string()).optional(), url: page(z.string()).optional(), state: z.string(), mime: z.string().optional(), bytes: z.number().optional() }),
+    level: "act",
+    sensitive: "e",
+    pageContent: ["filename", "url"],
+    profiles: ["core"],
+    lite: "supported",
+    handledBy: "extension",
+  }),
+  // ---------------- site ----------------
+  def({
+    name: "site.clear_data",
+    group: "site",
+    // #249: Chrome's "Delete data for this site" (eTLD+1 and subdomains), for a stuck sign-in. Destructive,
+    // so category b: asks unless YOLO. In core so every client has it; kept short for the core budget, so
+    // `types` is checked by refine (no enum in tools/list; docs/tools.md and the skill list the names).
+    description: "Clear the tab's (or url's) site cookies and storage; signs you out there. Asks unless YOLO.",
+    params: z.object({
+      url: z.string().optional(),
+      types: z.array(z.string().refine(isSiteDataType, { message: `One of ${SITE_DATA_TYPES.join(", ")}` })).optional(),
+      reload: z.boolean().optional(),
+    }),
+    result: loose({ site: z.string(), types: z.array(z.string()), cookies: z.number(), origins: z.number(), reloaded: z.number() }),
+    level: "act",
+    sensitive: "b",
+    pageContent: [],
+    profiles: ["core"],
+    lite: "supported",
+    handledBy: "extension",
+  }),
   // ---------------- session ----------------
   def({
     name: "policy.denylist_change",
@@ -725,9 +793,9 @@ export const TOOLS = [
     description: "Request an exact add/remove change to the extension denylist. Always requires a visible extension approval; YOLO and saved site permissions do not bypass it.",
     params: z.object({
       changes: z.array(z.object({ op: z.enum(["add", "remove"]), glob: z.string() })).min(1).max(50),
-      reason: z.string().min(1).max(500),
+      reason: z.string().trim().min(1).max(500),
     }),
-    result: loose({ status: z.literal("applied"), denylist: z.array(z.string()), applied: z.array(z.object({ op: z.enum(["add", "remove"]), glob: z.string() })) }),
+    result: z.object({ status: z.literal("applied"), changes: z.array(z.object({ op: z.enum(["add", "remove"]), glob: z.string() })) }),
     level: "full",
     sensitive: "p",
     pageContent: [],
@@ -824,7 +892,7 @@ export const TOOLS = [
   def({
     name: "workflow.run",
     group: "workflow",
-    description: "Run a user-reviewed low-risk recipe in an owned tab. Supply values only for user-reviewed input parameters; stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.",
+    description: "Run a reviewed low-risk recipe in an owned tab. Supply reviewed input or read-only URL values. Stops for secrets, sign-in, MFA, risky actions, missing targets, or ambiguous repairs.",
     params: z.object({ id: z.string().uuid(), tabId, inputs: z.record(z.string(), z.string().max(1000)).optional() }),
     result: loose({ run: z.unknown() }),
     level: "act",
@@ -839,7 +907,7 @@ export const TOOLS = [
   def({
     name: "workflow.edit_draft",
     group: "workflow",
-    description: "Edit a draft recipe: remove steps or make fixed inputs {{NAME}} parameters. Ops run in order; each index is into the list left by earlier ops. All-or-nothing. Drafts only; still needs user review.",
+    description: "Remove draft steps or turn fixed inputs and read-only URLs into {{NAME}} parameters. Edits apply atomically in order. Indexes refer to steps after prior edits. User review is required.",
     params: z.object({
       id: z.string().uuid(),
       ops: z
@@ -912,11 +980,14 @@ export const TOOLS = [
   def({
     name: "browsers",
     group: "session",
-    description: "Chrome profiles you can use, and the one this session is bound to.",
-    params: z.object({}),
+    description: "Chrome profiles you can use, and the one this session is bound to. switch moves it to profile (asks the user).",
+    // #248: the bridge checks that switch has a profile (1-100 characters), like tabs (MP13: no length keywords).
+    params: z.object({ action: z.enum(["list", "switch"]).optional(), profile: z.string().optional() }),
     result: loose({
       browsers: z.array(loose({ id: z.string(), name: z.string(), connected: z.boolean(), isDefault: z.boolean(), tabCount: z.number().nullable() })),
       bound: z.string().nullable(),
+      switched: z.boolean().optional(),
+      from: z.string().nullable().optional(),
     }),
     level: "none",
     pageContent: [],

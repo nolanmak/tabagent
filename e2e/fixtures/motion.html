@@ -3,7 +3,18 @@
   body { margin: 0; font: 16px system-ui, sans-serif; background: #fff; }
   label, input, button { display: block; margin: 8px 16px; }
   .tall { height: 3000px; background: linear-gradient(#fff, #e0f2fe); }
-</style></head><body>
+</style>
+<link rel="stylesheet" href="css/motion.css?sig=CSS-LINK-QUERY">
+<script>
+  // #246: a cross-origin stylesheet (?xcss=<other origin>), whose text the recorder reads through CDP.
+  const xcss = new URLSearchParams(location.search).get("xcss");
+  if (xcss) {
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = xcss + "/motion-x.css?sig=XSHEET-QUERY";
+    document.head.appendChild(l);
+  }
+</script></head><body>
 <h1 id="h">Motion fixture</h1>
 <label for="pw">Password</label><input id="pw" type="password" name="password">
 <label for="card">Card number</label><input id="card" autocomplete="cc-number" name="cc">
@@ -12,6 +23,7 @@
 <button id="add" type="button" onclick="const li = document.createElement('li'); li.textContent = 'added item'; document.getElementById('list').appendChild(li)">Add item</button>
 <ul id="list"></ul>
 <img id="img" src="/missing.png?sig=SIGNED-QUERY" alt="" width="10" height="10">
+<img id="pic" src="motion-pixel.png?sig=PIC-QUERY" alt="" width="4" height="4">
 <a id="next" href="motion-2.html">Next page</a>
 <div class="tall"></div>
 <script>

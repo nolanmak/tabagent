@@ -277,7 +277,7 @@ body.panel { padding: 0 0 var(--s-6); min-width: 0; overflow-x: hidden; }
 .psummary:empty { display: none; }
 .reasons { list-style: none; margin: var(--s-2) 0 0; padding: 0; color: var(--warn-text); font-size: var(--text-sm); }
 .reasons:empty { display: none; }
-.reasons li { position: relative; padding-left: 18px; margin: 2px 0; }
+.reasons li { position: relative; padding-left: 18px; margin: 2px 0; overflow-wrap: anywhere; }
 .reasons li::before { content: "!"; position: absolute; left: 0; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--warn-soft); color: var(--warn-text); font: 700 9px/13px var(--font-sans); text-align: center; }
 .pmeta { margin-top: var(--s-2); display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--text-xs); }
 .pmeta .countdown { font-variant-numeric: tabular-nums; }
@@ -407,6 +407,8 @@ button.session-tab.active { color: var(--fg); font-weight: 500; }
 .rec-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--danger); vertical-align: middle; animation: rec-pulse 1.6s ease-in-out infinite; }
 @keyframes rec-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+/* #218: "Live: N viewers" on a session row while someone watches it outside the browser. */
+.live-viewers { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 600; color: var(--danger); border: 1px solid currentColor; vertical-align: middle; }
 button.rec-toggle { flex: none; }
 button.rec-toggle.on { color: var(--danger-text); }
 button.rec-toggle.on:hover { color: var(--danger-text); background: var(--danger-soft); }
@@ -718,6 +720,7 @@ body.prompt { display: flex; align-items: center; justify-content: center; min-h
 .browser-badge .browser-word { flex: none; }
 .browser-badge .browser-tab { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); font-weight: 400; }
 .browser-badge .browser-tab::before { content: "·"; margin-right: 6px; color: var(--faint); }
+.browser-badge.elsewhere { text-overflow: ellipsis; font-style: italic; }
 /* #202: the badge opens the session's tab; the toggle lists its tabs by title. */
 button.browser-open { display: inline-flex; max-width: calc(100% - 28px); min-height: 0; padding: 0; border: 0; background: none; border-radius: var(--radius-full); vertical-align: middle; cursor: pointer; }
 button.browser-open:hover .browser-badge { color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-strong); }

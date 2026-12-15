@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AGENT_GRANT_CODES,
+  BROWSER_SWITCH_FEATURE,
   browserDisplayName,
   BrowsersListSchema,
   BrowsersSetDefaultSchema,
@@ -50,8 +51,10 @@ describe("browsers messages", () => {
 });
 
 describe("browserDisplayName (D1 order)", () => {
-  it("email, else label, else Profile <short id>", () => {
-    expect(browserDisplayName({ email: "a@b.com", label: "Work", browserId: ID })).toBe("a@b.com");
+  it("label, else email, else Profile <short id>", () => {
+    // A label the user typed wins over the account email (#227: the email is now asked for at pairing).
+    expect(browserDisplayName({ email: "a@b.com", label: "Work", browserId: ID })).toBe("Work");
+    expect(browserDisplayName({ email: "a@b.com", label: "  ", browserId: ID })).toBe("a@b.com");
     expect(browserDisplayName({ email: "", label: " Work ", browserId: ID })).toBe("Work");
     expect(browserDisplayName({ browserId: ID })).toBe("Profile 0b7c1f4e");
   });
@@ -96,5 +99,25 @@ describe("registry", () => {
     const t = getTool("tabs")!;
     expect(validateParams(t, { action: "new", profile: "work" })).toMatchObject({ profile: "work" });
     expect(() => validateParams(t, { action: "new", profile: 7 })).toThrow();
+  });
+});
+
+describe("profile switch (#248)", () => {
+  it("browsers takes an optional action list | switch and a profile", () => {
+    const t = getTool("browsers")!;
+    expect(validateParams(t, {})).toEqual({});
+    expect(validateParams(t, { action: "switch", profile: "home" })).toEqual({ action: "switch", profile: "home" });
+    expect(() => validateParams(t, { action: "jump" })).toThrow();
+    expect(t.handledBy).toBe("bridge");
+    expect(t.profiles).toContain("core");
+  });
+  it("the ask, answer and release messages are on the wire unions", () => {
+    const ask = { type: "browser.switch.ask", id: "q1", session: { id: "s", label: "bot", cap: "full", sites: [] }, from: { id: "a", name: "work" }, to: { id: "b", name: "home" } };
+    expect(BridgeToExtSchema.safeParse(ask).success).toBe(true);
+    expect(BridgeToExtSchema.safeParse({ type: "session.release", sessionId: "s" }).success).toBe(true);
+    expect(ExtToBridgeSchema.safeParse({ type: "browser.switch.answer", id: "q1", ok: true, approvedBy: "yolo" }).success).toBe(true);
+    expect(ExtToBridgeSchema.safeParse({ type: "browser.switch.answer", id: "q1", ok: false, error: { code: "PERMISSION_DENIED", message: "no" } }).success).toBe(true);
+    expect(ExtToBridgeSchema.safeParse({ type: "browser.switch.answer", id: "q1", ok: true, approvedBy: "anyone" }).success).toBe(false);
+    expect(BROWSER_SWITCH_FEATURE).toBe("browsers.switch");
   });
 });

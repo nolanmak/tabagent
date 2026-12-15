@@ -15,14 +15,16 @@ const OFF = ["shell_tool", "unified_exec", "browser_use", "browser_use_external"
 
 const toml = (s) => JSON.stringify(s); // TOML basic strings accept JSON string escapes
 
-export function codexArgs({ prompt, dir, cli, profile, tabagentHome, model, skillText, node = process.execPath }) {
+export function codexArgs({ prompt, dir, cli, profile, tabagentHome, tabagentEnv = {}, model, skillText, node = process.execPath }) {
+  const env = { TABAGENT_HOME: tabagentHome, ...tabagentEnv };
+  const assignments = Object.entries(env).map(([key, value]) => `${key}=${toml(value)}`).join(",");
   return [
     "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-C", dir, "-s", "read-only",
     ...OFF.flatMap((f) => ["--disable", f]),
     "-c", 'approval_policy="never"',
     "-c", `mcp_servers.tabagent.command=${toml(node)}`,
     "-c", `mcp_servers.tabagent.args=[${toml(cli)}, "mcp", "--profile", ${toml(profile)}]`,
-    "-c", `mcp_servers.tabagent.env={TABAGENT_HOME=${toml(tabagentHome)}}`,
+    "-c", `mcp_servers.tabagent.env={${assignments}}`,
     "-c", "mcp_servers.tabagent.tool_timeout_sec=150",
     "-c", 'mcp_servers.tabagent.default_tools_approval_mode="approve"',
     ...(skillText ? ["-c", `developer_instructions=${toml(skillText)}`] : []),

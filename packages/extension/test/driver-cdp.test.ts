@@ -279,6 +279,44 @@ describe("CdpDriver actions (#7)", () => {
   });
 });
 
+// #230: act.upload on a drop-only zone simulates a real file drop.
+describe("CdpDriver dropFiles (#230)", () => {
+  function withDropResult(f: ReturnType<typeof fake>, results: unknown[]) {
+    const orig = f.tab.pagelib;
+    f.tab.pagelib = async (fk: string, name: string, args: unknown[], self?: number, extra: number[] = []) => {
+      if (name === "dropResult") {
+        f.calls.push({ m: `pagelib:${name}`, p: { fk, args, self } });
+        return { value: results.length > 1 ? results.shift() : results[0], nodes: [] };
+      }
+      return orig(fk, name, args, self, extra);
+    };
+  }
+  it("dispatches dragEnter, dragOver, drop at the element's centre with the files", async () => {
+    const f = fake();
+    const ref = await refOf(f.drv, /Click me/);
+    withDropResult(f, [{ reacted: false }, { reacted: true, handled: true, mutated: true }]);
+    f.calls.length = 0;
+    const r = await f.drv.dropFiles(ref, ["/u/a.pdf", "/u/b.pdf"]);
+    expect(r).toMatchObject({ reacted: true });
+    const drags = f.calls.filter((c) => c.m === "Input.dispatchDragEvent");
+    expect(drags.map((c) => [c.p.type, c.p.x, c.p.y])).toEqual([
+      ["dragEnter", 60, 20],
+      ["dragOver", 60, 20],
+      ["drop", 60, 20],
+    ]);
+    for (const d of drags) expect(d.p.data).toMatchObject({ files: ["/u/a.pdf", "/u/b.pdf"], items: [] });
+    const names = f.calls.map((c) => c.m);
+    expect(names.indexOf("pagelib:dropWatch")).toBeLessThan(names.indexOf("Input.dispatchDragEvent"));
+  });
+  it("reports reacted=false when the page never reacts", async () => {
+    const f = fake();
+    const ref = await refOf(f.drv, /Click me/);
+    withDropResult(f, [{ reacted: false, handled: false, mutated: false }]);
+    expect(await f.drv.dropFiles(ref, ["/u/a.pdf"])).toMatchObject({ reacted: false });
+    expect(f.calls.filter((c) => c.m === "pagelib:dropResult").length).toBeGreaterThan(1);
+  });
+});
+
 // #207: on a loaded Linux box a recording capture of a background tab now and then never answers.
 describe("CdpDriver captureViewport (#207)", () => {
   /** The first Page.captureScreenshot never answers; later ones answer with "BBBB". */

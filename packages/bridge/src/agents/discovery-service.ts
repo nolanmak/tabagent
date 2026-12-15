@@ -1,9 +1,10 @@
 // Discovery I/O (spec §5): `claude agents --json` and the Codex app-server. Decisions live in discovery.ts.
 import { execFile } from "node:child_process";
 import type { Agent, AgentSources } from "@tabagent/protocol";
+import { CodexSessionJoin } from "./codex-join";
 import { RolloutFinder } from "./codex-transcript";
 import { CodexRpc, defaultCodexSocket, loadedThreadIds, readThread } from "./codex";
-import { codexThreadToAgent, mergeAgents, parseAgentId, parseClaudeAgents, toAgent, type AgentBase, type LinkOf } from "./discovery";
+import { codexThreadToAgent, joinSessionsByPid, mergeAgents, parseAgentId, parseClaudeAgents, toAgent, type AgentBase, type BrowserOf, type LinkOf, type SessionProcs } from "./discovery";
 import { RemoteControlReader } from "./remote";
 import { pickTitle, TitleReader, transcriptPath } from "./titles";
 
@@ -19,13 +20,22 @@ export interface DiscoveryOpts {
   now?: () => number;
   /** AD4: live inbox link for an agent, applied on every list and resolve (never cached). */
   linkOf?: LinkOf;
+  /** #237: the live MCP stdio sessions with their proxies' pid chains, joined to agents on every read. */
+  sessionProcs?: () => SessionProcs[];
+  /** #237 multi-profile: the browser a session is bound to. */
+  browserOf?: BrowserOf;
   /** #137: Claude transcripts, for session titles; default $TABAGENT_CLAUDE_PROJECTS_DIR, else ~/.claude/projects. */
   claudeProjectsDir?: string;
   /** #151: Claude session records, for Remote Control URLs; default $TABAGENT_CLAUDE_SESSIONS_DIR, else ~/.claude/sessions. */
   claudeSessionsDir?: string;
   /** #201: Codex home, for thread rollouts (chat history); default $CODEX_HOME, else ~/.codex. */
   codexHome?: string;
+  /** #242: diagnostics (a TabAgent session that matched several Codex threads). */
+  log?: (msg: string) => void;
 }
+
+/** #242: a thread whose rollout was not found is looked up again after this long. */
+const ROLLOUT_MISS_RETRY_MS = 60_000;
 
 export interface AgentList {
   agents: Agent[];
@@ -54,9 +64,14 @@ export class AgentDiscovery {
   private cache: { at: number; value: SourceLists } | null = null;
   private inflight: Promise<SourceLists> | null = null;
   linkOf: LinkOf;
+  private sessionProcs: () => SessionProcs[];
+  private browserOf?: BrowserOf;
   private titles: TitleReader;
   private remote: RemoteControlReader;
   private rollouts: RolloutFinder;
+  /** #242: Codex threads joined to their TabAgent session on timing (they have no pid to join by ancestry). */
+  readonly codexJoin: CodexSessionJoin;
+  private rolloutMisses = new Map<string, number>();
 
   constructor(o: DiscoveryOpts = {}) {
     this.claudeBin = o.claudeBin ?? defaultClaudeBin();
@@ -66,9 +81,22 @@ export class AgentDiscovery {
     this.cacheMs = o.cacheMs ?? 5_000;
     this.now = o.now ?? Date.now;
     this.linkOf = o.linkOf ?? (() => null);
+    this.sessionProcs = o.sessionProcs ?? (() => []);
+    this.browserOf = o.browserOf;
     this.titles = new TitleReader({ projectsDir: o.claudeProjectsDir });
     this.remote = new RemoteControlReader({ sessionsDir: o.claudeSessionsDir });
     this.rollouts = new RolloutFinder({ codexHome: o.codexHome });
+    this.codexJoin = new CodexSessionJoin({ now: this.now, log: o.log });
+  }
+
+  /** #242: a plain MCP stdio proxy session sent a tool command (evidence for the Codex timing join). */
+  noteCommand(sessionId: string, tool: string, at = this.now()) {
+    this.codexJoin.note(sessionId, tool, at);
+  }
+
+  /** #242: a TabAgent session ended; a Codex thread joined to it loses the link. */
+  sessionEnded(sessionId: string) {
+    this.codexJoin.sessionEnded(sessionId);
   }
 
   /**
@@ -117,8 +145,39 @@ export class AgentDiscovery {
     return this.linked(await this.sourcesFresh());
   }
 
-  private linked(l: SourceLists): AgentList {
-    return { agents: mergeAgents(l.lists, this.linkOf), sources: l.sources };
+  private async linked(l: SourceLists): Promise<AgentList> {
+    const all = l.lists.flat();
+    const join = joinSessionsByPid(all, this.sessionProcs());
+    // With Codex unreachable the thread list is empty, not gone: keep the cached links.
+    if (l.sources.codex === "ok") await this.joinCodex(all, join).catch(() => {});
+    return { agents: mergeAgents(l.lists, this.linkOf, (a) => join.get(a.id) ?? this.codexJoin.sessionFor(a.id), this.browserOf), sources: l.sources };
+  }
+
+  /**
+   * #242: re-run the Codex timing join over the listed threads. Sessions already joined to another agent (a live
+   * link, process ancestry) are left out. Rollouts are only looked up while there are recent proxy commands.
+   */
+  private async joinCodex(all: AgentBase[], pidJoin: Map<string, string>) {
+    const taken = new Set<string>(pidJoin.values());
+    for (const a of all) {
+      const sid = this.linkOf(a)?.sessionId;
+      if (sid) taken.add(sid);
+    }
+    const codex = all.filter((a) => a.vendor === "codex");
+    const want = this.codexJoin.pending(taken).length > 0;
+    const threads = await Promise.all(codex.map(async (a) => ({ threadId: a.id, path: want ? await this.rolloutOf(a) : null })));
+    await this.codexJoin.refresh(threads, taken);
+  }
+
+  private async rolloutOf(a: AgentBase): Promise<string | null> {
+    const p = parseAgentId(a.id);
+    if (p?.vendor !== "codex") return null;
+    const missed = this.rolloutMisses.get(a.id);
+    if (missed != null && this.now() - missed < ROLLOUT_MISS_RETRY_MS) return null;
+    const path = await this.rollouts.find(p.threadId, a.startedAt || undefined).catch(() => null);
+    if (path) this.rolloutMisses.delete(a.id);
+    else this.rolloutMisses.set(a.id, this.now());
+    return path;
   }
 
   private async sourcesFresh(): Promise<SourceLists> {
@@ -133,13 +192,14 @@ export class AgentDiscovery {
     if (p.vendor === "claude") {
       const all = await this.claudeAgents().catch(() => [] as AgentBase[]);
       const hit = all.find((a) => a.id === id);
-      return hit ? toAgent(hit, this.linkOf(hit)) : null;
+      return hit ? toAgent(hit, this.linkOf(hit), joinSessionsByPid(all, this.sessionProcs()).get(hit.id), this.browserOf) : null;
     }
     const rpc = await CodexRpc.connect(this.codexSocket, this.codexTimeoutMs).catch(() => null);
     if (!rpc) return null;
     try {
       const a = codexThreadToAgent(await readThread(rpc, p.threadId));
-      return a ? toAgent(a, this.linkOf(a)) : null;
+      // #237: a Codex thread has no pid, so it never joins by ancestry; #242: it may be joined on timing.
+      return a ? toAgent(a, this.linkOf(a), this.codexJoin.sessionFor(a.id), this.browserOf) : null;
     } catch {
       return null;
     } finally {

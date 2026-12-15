@@ -15,13 +15,14 @@ import { nextOpen, sectionSummaries, type SectionId } from "../pure/panelSection
 import { filterSites } from "../pure/siteFilter";
 import { liveDurationText, tasksHtml, tasksSummary } from "../pure/tasksView";
 import { deleteRefusalText, recordingsHtml, recordingsSummary } from "../pure/recordingsView";
-import { workflowStepDetail } from "../pure/workflow";
+import { canParameterizeStep, isReadOnlyNavigationRecipe, workflowStepDetail } from "../pure/workflow";
 import { alwaysLabel, authAutoActive, hasCodesAlways, revokeAlways, setAuthAuto, setCodesAlways, setSignIn } from "../pure/siteAuth";
 import { AUTH_AUTO_WARNING, applyLevel, authBlockedReason } from "../pure/siteLevel";
 import { promptView } from "../pure/promptView";
 import { feedReducer, promptReducer, summarizeParams, type FeedEntry, type PromptView } from "./reducers";
 import { profileBadge } from "../background/browserIdentity";
-import { connectedText, profileSettingsHtml, profileTagHtml } from "../pure/profileView";
+import { connectedText, emailPromptHtml, profileSettingsHtml, profileTagHtml } from "../pure/profileView";
+import { allowEmailNaming, EMAIL_PERMISSIONS, offerEmailNaming, pairWithEmail, type EmailNamingDeps } from "../pure/emailNaming";
 
 /** Multi-profile D5: this profile's name and the connected count, or null with one profile. */
 const badge = () => (state?.status === "connected" ? profileBadge(state?.profile?.list ?? null) : null);
@@ -43,6 +44,7 @@ function renderStatus() {
   el.className = "conn-status " + st;
   $("agentsProfile").innerHTML = profileTagHtml(badge()?.name);
   $("pairBox").hidden = state.paired && state.status !== "pair-failed";
+  renderEmailPrompt();
   const err = $("pairErr");
   err.hidden = !state.error || (state.status !== "pair-failed" && state.status !== "version-mismatch");
   err.textContent = state.error ?? "";
@@ -780,9 +782,10 @@ function renderWorkflows() {
   if ([...tabSelect.options].some((option) => option.value === previous)) tabSelect.value = previous;
   $("workflows").innerHTML = list
     .map((w) => {
+      const readOnlyNavigation = isReadOnlyNavigationRecipe(w.steps ?? []);
       const steps = (w.steps ?? []).map((step: any, index: number) => {
         const detail = workflowStepDetail(step);
-        const parameter = w.status === "draft" && step.kind === "input" && step.value?.kind === "fixed" ? ` <button class="ghost" data-parameterize-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Make step ${index + 1} a parameter">Make parameter</button>` : "";
+        const parameter = w.status === "draft" && canParameterizeStep(step) && (step.kind !== "navigate" || readOnlyNavigation) ? ` <button class="ghost" data-parameterize-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Make step ${index + 1} a parameter">Make parameter</button>` : "";
         const placeholder = step.value?.kind === "parameter" ? ` (${step.value.placeholder})` : "";
         return `<li><span class="step-text">${esc(step.kind)}: ${esc(detail)}${esc(placeholder)}</span>${w.status === "draft" ? `<button class="ghost" data-delete-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Remove step ${index + 1}">Remove</button>${parameter}` : ""}</li>`;
       }).join("");
@@ -818,6 +821,9 @@ function renderSettings() {
   ($("recordMotion") as HTMLInputElement).checked = !!s.recordMotion || !!state.recording?.motionBridge;
   ($("recordMotion") as HTMLInputElement).disabled = !!state.recording?.motionBridge;
   $("recordAlways").hidden = state.recording?.bridge !== "always";
+  // #218: live view needs a bridge that serves it; the value lives in the bridge config.
+  $("liveGroup").hidden = !state.live?.supported;
+  ($("liveEnabled") as HTMLInputElement).checked = !!state.live?.enabled;
   $("phoneLinkRow").hidden = !s.outsideApprovals;
   $("yoloBanner").hidden = !s.yolo;
   // #188: shown for as long as Gmail is open to agents, with a Turn off button.
@@ -844,13 +850,44 @@ function profileNote(text: string) {
   n.hidden = !text;
 }
 
-const EMAIL_PERMISSIONS = { permissions: ["identity", "identity.email"] } as chrome.permissions.Permissions;
+/** #227: the one-time "Name this profile by its Google account email?" prompt. */
+function renderEmailPrompt() {
+  const box = $("emailPrompt");
+  const show = offerEmailNaming(state);
+  if (show && !box.childElementCount) box.innerHTML = emailPromptHtml();
+  box.hidden = !show;
+}
+
+/** #227: the panel side of email naming. requestEmail runs before any await, inside the click. */
+const emailNaming: EmailNamingDeps = {
+  requestEmail: () => chrome.permissions.request(EMAIL_PERMISSIONS),
+  refreshName: async () => {
+    const r = await send({ type: "ui.profile.refresh" });
+    if (r?.profile && state) state.profile = r.profile;
+  },
+  dismissPrompt: async () => {
+    const r = await send({ type: "ui.profile.email_prompt_dismiss" });
+    if (r?.profile && state) state.profile = r.profile;
+  },
+};
+
+$("emailPrompt").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-email-prompt]");
+  if (!b) return;
+  // Allow must reach chrome.permissions.request synchronously: no await before it.
+  const done = b.dataset.emailPrompt === "allow" ? allowEmailNaming(emailNaming) : emailNaming.dismissPrompt();
+  void done.then(() => {
+    if (!state) return;
+    renderEmailPrompt();
+    renderProfile();
+  });
+});
 $("profileBody").addEventListener("submit", async (e) => {
   e.preventDefault();
   const r = await send({ type: "ui.profile.label", label: ($("profileLabel") as HTMLInputElement).value });
   ($("profileLabel") as HTMLInputElement).blur();
   if (r?.profile) state.profile = r.profile;
-  profileNote(state.profile?.emailOn ? "Saved. The account email is used while email naming is on." : "Saved.");
+  profileNote(state.profile?.label ? "Saved. The label is used over the account email." : "Saved.");
   renderProfile();
 });
 $("profileBody").addEventListener("click", async (e) => {
@@ -1045,7 +1082,10 @@ $("pairForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const code = ($("pairCode") as HTMLInputElement).value;
   const port = ($("pairPort") as HTMLInputElement).value;
-  await send({ type: "ui.pair", code, port: port || undefined });
+  // #227: ask for the account email in this click's gesture; pairing goes ahead alongside, whatever the answer.
+  const { paired, named } = pairWithEmail({ ...emailNaming, pair: () => send({ type: "ui.pair", code, port: port || undefined }) });
+  void named.then(() => state && (renderEmailPrompt(), renderProfile()));
+  await paired;
   setTimeout(refresh, 400);
 });
 $("killBtn").addEventListener("click", () => send({ type: "ui.kill" }).then(refresh));
@@ -1082,13 +1122,12 @@ $("sessions").addEventListener("click", async (e) => {
     setTimeout(() => void refreshRecordings(), 1500);
     return;
   }
-  if (b?.dataset.viewTab) {
-    const res = await send({ type: "ui.focusTab", tabId: Number(b.dataset.viewTab) });
-    if (res?.error) {
-      sessionsNotice(res.error);
-      void refresh();
-    }
-  }
+  // #237: the row and each listed tab focus that tab (view only), the same way the Agents panel's badge does.
+  const opened = handleOpenTabClick(e.target as HTMLElement, send, (note) => {
+    sessionsNotice(note);
+    void refresh();
+  });
+  if (opened) await opened;
 });
 $("agents").addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
@@ -1185,6 +1224,8 @@ for (const id of ["showOverlay", "forceLite", "devAllowSensitive", "yolo", "outs
 // #188: only the panel (and the bridge CLI) opens Gmail to agents; the worker writes it through to the bridge.
 const setGmail = (allow: boolean) => send({ type: "ui.gmail", allow }).then(refresh);
 $("allowGmail").addEventListener("change", (e) => setGmail((e.target as HTMLInputElement).checked));
+// #218: the bridge saves it and sends live.config back, which refreshes this panel.
+$("liveEnabled").addEventListener("change", (e) => send({ type: "ui.live", enabled: (e.target as HTMLInputElement).checked }).then(refresh));
 $("gmailOff").addEventListener("click", () => setGmail(false));
 // #108: a one-time link to approve prompts from a phone (tailnet only). Clicking here is the presence proof.
 $("phoneLinkBtn").addEventListener("click", async () => {

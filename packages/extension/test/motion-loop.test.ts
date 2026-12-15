@@ -1,8 +1,8 @@
 // #173 Motion recording, worker side (background/motion.ts): which tabs are drained, pages that are never
 // recorded, batching, backpressure, the OT3 rate cap, the bridge's size cap, and lost batches.
 import { describe, expect, it, vi } from "vitest";
-import type { MotionEvent } from "@tabagent/protocol";
-import { batchEvents, createMotionLoop, type MotionCall, type MotionDeps, type MotionTarget } from "../src/background/motion";
+import { MOTION_LIMITS, type MotionEvent } from "@tabagent/protocol";
+import { batchEvents, cdpAssets, cdpSheetTexts, createMotionLoop, type MotionCall, type MotionDeps, type MotionTarget } from "../src/background/motion";
 
 const REC = "r-0123456789abcdef";
 const snap = (ts = 1): MotionEvent => ({ ts, k: "f", url: "https://a.example/", w: 800, h: 600, sx: 0, sy: 0, doc: { i: 1, t: 9 } });
@@ -233,5 +233,283 @@ describe("createMotionLoop", () => {
     deps.throws = false;
     await loop.tick();
     void h;
+  });
+});
+
+describe("external stylesheet text", () => {
+  const SHEET = "https://cdn.example/s.css?v=1";
+  const sheetEv = (hash: string, css: string): MotionEvent => ({ ts: 1, k: "c", hash, css, url: "https://cdn.example/s.css" });
+
+  /** A page whose drains are scripted: each result is { events, need }. */
+  function sheetRig(o: { limits?: MotionDeps["limits"]; texts?: Record<string, string> } = {}) {
+    const sent: any[] = [];
+    const drains: { events: MotionEvent[]; need?: string[] }[] = [];
+    const args: unknown[][] = [];
+    const asked: string[][] = [];
+    let targets: MotionTarget[] = [{ recordingId: REC, tabs: [1] }];
+    let running = false;
+    const loop = createMotionLoop({
+      send: (m) => (sent.push(m), true),
+      buffered: () => 0,
+      targets: async () => targets,
+      tabUrl: async () => "https://a.example/",
+      denylist: async () => [],
+      page: () => ({
+        call: async (name, a = []) => {
+          if (name === "motionStop") return void (running = false);
+          args.push([name, ...a]);
+          if (name === "motionStart") running = true;
+          else if (!running) return { running: false, url: "https://a.example/" };
+          const next = drains.shift() ?? { events: [] };
+          return { running: true, url: "https://a.example/", ...next };
+        },
+        sheets: async (urls) => {
+          asked.push(urls);
+          return Object.fromEntries(urls.filter((u) => o.texts?.[u] != null).map((u) => [u, o.texts![u]]));
+        },
+      }),
+      now: () => 10_000,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      limits: o.limits,
+    });
+    return { loop, sent, drains, args, asked, setTargets: (t: MotionTarget[]) => (targets = t) };
+  }
+
+  it("urls the page could not read are fetched through CDP (sheets) and handed to its next drain", async () => {
+    const r = sheetRig({ texts: { [SHEET]: "a{color:red}" } });
+    r.drains.push({ events: [snap()], need: [SHEET] });
+    await r.loop.tick();
+    expect(r.asked).toEqual([]);
+    await r.loop.tick();
+    expect(r.asked).toEqual([[SHEET]]);
+    expect(r.args.at(-1)).toEqual(["motionDrain", { [SHEET]: "a{color:red}" }]);
+    await r.loop.tick();
+    expect(r.asked).toHaveLength(1); // cached: never asked again for this tab
+  });
+
+  it("a url CDP doesn't have is asked for a few times only", async () => {
+    const r = sheetRig();
+    for (let i = 0; i < 10; i++) r.drains.push({ events: [], need: [SHEET] });
+    for (let i = 0; i < 12; i++) await r.loop.tick();
+    expect(r.asked.length).toBeLessThanOrEqual(3);
+  });
+
+  it("the same sheet text is sent once per recording, across snapshots and tabs; a new recording gets it again", async () => {
+    const r = sheetRig();
+    r.drains.push({ events: [snap(1), sheetEv("h1", "a{}")] }, { events: [snap(2), sheetEv("h1", "a{}"), sheetEv("h2", "b{}")] });
+    await r.loop.tick();
+    await r.loop.tick();
+    const cs = r.sent.flatMap((m) => m.events).filter((e: MotionEvent) => e.k === "c");
+    expect(cs.map((e) => ("hash" in e ? e.hash : ""))).toEqual(["h1", "h2"]);
+    r.setTargets([{ recordingId: "r-1111111111111111", tabs: [1] }]);
+    r.drains.push({ events: [snap(3), sheetEv("h1", "a{}")] });
+    await r.loop.tick();
+    await r.loop.tick();
+    expect(r.sent.at(-1).events.some((e: MotionEvent) => e.k === "c")).toBe(true);
+  });
+
+  it("past maxSheetsBytes per recording a sheet is skipped with a note (k: c, skip: size) and its text is not sent", async () => {
+    const r = sheetRig({ limits: { maxSheetsBytes: 20 } });
+    r.drains.push({ events: [snap(1), sheetEv("h1", "a".repeat(15)), sheetEv("h2", "b".repeat(15))] });
+    await r.loop.tick();
+    const cs = r.sent.flatMap((m) => m.events).filter((e: MotionEvent) => e.k === "c");
+    expect(cs).toEqual([sheetEv("h1", "a".repeat(15)), { ts: 1, k: "c", skip: "size", url: "https://cdn.example/s.css" }]);
+  });
+
+  it("sheet text doesn't count toward the OT3 byte rate (it has its own cap)", async () => {
+    const r = sheetRig({ limits: { maxBytesPerSecond: 1000, rateWindowMs: 1000 } });
+    r.drains.push({ events: [snap(1), sheetEv("h1", "a".repeat(5000))] });
+    await r.loop.tick();
+    expect(r.sent.flatMap((m) => m.events).some((e: MotionEvent) => e.k === "x")).toBe(false);
+  });
+});
+
+describe("cdpSheetTexts", () => {
+  function fakeCdp(sheets: { id: string; url: string; frameId?: string; text?: string }[]) {
+    const calls: string[] = [];
+    let listener: ((m: string, p: any) => void) | null = null;
+    return {
+      calls,
+      cdp: {
+        mainFrameId: "MAIN",
+        listen(fn: (m: string, p: any) => void) {
+          listener = fn;
+          return () => (listener = null);
+        },
+        async send(method: string, p: any = {}) {
+          calls.push(method);
+          if (method === "CSS.enable") for (const s of sheets) listener?.("CSS.styleSheetAdded", { header: { styleSheetId: s.id, sourceURL: s.url, frameId: s.frameId ?? "MAIN" } });
+          if (method === "CSS.getStyleSheetText") {
+            const s = sheets.find((x) => x.id === p.styleSheetId);
+            if (s?.text == null) throw new Error("No style sheet with given id");
+            return { text: s.text };
+          }
+          return {};
+        },
+      },
+    };
+  }
+
+  it("reads cross-origin sheets' text by their URL from the main frame, then disables the CSS domain", async () => {
+    const f = fakeCdp([
+      { id: "1", url: "https://cdn.example/a.css?v=1", text: "a{color:red}" },
+      { id: "2", url: "https://cdn.example/b.css", text: "b{}" },
+      { id: "3", url: "https://cdn.example/a.css?v=1", frameId: "CHILD", text: "WRONG" },
+      { id: "4", url: "https://cdn.example/gone.css" },
+    ]);
+    const out = await cdpSheetTexts(f.cdp, ["https://cdn.example/a.css?v=1", "https://cdn.example/gone.css", "https://cdn.example/none.css"]);
+    expect(out).toEqual({ "https://cdn.example/a.css?v=1": "a{color:red}" });
+    expect(f.calls[0]).toBe("CSS.enable");
+    expect(f.calls.at(-1)).toBe("CSS.disable");
+  });
+
+  it("nothing asked, nothing sent", async () => {
+    const f = fakeCdp([]);
+    expect(await cdpSheetTexts(f.cdp, [])).toEqual({});
+    expect(f.calls).toEqual([]);
+  });
+});
+
+describe("images and fonts from the browser's cache (full-site replay)", () => {
+  const PNG = "iVBORw0KGgo=";
+  const img = (url: string): MotionEvent => ({ ts: 1, k: "m", a: [{ id: 5, a: { src: url } }] });
+
+  function assetRig(o: { limits?: MotionDeps["limits"]; cache?: Record<string, { mime: string; data: string }>; send?: () => boolean } = {}) {
+    const sent: any[] = [];
+    const drains: MotionEvent[][] = [];
+    const asked: string[][] = [];
+    let running = false;
+    const loop = createMotionLoop({
+      send: (m) => {
+        if (o.send && !o.send()) return false;
+        sent.push(m);
+        return true;
+      },
+      buffered: () => 0,
+      targets: async () => [{ recordingId: REC, tabs: [1] }],
+      tabUrl: async () => "https://a.example/",
+      denylist: async () => [],
+      page: () => ({
+        call: async (name) => {
+          if (name === "motionStop") return void (running = false);
+          if (name === "motionStart") running = true;
+          else if (!running) return { running: false, url: "https://a.example/" };
+          return { running: true, url: "https://a.example/", events: drains.shift() ?? [] };
+        },
+        assets: async (urls) => {
+          asked.push(urls);
+          return urls.filter((u) => o.cache?.[u]).map((u) => ({ url: u, ...o.cache![u] }));
+        },
+      }),
+      now: () => 10_000,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      limits: o.limits,
+    });
+    const rs = () => sent.flatMap((m) => m.events).filter((e: MotionEvent) => e.k === "r");
+    return { loop, sent, drains, asked, rs };
+  }
+
+  it("URLs the sent events refer to are read from the cache and sent once as r events; identical bytes are stored once", async () => {
+    const r = assetRig({ cache: { "https://cdn.example/a.png": { mime: "image/png", data: PNG }, "https://cdn.example/copy.png": { mime: "image/png", data: PNG } } });
+    r.drains.push([snap(1)], [img("https://cdn.example/a.png"), img("https://cdn.example/copy.png"), img("https://cdn.example/missing.png")]);
+    await r.loop.tick();
+    await r.loop.tick();
+    expect(r.asked[0].sort()).toEqual(["https://cdn.example/a.png", "https://cdn.example/copy.png", "https://cdn.example/missing.png"]);
+    const [a, b] = r.rs();
+    expect(r.rs()).toHaveLength(2);
+    expect(a).toMatchObject({ k: "r", url: "https://cdn.example/a.png", mime: "image/png", data: PNG });
+    expect(b).toEqual({ ts: 10_000, k: "r", url: "https://cdn.example/copy.png", hash: a.hash });
+    r.drains.push([img("https://cdn.example/a.png")]);
+    await r.loop.tick();
+    expect(r.rs()).toHaveLength(2); // already captured: never asked or sent again
+    expect(r.asked.flat().filter((u) => u === "https://cdn.example/a.png")).toHaveLength(1);
+  });
+
+  it("a URL not in the cache is asked for a few times, then left to load by its URL", async () => {
+    const r = assetRig();
+    r.drains.push([snap(1)], [img("https://cdn.example/missing.png")]);
+    for (let i = 0; i < 10; i++) await r.loop.tick();
+    expect(r.asked.flat().filter((u) => u === "https://cdn.example/missing.png").length).toBe(MOTION_LIMITS.assetTries);
+    expect(r.rs()).toEqual([]);
+  });
+
+  it("over maxAssetBytes, or past maxAssetsBytes per recording, a resource is not captured (it falls back to its URL)", async () => {
+    const big = "A".repeat(40);
+    const r = assetRig({ limits: { maxAssetBytes: 20, maxAssetsBytes: 12 }, cache: { "https://cdn.example/big.png": { mime: "image/png", data: big }, "https://cdn.example/a.png": { mime: "image/png", data: PNG }, "https://cdn.example/b.png": { mime: "image/png", data: "AAAAAAAA" } } });
+    r.drains.push([snap(1)], [img("https://cdn.example/big.png"), img("https://cdn.example/a.png"), img("https://cdn.example/b.png")]);
+    await r.loop.tick();
+    await r.loop.tick();
+    expect(r.rs().map((e: { url: string }) => e.url)).toEqual(["https://cdn.example/a.png"]);
+  });
+
+  it("only image and font types are kept", async () => {
+    const r = assetRig({ cache: { "https://cdn.example/x.png": { mime: "text/html", data: PNG } } });
+    r.drains.push([snap(1)], [img("https://cdn.example/x.png")]);
+    await r.loop.tick();
+    await r.loop.tick();
+    expect(r.rs()).toEqual([]);
+  });
+
+  it("resource bytes don't count toward the OT3 byte rate", async () => {
+    const r = assetRig({ limits: { maxBytesPerSecond: 1000, rateWindowMs: 1000 }, cache: { "https://cdn.example/a.png": { mime: "image/png", data: "A".repeat(8000) } } });
+    r.drains.push([snap(1)], [img("https://cdn.example/a.png")]);
+    await r.loop.tick();
+    await r.loop.tick();
+    expect(r.rs()).toHaveLength(1);
+    expect(r.sent.flatMap((m) => m.events).some((e: MotionEvent) => e.k === "x")).toBe(false);
+  });
+});
+
+describe("cdpAssets", () => {
+  function fakeCdp(resources: { url: string; type: string; mimeType: string; content?: string; base64?: boolean; frame?: string }[]) {
+    const calls: string[] = [];
+    return {
+      calls,
+      cdp: {
+        mainFrameId: "MAIN",
+        async send(method: string, p: any = {}) {
+          calls.push(method);
+          if (method === "Page.getResourceTree")
+            return {
+              frameTree: {
+                frame: { id: "MAIN" },
+                resources: resources.filter((r) => !r.frame).map(({ url, type, mimeType }) => ({ url, type, mimeType })),
+                childFrames: [{ frame: { id: "CHILD" }, resources: resources.filter((r) => r.frame).map(({ url, type, mimeType }) => ({ url, type, mimeType })) }],
+              },
+            };
+          if (method === "Page.getResourceContent") {
+            const r = resources.find((x) => x.url === p.url && (x.frame ?? "MAIN") === p.frameId);
+            if (r?.content == null) throw new Error("No resource with given URL found");
+            return { content: r.content, base64Encoded: r.base64 !== false };
+          }
+          return {};
+        },
+      },
+    };
+  }
+
+  it("reads images and fonts of the main frame by their recorded URL (query stripped), base64; text content is encoded", async () => {
+    const f = fakeCdp([
+      { url: "https://cdn.example/a.png?sig=1", type: "Image", mimeType: "image/png", content: "iVBORw0KGgo=" },
+      { url: "https://cdn.example/i.svg", type: "Image", mimeType: "image/svg+xml", content: "<svg/>", base64: false },
+      { url: "https://cdn.example/f.woff2", type: "Font", mimeType: "application/octet-stream", content: "d09GMg==" },
+      { url: "https://cdn.example/app.js", type: "Script", mimeType: "text/javascript", content: "eA==" },
+      { url: "https://cdn.example/gone.png", type: "Image", mimeType: "image/png" },
+      { url: "https://cdn.example/child.png", type: "Image", mimeType: "image/png", content: "eA==", frame: "CHILD" },
+    ]);
+    const out = await cdpAssets(f.cdp, ["https://cdn.example/a.png", "https://cdn.example/i.svg", "https://cdn.example/f.woff2", "https://cdn.example/app.js", "https://cdn.example/gone.png", "https://cdn.example/child.png"]);
+    expect(out).toEqual([
+      { url: "https://cdn.example/a.png", mime: "image/png", data: "iVBORw0KGgo=" },
+      { url: "https://cdn.example/i.svg", mime: "image/svg+xml", data: btoa("<svg/>") },
+      { url: "https://cdn.example/f.woff2", mime: "font/woff2", data: "d09GMg==" },
+    ]);
+  });
+
+  it("nothing asked, nothing sent", async () => {
+    const f = fakeCdp([]);
+    expect(await cdpAssets(f.cdp, [])).toEqual([]);
+    expect(f.calls).toEqual([]);
   });
 });
