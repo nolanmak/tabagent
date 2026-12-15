@@ -5,6 +5,15 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Saved personal details for form filling
+
+- `tabagent details setup` asks for your name, email, phone, company and address, one field at a time (Enter
+  keeps a value, `-` clears it). `tabagent details set|unset|show [--reveal]|path` edit them directly.
+- They live in `~/.tabagent/details.json` (0600), outside any repo or skill folder, so they can't be committed
+  or synced with the skill. `show` masks values unless you pass `--reveal`.
+- Agents read them with the new `form.details` tool (forms and auth profiles; not core, to stay in budget) and
+  fill forms with `form.fill`. With nothing saved it returns a hint to run setup.
+
 ### Switch a session to another Chrome profile, with your approval (#248)
 
 - `browsers {action: "switch", profile}` moves the agent's session to another connected Chrome profile. You

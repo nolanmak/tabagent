@@ -148,6 +148,7 @@ describe("error codes", () => {
         "KILLED",
         "UNSUPPORTED",
         "DEBUGGER_DETACHED",
+        "FOREIGN_EXTENSION_FRAME",
         "DIALOG_OPEN",
         "TOO_LARGE",
         "CAPTCHA_UNSOLVED",
