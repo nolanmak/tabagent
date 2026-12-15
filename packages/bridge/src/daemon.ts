@@ -104,6 +104,7 @@ import { liveSettingsOf, saveLiveEnabled, type LiveSettings } from "./liveConfig
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
+import { detailsToolResult } from "./details";
 import { authenticate, bearerOf, principalMeta, viewerCapable, type Principal } from "./tokens";
 import { ExtensionReloader } from "./extensionReload";
 import { BRIDGE_VERSION } from "./version";
@@ -649,6 +650,8 @@ export class Daemon {
         return { ok: true, result: this.tasks.start(who, String(params.goal ?? "")) };
       case "task.end":
         return { ok: true, result: this.tasks.end(who, { outcome: params.outcome as TaskOutcome, note: params.note as string | undefined }) };
+      case "form.details":
+        return { ok: true, result: detailsToolResult() };
       case "browsers":
         // D2: never binds; `bound` is this session's browser, if it has one yet.
         return { ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(meta.id) ?? null } };

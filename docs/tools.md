@@ -36,6 +36,7 @@ Page-derived result fields are wrapped as untrusted page data at the bridge outp
 | [`act.upload`](#actupload) | `act_upload` | act | e | core | unsupported | both |
 | [`form.describe`](#formdescribe) | `form_describe` | read | — | forms | supported | extension |
 | [`form.fill`](#formfill) | `form_fill` | act | — | core | supported | extension |
+| [`form.details`](#formdetails) | `form_details` | none | — | forms, auth | supported | bridge |
 | [`form.blockers`](#formblockers) | `form_blockers` | read | — | forms | supported | extension |
 | [`form.submit`](#formsubmit) | `form_submit` | act | — | forms | supported | extension |
 | [`extract.table`](#extracttable) | `extract_table` | read | — | core | supported | extension |
@@ -400,6 +401,14 @@ MCP name `form_fill` · level act · profiles core · lite supported · handled 
 | `tabId` | number |  |  |
 | `ref` | string |  | Limit to this form/container |
 | `timeout` | number |  | ms per field, default 5000 |
+
+### form.details
+
+The user's saved name, email, phone and address for form.fill. Empty: ask them to run `tabagent details setup`.
+
+MCP name `form_details` · level none · profiles forms, auth · lite supported · handled by bridge
+
+No parameters.
 
 ### form.blockers
 

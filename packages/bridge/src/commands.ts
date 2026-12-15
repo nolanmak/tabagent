@@ -523,6 +523,9 @@ Usage:
                                        Point Claude Code's tabagent MCP server at the latest TabAgent
   tabagent setup codex [--profile P] [--dry-run] [--local]   The same for Codex
   tabagent skill install [--claude] [--codex] [--force] | uninstall | print
+  tabagent details [show [--reveal]] | setup | set <key> <value> | unset <key> | path
+                                       Your personal details for form filling (name, phone, address), kept in
+                                       ~/.tabagent/details.json (0600), outside any repo; agents read them with form.details
   tabagent config [show] | add-upload-dir <dir> | set port <n> | set task-idle <minutes>
   tabagent config auth.sms on|off      SMS/iMessage one-time codes for auth.code (macOS)
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
