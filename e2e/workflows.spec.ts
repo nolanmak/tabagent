@@ -422,6 +422,8 @@ test("#69 replay stops before acting on sign-in, MFA, upload and transfer pages,
   await h.trustFixtures();
   const c = await h.mcp({ label: "workflow-guard" });
   const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-guard.html` });
+  await setStorage(h, "/workflow-guard.html", { "wf-clicks": "0", "wf-guard": "normal" });
   const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-guard.html`, /button "Continue"/);
   await setStorage(h, "/workflow-guard.html", { "wf-clicks": "0", "wf-guard": "normal" });
   expect((await h.ok(c, "workflow.run", { id: recipe.id, tabId })).json.run.state).toBe("succeeded");
@@ -450,6 +452,8 @@ test("#69 self-heal: a restyle needs no repair, a relabel is verified and propos
   await h.trustFixtures();
   const c = await h.mcp({ label: "workflow-heal" });
   const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-statement.html` });
+  await setStorage(h, "/workflow-statement.html", { "wf-mode": "normal", "wf-period": "2026-10" });
   const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-statement.html`, /link "Download statement"/, { download: true });
   expect(recipe.steps.map((s: any) => s.kind)).toEqual(["navigate", "click", "download"]);
   const run = async (mode: string) => {
@@ -476,8 +480,10 @@ test("#69 a scheduled statement workflow downloads only a newer statement and sk
   await h.trustFixtures();
   const c = await h.mcp({ label: "workflow-schedule" });
   const tabId = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
-  const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-statement.html`, /link "Download statement"/, { download: true, dedupeKey: "statement-{{ARTIFACT_SHA256}}" });
+  // The fixture's variant lives in localStorage, shared with earlier tests on this origin: reset it first.
+  await h.ok(c, "nav.goto", { tabId, url: `${h.A}/workflow-statement.html` });
   await setStorage(h, "/workflow-statement.html", { "wf-mode": "normal", "wf-period": "2026-10" });
+  const recipe = await captureReviewed(h, c, tabId, `${h.A}/workflow-statement.html`, /link "Download statement"/, { download: true, dedupeKey: "statement-{{ARTIFACT_SHA256}}" });
   await h.ok(c, "workflow.schedule", { id: recipe.id, tabId, cron: "* * * * *", timeZone: "UTC" });
   const sha = (period: string) => createHash("sha256").update(`period,balance\n${period},100\n`).digest("hex");
   const base = Date.UTC(2030, 0, 1, 9, 0);
