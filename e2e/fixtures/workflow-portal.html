@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Report portal</title></head>
+<body>
+<main>
+  <h1>Reports</h1>
+  <form aria-label="Report search" onsubmit="return false">
+    <label>Search <input id="q" type="search" name="q"></label>
+    <label for="report">Report</label>
+    <select id="report" name="report"><option value="">Choose…</option><option value="q3">Q3 summary</option><option value="q4">Q4 summary</option></select>
+    <label>Access code <input id="otp" name="code" autocomplete="one-time-code" inputmode="numeric"></label>
+  </form>
+  <section aria-label="Downloads"><h2>Export</h2><a id="csv" href="/download/data.csv">Download CSV</a></section>
+</main>
+</body></html>

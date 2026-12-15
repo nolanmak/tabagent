@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate } from "../src/pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate, type CaptureEvent, type WorkflowStep, completeAgentEvent, validateRecipe, recipeInputs } from "../src/pure/workflow";
 
 describe("workflow capture (#68, #69)", () => {
   it("redacts secrets and retains a semantic locator instead of a raw DOM snapshot", () => {
@@ -347,5 +347,123 @@ describe("draft recipe edits (#107)", () => {
     [{ kind: "click" }, "target"],
   ] as const)("step detail %j -> %s", (step, detail) => {
     expect(workflowStepDetail(step as any)).toBe(detail);
+  });
+});
+
+// ---------------- #68 capture format, redaction and review ----------------
+describe("#68 one recipe format for agent and manual capture", () => {
+  const url = "https://portal.example/reports";
+  const search = { role: "searchbox", name: "Search", context: "Report search", selector: "#q" };
+  const report = { role: "combobox", name: "Report", context: "Report search", selector: "#report" };
+  const button = { role: "button", name: "Download CSV", context: "Downloads › Monthly", text: "Download CSV", selector: '[data-testid="dl"]' };
+
+  it("normalizes agent commands and manual DOM events to identical steps", () => {
+    const agent = [
+      agentCaptureEvent("nav.goto", { url }, url),
+      agentCaptureEvent("act.type", { ref: "e1", text: "widgets" }, url, search),
+      agentCaptureEvent("act.select", { ref: "e2", values: ["q4"] }, url, report),
+      agentCaptureEvent("act.click", { ref: "e3" }, url, button),
+    ].map((e) => normalizeCaptureEvent(e!));
+    const manual = [
+      { kind: "navigate", url },
+      { kind: "input", url, target: { ...search, value: "widgets" } },
+      { kind: "select", url, target: report, values: ["q4"] },
+      { kind: "click", url, target: button },
+    ].map((e) => normalizeCaptureEvent(e as CaptureEvent));
+    expect(manual).toEqual(agent);
+    expect(agent[1].locator).toEqual({ role: "searchbox", name: "Search", context: "Report search", selector: "#q" });
+  });
+
+  it("omits a value typed into a field the page marks sensitive, whatever its label says", () => {
+    const step = normalizeCaptureEvent({ kind: "input", url, target: { role: "textbox", name: "Code", sensitive: true, value: "123456" } });
+    expect(step.value).toEqual({ kind: "omit" });
+    expect(step.locator).toMatchObject({ name: "Code", sensitive: true });
+    expect(JSON.stringify(step)).not.toContain("123456");
+  });
+
+  it("represents reload, back and forward as navigation to the page they landed on", () => {
+    for (const tool of ["nav.reload", "nav.back", "nav.forward"]) {
+      const event = agentCaptureEvent(tool, {}, url);
+      expect(event).toMatchObject({ kind: "navigate" });
+      expect(completeAgentEvent(event!, { url: "https://portal.example/after" })).toEqual({ kind: "navigate", url: "https://portal.example/after" });
+    }
+    // A result without an http(s) URL leaves no navigation step to replay.
+    expect(completeAgentEvent(agentCaptureEvent("nav.back", {}, url)!, { url: "chrome://newtab/" })).toBeUndefined();
+  });
+
+  it("represents an upload as a step that always stops replay, never with a file path", () => {
+    const event = agentCaptureEvent("act.upload", { ref: "e9", paths: ["/Users/me/secret.pdf"] }, url, { role: "button", name: "Attach", file: true });
+    const step = normalizeCaptureEvent(event!);
+    expect(step).toEqual({ kind: "upload", url, locator: { role: "button", name: "Attach", file: true } });
+    expect(JSON.stringify(step)).not.toContain("secret.pdf");
+    expect(replayBlockCode(step)).toBe("SENSITIVE_ACTION");
+    expect(replayBlockReason(step)).toMatch(/upload/i);
+  });
+});
+
+describe("#68 recipe validation: no literal secrets, no unknown steps", () => {
+  const recipe = (steps: WorkflowStep[]): WorkflowRecipe => ({ version: 1, id: "r", name: "n", createdAt: 1, source: "manual", status: "draft", stopRules: [], steps });
+  const pw = { role: "textbox", name: "Password" };
+
+  it("accepts a clean recipe", () => {
+    expect(validateRecipe(recipe([{ kind: "navigate", url: "https://a.example/" }, { kind: "input", locator: { role: "searchbox", name: "Search" }, value: { kind: "parameter", placeholder: "{{SEARCH}}" } }]))).toEqual([]);
+  });
+
+  it("rejects unknown step kinds", () => {
+    expect(validateRecipe(recipe([{ kind: "eval" } as any]))).toEqual([expect.stringMatching(/step 1.*unknown/i)]);
+  });
+
+  it("rejects a literal or a run-time parameter on a password, MFA or card field", () => {
+    expect(validateRecipe(recipe([{ kind: "input", locator: pw, value: { kind: "fixed", value: "hunter2" } }]))[0]).toMatch(/step 1.*sensitive/i);
+    expect(validateRecipe(recipe([{ kind: "input", locator: { role: "textbox", name: "Code", sensitive: true }, value: { kind: "fixed", value: "123456" } }]))[0]).toMatch(/sensitive/i);
+    expect(validateRecipe(recipe([{ kind: "input", locator: { role: "textbox", name: "One-time code" }, value: { kind: "parameter", placeholder: "{{OTP}}" } }]))[0]).toMatch(/sensitive/i);
+    expect(validateRecipe(recipe([{ kind: "input", locator: pw, value: { kind: "omit" } }, { kind: "input", locator: pw, value: { kind: "secret-ref", placeholder: "{{PW}}" } }]))).toEqual([]);
+  });
+
+  it("rejects a literal that looks like a card number even in an innocently labelled field", () => {
+    expect(validateRecipe(recipe([{ kind: "input", locator: { role: "textbox", name: "Notes" }, value: { kind: "fixed", value: "4111 1111 1111 1111" } }]))[0]).toMatch(/card/i);
+  });
+
+  it("lists the reviewed inputs a run must supply", () => {
+    expect(recipeInputs(recipe([
+      { kind: "input", locator: { name: "Search" }, value: { kind: "parameter", placeholder: "{{SEARCH}}" } },
+      { kind: "input", locator: { name: "API token" }, value: { kind: "secret-ref", placeholder: "{{API_TOKEN}}" } },
+      { kind: "navigate", value: { kind: "parameter", placeholder: "{{PROFILE_URL}}" } },
+      { kind: "input", locator: { name: "Search again" }, value: { kind: "parameter", placeholder: "{{SEARCH}}" } },
+    ]))).toEqual([{ name: "{{SEARCH}}", kind: "parameter" }, { name: "{{API_TOKEN}}", kind: "secret-ref" }, { name: "{{PROFILE_URL}}", kind: "parameter" }]);
+  });
+});
+
+describe("#68 classifying each typed value during review", () => {
+  const draft = (): WorkflowRecipe => ({
+    version: 1, id: "r", name: "n", createdAt: 1, source: "manual", status: "draft", stopRules: [],
+    steps: [
+      { kind: "input", locator: { role: "searchbox", name: "Search" }, value: { kind: "fixed", value: "widgets" } },
+      { kind: "input", locator: { role: "textbox", name: "Access code", sensitive: true }, value: { kind: "omit" } },
+      { kind: "click", locator: { role: "button", name: "Go" } },
+    ],
+  });
+
+  it("classifies a typed value as fixed, parameter, secret reference or omit", () => {
+    expect(applyDraftEdits(draft(), [{ op: "classify", index: 0, as: "parameter", name: "TERM" }]).recipe.steps[0].value).toEqual({ kind: "parameter", placeholder: "{{TERM}}" });
+    expect(applyDraftEdits(draft(), [{ op: "classify", index: 0, as: "secret", name: "TERM" }]).recipe.steps[0].value).toEqual({ kind: "secret-ref", placeholder: "{{TERM}}" });
+    expect(applyDraftEdits(draft(), [{ op: "classify", index: 0, as: "omit" }]).recipe.steps[0].value).toEqual({ kind: "omit" });
+    // Back to fixed only from a still-held literal: an omitted value is gone for good.
+    expect(applyDraftEdits(draft(), [{ op: "classify", index: 0, as: "fixed" }]).recipe.steps[0].value).toEqual({ kind: "fixed", value: "widgets" });
+  });
+
+  it("forces high-risk values to omit or secret reference", () => {
+    expect(() => applyDraftEdits(draft(), [{ op: "classify", index: 1, as: "fixed" }])).toThrow(/sensitive/i);
+    expect(() => applyDraftEdits(draft(), [{ op: "classify", index: 1, as: "parameter", name: "CODE" }])).toThrow(/sensitive/i);
+    expect(applyDraftEdits(draft(), [{ op: "classify", index: 1, as: "secret", name: "CODE" }]).recipe.steps[1].value).toEqual({ kind: "secret-ref", placeholder: "{{CODE}}" });
+  });
+
+  it("cannot restore a literal that capture already dropped", () => {
+    const once = applyDraftEdits(draft(), [{ op: "classify", index: 0, as: "omit" }]).recipe;
+    expect(() => applyDraftEdits(once, [{ op: "classify", index: 0, as: "fixed" }])).toThrow(/no captured value/i);
+  });
+
+  it("only classifies input steps", () => {
+    expect(() => applyDraftEdits(draft(), [{ op: "classify", index: 2, as: "omit" }])).toThrow(/input/i);
   });
 });
