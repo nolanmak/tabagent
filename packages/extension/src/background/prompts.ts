@@ -114,22 +114,51 @@ export class PromptQueue {
     return this.pending.size;
   }
 
-  request(r: PromptRequest): { promptId: string; outcome: Promise<PromptOutcome>; shared: boolean } {
+  /**
+   * Ask (or join an identical pending prompt). `signal` is the asking command's: when it aborts (the
+   * bridge stopped waiting, or the kill switch) this waiter gets "timeout" at once, and a prompt nobody
+   * waits for any more is withdrawn from the panel as expired (a late answer then gets "expired").
+   */
+  request(r: PromptRequest, signal?: AbortSignal): { promptId: string; outcome: Promise<PromptOutcome>; shared: boolean } {
     const key = promptKey(r);
     for (const p of this.pending.values()) {
       if (r.tool !== "policy.denylist_change" && p.info.tool !== "policy.denylist_change" && p.key === key) {
-        return { promptId: p.info.promptId, shared: true, outcome: new Promise((res) => p.waiters.push(res)) };
+        return { promptId: p.info.promptId, shared: true, outcome: this.wait(p, signal) };
       }
     }
     const id = this.t.newId();
+    if (signal?.aborted) {
+      this.settled.set(id, { outcome: "timeout", at: this.t.now() });
+      this.prune();
+      return { promptId: id, outcome: Promise.resolve("timeout"), shared: false };
+    }
     const now = this.t.now();
     const info: PromptInfo = { ...r, promptId: id, id, label: r.sessionLabel, created: now, expires: now + this.timeoutMs };
     const p: Pending = { info, key, waiters: [], timer: null };
-    const outcome = new Promise<PromptOutcome>((res) => p.waiters.push(res));
+    const outcome = this.wait(p, signal);
     p.timer = this.t.setTimeout(() => this.settle(id, "timeout"), this.timeoutMs);
     this.pending.set(id, p);
     this.emit("added", info);
     return { promptId: id, outcome, shared: false };
+  }
+
+  private wait(p: Pending, signal?: AbortSignal): Promise<PromptOutcome> {
+    return new Promise<PromptOutcome>((res) => {
+      if (signal?.aborted) return res("timeout");
+      const onAbort = () => {
+        const i = p.waiters.indexOf(waiter);
+        if (i < 0) return;
+        p.waiters.splice(i, 1);
+        res("timeout");
+        if (!p.waiters.length) this.settle(p.info.promptId, "timeout");
+      };
+      const waiter = (o: PromptOutcome) => {
+        signal?.removeEventListener("abort", onAbort);
+        res(o);
+      };
+      p.waiters.push(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   /** The panel's answer. Returns false for unknown / already-settled / expired prompts (late answers do nothing). */

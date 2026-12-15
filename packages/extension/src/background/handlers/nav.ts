@@ -7,7 +7,7 @@ import { taErr } from "../errors";
 import { requireSite } from "../permissions";
 import { baselines } from "../refstore";
 import { resolveTab } from "../sessions";
-import { assertLiteSupport, assertNoDialog, levelOf, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
+import { assertLiteSupport, assertNoDialog, levelOf, lockOpts, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
 import { describeWait, normalizeWait, pollUntil, urlMatcher } from "../wait";
 
 type Handler = (c: Ctx) => Promise<unknown>;
@@ -26,7 +26,7 @@ export const navHandlers: Record<string, Handler> = {
     if (!/^[a-z][a-z0-9+.-]*:/i.test(target)) target = "https://" + target;
     noteAction(c.meta.id);
     // D16: the target origin is checked before navigating.
-    await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`);
+    await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`, { signal: c.signal });
     const tabId = await resolveTab(c.s, c.p.tabId, true);
     return withTabLock(tabId, async () => {
       assertNoDialog(tabId, c.tool.name);
@@ -35,7 +35,7 @@ export const navHandlers: Record<string, Handler> = {
       baselines.clearTab(tabId);
       const r = await drv.navigate(target, waitUntil, timeout);
       return navResult(tabId, r, "navigate");
-    });
+    }, lockOpts(c));
   },
 
   async "nav.back"(c) {

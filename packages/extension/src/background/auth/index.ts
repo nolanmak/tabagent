@@ -11,7 +11,7 @@ import { requireSensitive } from "../permissions";
 import { AUTH_DENY_HOSTS, isDenylisted, isHardDenied, isVaultDenied } from "../policy";
 import { endHandoff, inHandoff, listHandoffs, markPrivateTab, startHandoff, unmarkPrivateTab } from "../sessions";
 import { getSettings } from "../settings";
-import { withTabLock } from "../tabctx";
+import { guardDriver, lockOpts, withTabLock } from "../tabctx";
 import { clearAuthMasks, isAuthMaskedNode, markAuthMaskedNode } from "./mask";
 import { createAuthChannel, type Sender } from "./pure/channel";
 import { findIk, GMAIL_APP_URL, gmailMessageId, originalUrl, parseRawMessage, pollMessages, readOriginalPage } from "./pure/confirm-link";
@@ -267,6 +267,8 @@ interface Ctx {
   cmdId: string;
   /** Router hook: mark this command's audit record (#131 authAuto). */
   auditNote?: (n: { authAuto?: true }) => void;
+  /** The router's per-command signal (bridge TIMEOUT / kill). */
+  signal?: AbortSignal;
 }
 
 function envFor(c: Ctx, tabId: number): AuthEnv {
@@ -281,7 +283,7 @@ function envFor(c: Ctx, tabId: number): AuthEnv {
       const reason = who.provider === "local-qa"
         ? "TabAgent generates a disposable password without saving it in a vault"
         : who.signup ? "Bitwarden generates and saves a new password; the agent never sees it" : "Sign-in uses a saved credential; the agent never sees it";
-      const via = await requireSensitive(c.meta, url, "g", c.tool.name, summary, [reason], { auth: who, tabId });
+      const via = await requireSensitive(c.meta, url, "g", c.tool.name, summary, [reason], { auth: who, tabId, signal: c.signal });
       if (via === "authAuto") c.auditNote?.({ authAuto: true });
       return via;
     },
@@ -442,21 +444,21 @@ registerHandlers({
   "auth.login": async (c) => {
     const tabId = needTab(c as Ctx);
     await authTaintReady;
-    return withTabLock(tabId, () => authLogin(envFor(c as Ctx, tabId), realPage(tabId), c.p ?? {}, mem));
+    return withTabLock(tabId, () => authLogin(envFor(c as Ctx, tabId), guardDriver(realPage(tabId), (c as Ctx).signal), c.p ?? {}, mem), lockOpts(c as Ctx));
   },
   "auth.code": async (c) => {
     const tabId = needTab(c as Ctx);
     await authTaintReady;
-    return withTabLock(tabId, () => authCode(envFor(c as Ctx, tabId), realPage(tabId), c.p ?? {}, mem));
+    return withTabLock(tabId, () => authCode(envFor(c as Ctx, tabId), guardDriver(realPage(tabId), (c as Ctx).signal), c.p ?? {}, mem), lockOpts(c as Ctx));
   },
   "auth.signup": async (c) => {
     const tabId = needTab(c as Ctx);
     await authTaintReady;
-    return withTabLock(tabId, () => authSignup(envFor(c as Ctx, tabId), realPage(tabId), c.p ?? {}));
+    return withTabLock(tabId, () => authSignup(envFor(c as Ctx, tabId), guardDriver(realPage(tabId), (c as Ctx).signal), c.p ?? {}), lockOpts(c as Ctx));
   },
   "auth.confirm_link": async (c) => {
     const tabId = needTab(c as Ctx);
-    return withTabLock(tabId, () => authConfirmLink(envFor(c as Ctx, tabId), realPage(tabId), c.p ?? {}, mem));
+    return withTabLock(tabId, () => authConfirmLink(envFor(c as Ctx, tabId), guardDriver(realPage(tabId), (c as Ctx).signal), c.p ?? {}, mem), lockOpts(c as Ctx));
   },
   "auth.handoff": (c) => handoff(c as Ctx),
 });

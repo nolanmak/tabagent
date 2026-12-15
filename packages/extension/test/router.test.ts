@@ -216,6 +216,62 @@ describe("failures", () => {
     expect(w.router.inflightCount()).toBe(0);
     expect(n).toBe(0);
   });
+  it("kill also aborts the signal handed to the handler (so its tab lock is released)", async () => {
+    let seen: AbortSignal | undefined;
+    const w = world();
+    w.handlers["nav.wait"].mockImplementation((c: any) => {
+      seen = c.signal;
+      return new Promise(() => {});
+    });
+    const p = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(seen?.aborted).toBe(false);
+    w.router.abortAll();
+    await p;
+    expect(seen?.aborted).toBe(true);
+  });
+});
+
+describe("cancel: the bridge stopped waiting for a command", () => {
+  it("cancel(id) ends that command with TIMEOUT at once and aborts its signal; others keep running", async () => {
+    const signals: AbortSignal[] = [];
+    const w = world();
+    w.handlers["nav.wait"].mockImplementation((c: any) => {
+      signals.push(c.signal);
+      return new Promise(() => {});
+    });
+    const a = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-a"));
+    const b = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-b"));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(w.router.inflightCount()).toBe(2);
+    expect(w.router.cancel("c-a", "nav.wait did not finish in 140s")).toBe(true);
+    const r = await a;
+    expect(r).toMatchObject({ ok: false, error: { code: "TIMEOUT", message: expect.stringContaining("nav.wait did not finish in 140s") } });
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+    expect(w.router.inflightCount()).toBe(1);
+    expect(w.router.cancel("c-a")).toBe(false);
+    expect(w.router.cancel("unknown")).toBe(false);
+    w.router.abortAll();
+    await b;
+  });
+  it("a command cancelled while it waits on authorize (an approval prompt) ends, and authorize saw the signal", async () => {
+    let seen: AbortSignal | undefined;
+    const w = world({
+      authorize: vi.fn(async (r: AuthorizeRequest) => {
+        seen = r.signal;
+        return new Promise((_, rej) => r.signal?.addEventListener("abort", () => rej(r.signal!.reason)));
+      }),
+    });
+    const p = w.router.handle(cmd("act.type", { ref: "e1", text: "x", tabId: 1 }, "c-p"));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(seen).toBeDefined();
+    w.router.cancel("c-p");
+    const r = await p;
+    expect(r.error?.code).toBe("TIMEOUT");
+    expect(seen?.aborted).toBe(true);
+    expect(w.handlers["act.type"]).not.toHaveBeenCalled();
+  });
 });
 
 describe("redaction in feed + audit", () => {

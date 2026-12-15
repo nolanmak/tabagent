@@ -173,6 +173,10 @@ function onBridgeMessage(msg: any) {
     case "browsers.defaultSet":
       broadcast({ type: "browsers.defaultSet", ok: !!msg.ok });
       break;
+    case "command.cancel":
+      // The bridge already answered TIMEOUT; stop the command so its tab lock and prompt go away.
+      if (typeof msg.id === "string") router.cancel(msg.id, typeof msg.reason === "string" ? msg.reason : undefined);
+      break;
     case "command": {
       // #199: a running command holds its session's recording open past the idle window.
       const sid = typeof msg.session?.id === "string" ? (msg.session.id as string) : "";
@@ -397,7 +401,7 @@ export const router = createRouter<Session>({
     const d = getDownload(id);
     return d && d.sessionId === sid ? d.url : undefined;
   },
-  authorize: (r) => authorize({ meta: r.meta, url: r.url, level: r.level, sensitive: r.sensitive, tool: r.action ? `${r.tool} ${r.action}` : r.tool, summary: r.summary, reasons: r.reasons, tabId: r.tabId, onDecision: r.onDecision }),
+  authorize: (r) => authorize({ meta: r.meta, url: r.url, level: r.level, sensitive: r.sensitive, tool: r.action ? `${r.tool} ${r.action}` : r.tool, summary: r.summary, reasons: r.reasons, tabId: r.tabId, onDecision: r.onDecision, signal: r.signal }),
   holdApproval,
   // DA1 (review H1): credential reads on a tab TabAgent typed a secret into, and results carrying one.
   guard: async (r) => {
