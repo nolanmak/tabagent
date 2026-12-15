@@ -919,7 +919,7 @@ MCP name `auth_code` · level act · profiles auth · lite unsupported · handle
 | `tabId` | integer |  | Tab id; default: the session's active tab |
 | `ref` | string |  | Code field ref; default: the detected one-time-code field |
 | `source` | "auto" \| "totp" \| "email" \| "sms" |  | Default auto |
-| `from` | string |  | Sender domain filter for email codes |
+| `from` | string |  | Email code sender domain; the site and its sibling senders also match |
 | `timeout` | integer |  | ms to wait for the code, default 60000 |
 | `submit` | boolean |  | Default true |
 

@@ -9,7 +9,7 @@
 //  (5) re-check the tab's origin (it may have navigated during the prompt) and fill
 //  (6) optional submit, (7) classify `next`.
 // A secret lives in one local variable between the channel and page.type(); nothing else sees it.
-import { CODE_SINCE_SLACK_MS, CODE_MAX_AGE_MS, httpsOrigin, itemMatches, maskAccount, registrableDomain, selectTotpAccount, TabAgentError, type AuthAccount, type AuthProviderName, type CodeSourceName, type ProviderStatus, type CodeSourceStatus } from "@tabagent/protocol";
+import { CODE_SINCE_SLACK_MS, CODE_MAX_AGE_MS, codeSenders, httpsOrigin, itemMatches, maskAccount, registrableDomain, selectTotpAccount, TabAgentError, type AuthAccount, type AuthProviderName, type CodeSourceName, type ProviderStatus, type CodeSourceStatus } from "@tabagent/protocol";
 import type { AuthChannel } from "./channel";
 import { CONFIRM_MAX_AGE_MS, selectConfirmLink, type MailLink } from "./confirm-link";
 import { detectCodeField, detectLogin, detectSignup, type FieldDesc } from "./fields";
@@ -42,8 +42,11 @@ export interface AuthPage {
 }
 
 export interface EmailReader {
-  /** One code from the user's signed-in Gmail, newer than `since`. NOT_FOUND when Gmail isn't signed in. */
-  fetch(o: { since: number; from?: string; timeout: number }): Promise<string>;
+  /**
+   * One code from the user's signed-in Gmail, newer than `since` (newest message first). `from`: sender
+   * domains, any of which may match. NOT_FOUND when Gmail isn't signed in; TIMEOUT when no code arrives.
+   */
+  fetch(o: { since: number; from?: readonly string[]; timeout: number }): Promise<string>;
 }
 
 /** #113: the confirmation-mail side of the Gmail reader. It hands out ids, dates and links, never mail text. */
@@ -383,7 +386,7 @@ export async function authCode(
         if (via !== "authAuto") mem.approvedSources.add(key);
       }
       let code: string | null =
-        source === "totp" ? await env.channel.secret(env.cmdId, totpAccount!.id, "totp") : source === "email" ? await env.email!.fetch({ since, from: p.from, timeout }) : await env.channel.smsCode(env.cmdId, since, timeout);
+        source === "totp" ? await env.channel.secret(env.cmdId, totpAccount!.id, "totp") : source === "email" ? await env.email!.fetch({ since, from: codeSenders(p.from, new URL(origin).hostname), timeout }) : await env.channel.smsCode(env.cmdId, since, timeout);
       try {
         if (!/^[A-Za-z0-9]{4,10}$/.test(code)) throw new TabAgentError("BAD_REQUEST", "The code source returned something that is not a code");
         await sameOrigin(page, origin, "code");

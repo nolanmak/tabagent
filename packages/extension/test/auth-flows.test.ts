@@ -405,7 +405,17 @@ describe("auth.code", () => {
     const mem = newMemory();
     mem.lastLogin.set(5, 1_000_000 - 20_000);
     await authCode(e.env, pg.page, { source: "email", from: "github.com", timeout: 5000 }, mem);
-    expect(seen).toEqual({ since: 1_000_000 - 20_000 - 30_000, from: "github.com", timeout: 5000 });
+    expect(seen).toEqual({ since: 1_000_000 - 20_000 - 30_000, from: ["github.com"], timeout: 5000 });
+  });
+
+  it("email `from` widens to the tab's site and its known sibling sender domains (safeway.com → albertsons.com)", async () => {
+    const safeway = () => fakePage([{ url: "https://www.safeway.com/account/verify", fields: fields({ autocomplete: "one-time-code", name: "otp" }) }, { url: "https://www.safeway.com/", fields: [] }]);
+    const seen: any[] = [];
+    const e = fakeEnv({ enabled: ["https://www.safeway.com"], email: async (o) => (seen.push(o.from), "418273") });
+    await authCode(e.env, safeway().page, { source: "email", from: "safeway.com" }, newMemory());
+    await authCode(e.env, safeway().page, { source: "email", from: "mailer.example.net" }, newMemory());
+    await authCode(e.env, safeway().page, { source: "email" }, newMemory());
+    expect(seen).toEqual([["safeway.com", "albertsons.com"], ["mailer.example.net", "safeway.com", "albertsons.com"], undefined]);
   });
 
   it("split six-box input is filled digit by digit", async () => {
