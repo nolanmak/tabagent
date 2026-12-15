@@ -344,7 +344,8 @@ switch (cmd) {
     break;
   case "approve": {
     // #108: the bridge runs Touch ID itself; refuse up front off macOS, before talking to the bridge.
-    if (process.platform !== "darwin") {
+    // Stage 0a: listing and revoking paired phones need no presence and work everywhere.
+    if (process.platform !== "darwin" && !f["list-phones"] && f["revoke-phone"] === undefined) {
       print(await approveCommand(pos, f, { platform: process.platform, api: async () => ({}) }));
       break;
     }

@@ -788,7 +788,7 @@ onPrompt((ev) => {
     if (p.tabId != null) showBanner(p.tabId, "TabAgent is waiting for your approval. Open the TabAgent side panel (toolbar icon) to answer.");
     void popPromptWindowIfHidden(p.promptId);
   } else {
-    // #108: which channel answered (panel | cli-presence | phone); absent on timeout, kill or session end.
+    // #108: which channel answered (panel | cli-presence | phone | passkey); absent on timeout, kill or session end.
     sendEvent("decision", { ...promptEventData(p), answer: ev.outcome, ...(ev.channel ? { channel: ev.channel } : {}) });
     chrome.notifications?.clear(`prompt:${p.promptId}`).catch(() => {});
     void closePromptWindows(p.promptId);

@@ -5,6 +5,19 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Approve prompts from a paired phone
+
+- `tabagent approve --pair-phone --name <phone>` (Touch ID or the login password first, macOS) prints a one-time
+  pairing URL. The phone creates a passkey; after that it approves prompts from `https://<approvals.publicName>/approve`
+  with Face ID, with nobody at the machine. Each answer signs its own single-use nonce. `--list-phones` and
+  `--revoke-phone <name>` manage phones.
+- The page has its own listener on `127.0.0.1:47617`, published with
+  `tailscale serve --bg --https=443 http://127.0.0.1:47617`. Set the name with `tabagent config approvals.publicName`.
+- A **Stop TabAgent** button on the page runs the kill switch behind a passkey check.
+- `tabagent config approvals.notify <https webhook>` posts one Discord message per new prompt
+  (`approvals.machineLabel` names the machine). The message holds no link that approves anything.
+- The extension accepts the new answer channel `passkey`; the `decision` event records it.
+
 ### Saved personal details for form filling
 
 - `tabagent details setup` asks for your name, email, phone, company and address, one field at a time (Enter

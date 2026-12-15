@@ -11,6 +11,7 @@ import type { MirroredPrompt } from "@tabagent/protocol";
 import { readApprovalsConfig } from "../src/approvals/phones";
 import { configCommand } from "../src/commands";
 import type { Daemon } from "../src/daemon";
+import { saveConfig } from "../src/config";
 import { createToken } from "../src/tokens";
 import { okEnvelope, pairedExt, rest, startDaemon, tempHome } from "./helpers";
 import { FakePhone, type Tamper } from "./passkey-fakes";
@@ -310,6 +311,7 @@ describe("pairing", () => {
   it("is for the local owner only: tokens get 403", async () => {
     const c = await boot();
     const tok = createToken(c.cfg, "jarvis-legion", "full");
+    saveConfig(c.cfg);
     expect((await rest(c.base, "/v1/approvals/phones/pair", tok, { name: "x" })).status).toBe(403);
     expect((await rest(c.base, "/v1/approvals/phones", tok)).status).toBe(403);
     expect((await rest(c.base, "/v1/approvals/phones/revoke", tok, { name: "x" })).status).toBe(403);
@@ -603,6 +605,7 @@ describe("notifications", () => {
   it("the payload never carries a token, cookie, secret, pairing URL, nonce or one-time link", async () => {
     const c = await boot({ handoffRemote: true });
     const token = createToken(c.cfg, "jarvis-legion", "act");
+    saveConfig(c.cfg);
     const phone = await pair(c);
     const { cookie } = await login(c, phone);
     const pending = await startPairing(c, "ipad");
@@ -621,5 +624,50 @@ describe("notifications", () => {
     expect(Object.keys(c.posts[0].body).sort()).toEqual(["allowed_mentions", "content"]);
     const urls = c.posts[0].body.content.match(/https?:\/\/\S+/g);
     expect(urls).toEqual(["https://z.example.", `https://${RP}/approve`]);
+  });
+});
+
+describe("production adapters", () => {
+  it("startPublicListener binds 127.0.0.1 only (tailscale serve publishes it) and refuses upgrades", async () => {
+    const { startPublicListener } = await import("../src/approvals/public");
+    const l = await startPublicListener((_req, res) => res.end("ok"), 0);
+    try {
+      const r = await http(l.port, "GET", "/approve");
+      expect(r.text).toBe("ok");
+      const up = await new Promise<string>((resolve) => {
+        const q = request({ host: "127.0.0.1", port: l.port, path: "/", headers: { connection: "Upgrade", upgrade: "websocket" } });
+        q.on("upgrade", () => resolve("upgraded"));
+        q.on("error", () => resolve("refused"));
+        q.on("response", () => resolve("response"));
+        q.end();
+      });
+      expect(up).not.toBe("upgraded");
+    } finally {
+      await l.close();
+    }
+  });
+  it("postNotify sends the JSON body and fails on a non-2xx answer", async () => {
+    const { postNotify } = await import("../src/approvals/notify");
+    const got: string[] = [];
+    let status = 204;
+    const srv = createServer((req, res) => {
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => {
+        got.push(`${req.method} ${req.headers["content-type"]} ${b}`);
+        res.statusCode = status;
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/hook`;
+    try {
+      await postNotify(url, { content: "hi" });
+      expect(got).toEqual(['POST application/json {"content":"hi"}']);
+      status = 500;
+      await expect(postNotify(url, { content: "x" })).rejects.toThrow(/500/);
+    } finally {
+      srv.close();
+    }
   });
 });

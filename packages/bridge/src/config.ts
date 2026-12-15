@@ -132,8 +132,13 @@ export function saveConfig(cfg: Config) {
   const raw = existsSync(p) ? (() => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } })() : null;
   if (raw && typeof raw.port === "number") port = raw.port;
   else if (process.env.TABAGENT_PORT && Number(process.env.TABAGENT_PORT) === cfg.port) port = DEFAULT_PORT;
+  const out: Record<string, unknown> = { ...(raw ?? {}), ...cfg, port };
+  // Stage 0a: `approvals` (paired phones) is owned by approvals/phones.ts and always comes from disk, so a
+  // long-lived Config snapshot (the daemon's) can never bring back a revoked phone or an old sign count.
+  if (raw && raw.approvals !== undefined) out.approvals = raw.approvals;
+  else delete out.approvals;
   const tmp = `${p}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...(raw ?? {}), ...cfg, port }, null, 2), { mode: 0o600 });
+  writeFileSync(tmp, JSON.stringify(out, null, 2), { mode: 0o600 });
   renameSync(tmp, p);
   try {
     chmodSync(p, 0o600);

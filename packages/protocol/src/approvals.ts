@@ -15,11 +15,14 @@ export const APPROVALS_FEATURE = "prompts.mirror";
 export const PROMPT_ANSWERS = ["once", "always", "deny"] as const;
 export type PromptAnswer = (typeof PROMPT_ANSWERS)[number];
 
-/** Who answered a prompt. Recorded in the `decision` audit event. */
-export const APPROVAL_CHANNELS = ["panel", "cli-presence", "phone"] as const;
+/**
+ * Who answered a prompt. Recorded in the `decision` audit event. "passkey" (stage 0a): a paired phone signed
+ * a single-use nonce bound to the prompt and answer with its passkey, after its own Face ID or passcode.
+ */
+export const APPROVAL_CHANNELS = ["panel", "cli-presence", "phone", "passkey"] as const;
 export type ApprovalChannel = (typeof APPROVAL_CHANNELS)[number];
 /** Channels the bridge may name in `prompt.answer`. "panel" only ever comes from the extension's own pages. */
-export const OUTSIDE_CHANNELS = ["cli-presence", "phone"] as const;
+export const OUTSIDE_CHANNELS = ["cli-presence", "phone", "passkey"] as const;
 export type OutsideChannel = (typeof OUTSIDE_CHANNELS)[number];
 
 /**

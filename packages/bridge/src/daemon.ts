@@ -2,7 +2,7 @@
 // Binds 127.0.0.1 only. Trusted for *who is calling* (D1); the extension enforces site policy.
 import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
@@ -81,6 +81,7 @@ import { AgentsBridge, type AgentsOpts, type Held } from "./agents";
 import { parsePidChain } from "./agents/discovery";
 import { ApprovalsBridge, approveStatus } from "./approvals";
 import { defaultPresenceProvider, type PresenceProvider } from "./approvals/presence";
+import { createPublicApprovalsHandler, startPublicListener, type PublicListener } from "./approvals/public";
 import { parseInboxHeaders, type InboxConn } from "./agents/inbox";
 import { AuditWriter } from "./audit";
 import { hideStaleLegacy, isLegacyBrowserId, LEGACY_REBIND_SETTLE_MS, legacyRebindTarget, legacyStuckError, type LegacyRebindTrigger } from "./legacyRebind";
@@ -192,6 +193,10 @@ export interface DaemonOpts {
    * defaultPresenceProvider() (platform-chosen). No CLI flag, env var or config key reaches this.
    */
   presence?: PresenceProvider;
+  /** Stage 0a: tests bind the approvals page on an ephemeral port (production: 127.0.0.1:47617). */
+  approvalsListen?: (handler: RequestListener) => Promise<PublicListener>;
+  /** Stage 0a: tests capture the prompt notification instead of posting to Discord. */
+  postNotify?: (url: string, body: unknown) => Promise<void>;
   /** #158: idle gap that ends an implicit task (default: config taskIdleMin, else 5 min). */
   taskIdleMs?: number;
   /** #171: where recordings are written (default ~/.tabagent/recordings). */
@@ -271,6 +276,12 @@ export class Daemon {
   private readonly reloader: ExtensionReloader;
   readonly agents: AgentsBridge;
   readonly approvals: ApprovalsBridge;
+  /** Stage 0a: the approvals page listener (127.0.0.1:47617), up while a phone is paired or a pairing URL is live. */
+  private publicListener: PublicListener | null = null;
+  private publicSync: Promise<void> = Promise.resolve();
+  private publicHandler: RequestListener;
+  private publicError = "";
+  private stopped = false;
   readonly downloads = new SessionDownloads();
   /** #158: task summaries rebuilt from the audit log, and the tracker that opens/ends tasks. */
   readonly tasks: TaskTracker;
@@ -400,8 +411,16 @@ export class Daemon {
       remote: { ensure: () => this.handoff.ensureRemote(), release: () => this.handoff.releaseRemote() },
       log: this.log,
       now: this.now,
+      syncPublic: () => this.syncApprovalsListener(),
+      // The page's Stop button does what the kill switch does, on every connected browser.
+      kill: async () => {
+        const r = await this.killAll({ id: "approvals:paired-phone", label: "paired phone", cap: "full", sites: [] }, {});
+        return { ok: r.ok, alreadyPaused: (r.result as { alreadyPaused?: boolean } | undefined)?.alreadyPaused, ...(r.error ? { error: { code: r.error.code, message: r.error.message } } : {}) };
+      },
+      postNotify: opts.postNotify,
     });
     this.handoff.attachApprovals(this.approvals);
+    this.publicHandler = createPublicApprovalsHandler({ bridge: this.approvals, log: this.log });
   }
 
   private initTasks(): TaskTracker {
@@ -1005,6 +1024,40 @@ export class Daemon {
     const paused = ok.every((r) => (r.result as { alreadyPaused?: boolean } | undefined)?.alreadyPaused === true);
     return { ...ok[0], result: { ...(ok[0].result as object), alreadyPaused: paused } };
   }
+  /**
+   * Stage 0a: bind the approvals page while approvals.publicName is set and a phone is paired or a pairing
+   * URL is live; close it otherwise. Serialized, so overlapping calls never bind twice.
+   */
+  syncApprovalsListener(): Promise<void> {
+    const run = async () => {
+      const cfg = this.approvals.paired.config();
+      const want = !!this.server && !this.stopped && !!cfg.publicName && (cfg.phones.length > 0 || this.approvals.paired.pairingLive());
+      if (want && !this.publicListener) {
+        this.publicListener = await (this.opts.approvalsListen ?? ((h: RequestListener) => startPublicListener(h)))(this.publicHandler);
+        this.audit.event("approval.page", { state: "open", port: this.publicListener.port }, { caller: "bridge" });
+      } else if (!want && this.publicListener) {
+        const l = this.publicListener;
+        this.publicListener = null;
+        await l.close();
+        this.audit.event("approval.page", { state: "closed" }, { caller: "bridge" });
+      }
+    };
+    const p = this.publicSync.then(run, run);
+    this.publicSync = p.catch(() => {});
+    return p;
+  }
+
+  private tickApprovalsListener() {
+    this.syncApprovalsListener().then(
+      () => (this.publicError = ""),
+      (e) => {
+        const m = (e as Error).message;
+        if (m !== this.publicError) this.log(`approvals: the approvals page could not start (${m})`);
+        this.publicError = m;
+      },
+    );
+  }
+
   get pairCode() {
     return this.pairing.current();
   }
@@ -1056,12 +1109,16 @@ export class Daemon {
     this.timers.push(setInterval(() => this.pruneRecordings(), 60 * 60_000));
     // #218: live view pings, run waits, follow switches and idle.
     this.timers.push(setInterval(() => this.liveHub.tick(), 1_000));
+    // Stage 0a: a pairing URL expiring, or a phone paired or revoked from another process.
+    this.timers.push(setInterval(() => this.tickApprovalsListener(), 5_000));
     this.pruneRecordings();
     for (const t of this.timers) t.unref();
+    this.tickApprovalsListener();
     await this.auth.start();
   }
 
   async stop() {
+    this.stopped = true;
     for (const t of this.timers) clearInterval(t);
     clearTimeout(this.rebindTimer);
     this.liveHub.closeAll();
@@ -1069,6 +1126,12 @@ export class Daemon {
     this.agents.stop();
     this.captcha.abortAll();
     this.approvals.stop();
+    await this.publicSync;
+    if (this.publicListener) {
+      const l = this.publicListener;
+      this.publicListener = null;
+      await l.close();
+    }
     await this.handoff.stop();
     for (const { transport } of this.mcpSessions.values()) await transport.close().catch(() => {});
     for (const c of this.conns.values()) c.ws.terminate();
@@ -1775,6 +1838,17 @@ export class Daemon {
         // Only promptId and answer are read: nothing in the request can stand in for presence.
         const r = await this.approvals.answerWithPresence(body?.promptId, body?.answer);
         return this.sendJson(res, approveStatus(r), r);
+      }
+      // Stage 0a: paired phones.
+      if (path === "/v1/approvals/phones" && req.method === "GET") return this.sendJson(res, 200, { ok: true, ...this.approvals.listPhones(), listening: !!this.publicListener });
+      if (path === "/v1/approvals/phones/pair" && req.method === "POST") {
+        // Only the name is read: the bridge runs the pair-phone presence check itself.
+        const r = await this.approvals.pairPhoneWithPresence(body?.name);
+        return this.sendJson(res, r.ok ? 200 : approveStatus({ ok: false, outcome: r.outcome ?? "bad_request" }), r);
+      }
+      if (path === "/v1/approvals/phones/revoke" && req.method === "POST") {
+        const r = await this.approvals.revokePhone(body?.name);
+        return this.sendJson(res, r.ok ? 200 : 404, r);
       }
       if (path === "/v1/approvals/phone" && req.method === "POST") {
         const r = await this.approvals.phoneLinkWithPresence(body?.ttlMin);

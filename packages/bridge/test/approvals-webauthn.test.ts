@@ -41,7 +41,7 @@ describe.each(["ES256", "RS256"] as const)("registration (%s)", (alg) => {
     expect(verifyRegistration(p.register(c, { be: false }), want(c))).toMatchObject({ ok: true, backupEligible: false });
   });
   it.each([
-    ["challenge", (p: FakePhone, c: string) => p.register(chal()), "challenge"],
+    ["challenge", (p: FakePhone, _c: string) => p.register(chal()), "challenge"],
     ["origin", (p: FakePhone, c: string) => p.register(c, { origin: "https://evil.ts.net" }), "origin"],
     ["rp id", (p: FakePhone, c: string) => p.register(c, { rpId: "evil.ts.net" }), "rp_id"],
     ["type", (p: FakePhone, c: string) => p.register(c, { type: "webauthn.get" }), "type"],
@@ -128,5 +128,23 @@ describe("signCountOk (WebAuthn §6.1.1)", () => {
     expect(signCountOk(5, 5)).toBe(false);
     expect(signCountOk(5, 4)).toBe(false);
     expect(signCountOk(5, 0)).toBe(false);
+  });
+});
+
+describe("PairedPhones nonces", () => {
+  it("a flood of login nonces (no session needed) never pushes out an answer nonce", async () => {
+    const { PairedPhones } = await import("../src/approvals/paired");
+    const p = new FakePhone({ rpId: RP });
+    let phones = [{ name: "iphone", credentialId: p.id, publicKey: b64u(p.spki), signCount: 0, rpId: RP, backupEligible: true, createdAt: "2026-12-14T00:00:00.000Z" }];
+    const pp = new PairedPhones({
+      config: () => ({ publicName: RP, notify: null, machineLabel: "Mac mini", phones }),
+      write: (change) => {
+        phones = change({ publicName: RP, notify: null, machineLabel: null, phones }).phones;
+        return { publicName: RP, notify: null, machineLabel: "Mac mini", phones };
+      },
+    });
+    const n = pp.issue("answer", "a|once")!;
+    for (let i = 0; i < 300; i++) pp.issue("login", "login");
+    expect(pp.verify("answer", "a|once", p.id, p.assert(n.publicKey.challenge as string))).toMatchObject({ ok: true });
   });
 });

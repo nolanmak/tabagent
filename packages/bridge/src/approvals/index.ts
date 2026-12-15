@@ -3,11 +3,13 @@
 //   extension --prompts.sync--> PendingPrompts (a view; the extension decides)
 //   tabagent approve --POST /v1/approvals/answer--> presence check (Touch ID) --> submit() --prompt.answer--> extension
 //   phone page (tailnet, one-time link + cookie) --POST /approve/<id>/answer--> submit() --prompt.answer--> extension
+//   paired phone (stage 0a, https://<tailnet name>/approve) --passkey over a single-use nonce--> submit() --> extension
 //
 // submit() is the only code that sends `prompt.answer`, and it requires a proof: a verified presence
-// challenge (CLI) or the cookie of a claimed phone link (which itself was handed out only after a presence
-// check or a click in the side panel). The extension applies the answer through the same queue as a panel
-// click, so the first answer wins and a late one never executes.
+// challenge (CLI), the cookie of a claimed phone link (which itself was handed out only after a presence
+// check or a click in the side panel), or a paired phone's passkey assertion over a nonce bound to the prompt
+// and answer (the phone was paired only after the pair-phone presence check). The extension applies the
+// answer through the same queue as a panel click, so the first answer wins and a late one never executes.
 import { randomUUID } from "node:crypto";
 import {
   answerLabel,
@@ -26,6 +28,9 @@ import {
 import { readHandoffConfig, type HandoffConfig } from "../handoff/config";
 import { HandoffRegistry, type HandoffEntry } from "../handoff/registry";
 import { DEFAULT_SOURCE, PendingPrompts } from "./mirror";
+import { notifyPayload, notifyText, postNotify as realPostNotify } from "./notify";
+import { NONCE_MAX_MS, PairedPhones, SESSION_TTL_MS, type PairedPhonesOpts, type VerifyFail } from "./paired";
+import { tailscaleServeCommand, validatePhoneName, type PairedPhone } from "./phones";
 import { PresenceGate, type PresenceProvider, type PresencePurpose } from "./presence";
 
 export type ApproveOutcome = AnswerOutcome | "presence_failed" | "presence_unavailable" | "busy" | "no_extension" | "bad_request";
@@ -38,7 +43,14 @@ export interface ApproveResult {
   error?: { code: ErrorCode; message: string; hint?: string };
 }
 
-export type SubmitProof = { kind: "local"; challengeId: string; mac: string } | { kind: "phone"; linkId: string; cookie: string };
+/**
+ * The proof submit() checks itself. "passkey" carries the paired phone's credential id and its assertion over
+ * a nonce from passkeyChallenge(); submit() uses the nonce up and verifies the assertion before anything else.
+ */
+export type SubmitProof =
+  | { kind: "local"; challengeId: string; mac: string }
+  | { kind: "phone"; linkId: string; cookie: string }
+  | { kind: "passkey"; credentialId: string; assertion: unknown };
 
 export interface RemoteHost {
   /** Bind (or reuse) the tailnet listener. */
@@ -61,15 +73,30 @@ export interface ApprovalsOpts {
   /** After a cancelled or failed presence check, further checks are refused this long (dialog spam). */
   cooldownMs?: number;
   presenceTimeoutMs?: number;
+  /** Stage 0a: paired-phone state (tests inject a clock or config). */
+  phones?: PairedPhonesOpts;
+  /** Stage 0a: bind or close the approvals page listener to match the paired phones and live pairing URLs. */
+  syncPublic?: () => Promise<void>;
+  /** Stage 0a: the kill switch, for the page's Stop button. */
+  kill?: () => Promise<{ ok: boolean; alreadyPaused?: boolean; error?: { code: string; message: string } }>;
+  /** Stage 0a: the Discord post (tests capture it). */
+  postNotify?: (url: string, body: unknown) => Promise<void>;
 }
 
 export const PHONE_LINK_DEFAULT_MIN = 60;
+const NOTIFIED_KEEP_MS = 30 * 60_000;
+const SERVE_HINT = (port?: number) => `Set it with \`tabagent config approvals.publicName <machine>.<tailnet>.ts.net\` (this machine's Tailscale HTTPS name), then run \`${tailscaleServeCommand(port)}\`.`;
+const NO_PAIR_PRESENCE =
+  "Pairing a phone needs a presence check on this machine (Touch ID or the login password, macOS only). This machine has no presence provider, and pairing from a “Pair a phone” button in the side panel (stage 0b) is not built yet.";
 const PANEL_HINT = "Answer in the TabAgent side panel, or open a phone approval link from the side panel (Settings → Phone link for approvals).";
 
 export class ApprovalsBridge {
   readonly prompts: PendingPrompts;
   readonly gate: PresenceGate;
   readonly links: HandoffRegistry;
+  /** Stage 0a: pairing URLs, nonces and page sessions (phones themselves are in config.json). */
+  readonly paired: PairedPhones;
+  private notified = new Map<string, number>();
   private waits = new Map<string, { resolve: (r: ApproveResult) => void; timer: ReturnType<typeof setTimeout>; source: string }>();
   private presenceBusy = false;
   private cooldownUntil = 0;
@@ -80,6 +107,7 @@ export class ApprovalsBridge {
     this.now = o.now ?? Date.now;
     this.config = o.config ?? (() => readHandoffConfig());
     this.prompts = new PendingPrompts(this.now);
+    this.paired = new PairedPhones({ now: this.now, ...o.phones });
     this.gate = new PresenceGate({ now: this.now });
     this.links = new HandoffRegistry({
       now: this.now,
@@ -112,8 +140,9 @@ export class ApprovalsBridge {
       case "prompts.sync": {
         const p = PromptsSyncSchema.safeParse(msg);
         if (!isCurrent || !p.success) return true;
-        this.prompts.sync(p.data, source);
+        const { added } = this.prompts.sync(p.data, source);
         if (!p.data.enabled) this.links.revokeAll();
+        if (added.length) this.notifyNew(added);
         return true;
       }
       case "prompt.answer.result": {
@@ -153,6 +182,7 @@ export class ApprovalsBridge {
 
   stop() {
     this.links.revokeAll();
+    this.paired.clear();
     this.onExtGone();
   }
 
@@ -249,6 +279,8 @@ export class ApprovalsBridge {
   async submit(promptId: string, answer: PromptAnswer, proof: SubmitProof): Promise<ApproveResult> {
     const pre = this.precheck(promptId, answer);
     let channel: OutsideChannel;
+    let via: Record<string, unknown> = {};
+    let nonce: string | undefined;
     const pr = proof as Partial<SubmitProof> | null | undefined;
     if (pr?.kind === "local") {
       // Checked even when the precheck fails, so a proof is always used up by its first attempt.
@@ -262,12 +294,21 @@ export class ApprovalsBridge {
       const { linkId, cookie } = pr as { linkId?: unknown; cookie?: unknown };
       if (typeof linkId !== "string" || typeof cookie !== "string" || !this.links.checkCookie(linkId, cookie)) return presenceFailed("The phone link is not valid");
       channel = "phone";
+    } else if (pr?.kind === "passkey") {
+      // Used up and verified even when the precheck fails, so a nonce is always worth one attempt.
+      const { credentialId, assertion } = pr as { credentialId?: unknown; assertion?: unknown };
+      const v = this.paired.verify("answer", binding(String(promptId), String(answer)), credentialId, assertion);
+      if (!v.ok) return this.passkeyFailed("answer", v, credentialId);
+      channel = "passkey";
+      nonce = v.nonce;
+      via = { phone: v.phone.name, credentialId: v.phone.credentialId.slice(0, 8) };
     } else {
       return presenceFailed("No presence proof");
     }
     if (!pre.ok) return pre.result;
     const r = await this.toExtension(pre.prompt.promptId, pre.answer, channel);
-    this.audit("approval.answer", { channel, promptId: pre.prompt.promptId, answer: pre.answer, outcome: r.outcome, ...(r.by ? { by: r.by } : {}) });
+    if (nonce && (r.ok || r.outcome === "already_answered")) this.paired.markAnswered(nonce);
+    this.audit("approval.answer", { channel, promptId: pre.prompt.promptId, answer: pre.answer, outcome: r.outcome, ...(r.by ? { by: r.by } : {}), ...via });
     return { ...r, channel };
   }
 
@@ -286,6 +327,149 @@ export class ApprovalsBridge {
         resolve({ ok: false, outcome: "no_extension", error: { code: "NO_EXTENSION", message: "The TabAgent extension is not connected" } });
       }
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Stage 0a: paired phones (CLI side: /v1/approvals/phones*, bridge secret only)
+  // -------------------------------------------------------------------------
+  /** Pair a phone: the pair-phone presence check, then a one-time https pairing URL (10 minutes). */
+  async pairPhoneWithPresence(rawName: unknown): Promise<{ ok: boolean; url?: string; expiresAt?: number; outcome?: ApproveOutcome; error?: ApproveResult["error"] }> {
+    let name: string;
+    try {
+      name = validatePhoneName(rawName);
+    } catch (e) {
+      return { ok: false, outcome: "bad_request", error: { code: "BAD_REQUEST", message: (e as Error).message } };
+    }
+    const cfg = this.paired.config();
+    if (!cfg.publicName) return { ok: false, outcome: "bad_request", error: { code: "BAD_REQUEST", message: "The approvals page has no name yet (approvals.publicName)", hint: SERVE_HINT() } };
+    if (cfg.phones.some((p) => p.name === name)) return { ok: false, outcome: "bad_request", error: { code: "BAD_REQUEST", message: `A phone named “${name}” is already paired`, hint: `Pick another name, or \`tabagent approve --revoke-phone "${name}"\` first.` } };
+    const purpose: PresencePurpose = "pair-phone";
+    const bind = `pair-phone|${name}`;
+    const p = await this.withPresence(purpose, bind, clip(`pair a phone (“${name}”) that can approve TabAgent prompts on this machine with its passkey`, 180));
+    if (!p.ok) {
+      if (p.result.outcome === "presence_unavailable") return { ok: false, outcome: "presence_unavailable", error: { code: "UNSUPPORTED", message: NO_PAIR_PRESENCE } };
+      return { ok: false, outcome: p.result.outcome, error: p.result.error };
+    }
+    const v = this.gate.verify({ challengeId: p.challengeId, mac: p.mac }, purpose, bind);
+    if (!v.ok) {
+      this.audit("approval.presence", { purpose, outcome: `bad_proof:${v.reason}` });
+      return { ok: false, outcome: "presence_failed", error: presenceFailed("The presence proof was not valid").error };
+    }
+    const t = this.paired.newTicket(name);
+    try {
+      await this.o.syncPublic?.();
+    } catch (e) {
+      return { ok: false, outcome: "no_extension", error: { code: "UNSUPPORTED", message: `The approvals page could not start: ${(e as Error).message}` } };
+    }
+    this.audit("approval.phone.pair", { name, outcome: "url" });
+    return { ok: true, url: `https://${cfg.publicName}/pair/${t.ticket}`, expiresAt: t.expiresAt };
+  }
+
+  /** The pairing page's registration result (the ticket is used up by this one attempt). */
+  finishPairing(ticket: string, body: unknown): { ok: true; name: string } | { ok: false; status: number; message: string } {
+    const r = this.paired.finishPairing(ticket, body);
+    if (!r.ok) {
+      if (r.status !== 404) this.audit("approval.phone.pair", { outcome: `refused:${r.reason}` });
+      return { ok: false, status: r.status, message: r.status === 404 ? "This pairing link has expired or was already used" : "The passkey could not be paired" };
+    }
+    this.audit("approval.phone.paired", { name: r.phone.name, credentialId: r.phone.credentialId.slice(0, 8), backupEligible: r.phone.backupEligible, rpId: r.phone.rpId });
+    void this.o.syncPublic?.().catch(() => {});
+    return { ok: true, name: r.phone.name };
+  }
+
+  listPhones() {
+    const cfg = this.paired.config();
+    return {
+      publicName: cfg.publicName,
+      pairing: this.paired.pairingLive(),
+      phones: cfg.phones.map((p: PairedPhone) => ({
+        name: p.name,
+        credentialId: p.credentialId.slice(0, 8),
+        backupEligible: p.backupEligible,
+        createdAt: p.createdAt,
+        ...(p.lastUsedAt ? { lastUsedAt: p.lastUsedAt } : {}),
+        // A changed tailnet name means this passkey no longer matches (pair again).
+        current: p.rpId === cfg.publicName,
+      })),
+    };
+  }
+
+  /** Remove a phone: its nonces stop verifying (the phone is re-read on every check) and its sessions end. */
+  async revokePhone(name: unknown): Promise<{ ok: boolean; removed?: string; error?: ApproveResult["error"] }> {
+    const cfg = this.paired.config();
+    const phone = typeof name === "string" ? cfg.phones.find((p) => p.name === name) : undefined;
+    if (!phone) return { ok: false, error: { code: "NOT_FOUND", message: `No paired phone named ${JSON.stringify(name ?? "")}` } };
+    this.paired.removePhone(phone.credentialId);
+    this.audit("approval.phone.revoke", { name: phone.name, credentialId: phone.credentialId.slice(0, 8) });
+    await this.o.syncPublic?.().catch(() => {});
+    return { ok: true, removed: phone.name };
+  }
+
+  // -------------------------------------------------------------------------
+  // Stage 0a: the approvals page backend (public.ts)
+  // -------------------------------------------------------------------------
+  login(body: unknown): { ok: true; cookie: string; maxAgeSec: number } | { ok: false } {
+    const r = this.paired.login(body);
+    if (!r.ok) {
+      this.passkeyFailed("login", r, (body as { credentialId?: unknown } | null)?.credentialId);
+      return { ok: false };
+    }
+    this.audit("approval.passkey", { purpose: "login", outcome: "ok", phone: r.phone.name });
+    return { ok: true, cookie: r.cookie, maxAgeSec: SESSION_TTL_MS / 1000 };
+  }
+
+  /** A nonce bound to (promptId, answer), living min(60 s, time left on the prompt). Needs a page session. */
+  passkeyChallenge(promptId: unknown, answer: unknown): { ok: true; publicKey: Record<string, unknown>; expiresAt: number } | ApproveResult {
+    const pre = this.precheck(promptId, answer);
+    if (!pre.ok) return pre.result;
+    const left = pre.prompt.expires - this.now();
+    if (left <= 0) return { ok: false, outcome: "expired", error: { code: "PROMPT_TIMEOUT", message: "The prompt timed out; the answer was not applied" } };
+    const n = this.paired.issue("answer", binding(pre.prompt.promptId, pre.answer), Math.min(NONCE_MAX_MS, left));
+    if (!n) return presenceFailed("No phone is paired");
+    return { ok: true, publicKey: n.publicKey, expiresAt: n.expiresAt };
+  }
+
+  passkeyAnswer(promptId: unknown, answer: unknown, credentialId: unknown, assertion: unknown): Promise<ApproveResult> {
+    return this.submit(String(promptId ?? ""), answer as PromptAnswer, { kind: "passkey", credentialId: credentialId as string, assertion });
+  }
+
+  /** The page's Stop TabAgent button: the kill switch, behind a passkey assertion over a stop nonce. */
+  async passkeyStop(credentialId: unknown, assertion: unknown): Promise<{ ok: true; alreadyPaused?: boolean } | { ok: false; status: number; error: { code: string; message: string } }> {
+    const v = this.paired.verify("stop", "stop", credentialId, assertion);
+    if (!v.ok) {
+      this.passkeyFailed("stop", v, credentialId);
+      return { ok: false, status: v.outcome === "expired" ? 410 : 403, error: { code: "PERMISSION_DENIED", message: "The passkey check for Stop was not valid" } };
+    }
+    if (!this.o.kill) return { ok: false, status: 501, error: { code: "UNSUPPORTED", message: "The kill switch is not wired" } };
+    const r = await this.o.kill();
+    this.audit("approval.stop", { phone: v.phone.name, credentialId: v.phone.credentialId.slice(0, 8), outcome: r.ok ? "ok" : (r.error?.code ?? "failed") });
+    this.links.revokeAll();
+    return r.ok ? { ok: true, ...(r.alreadyPaused !== undefined ? { alreadyPaused: r.alreadyPaused } : {}) } : { ok: false, status: 503, error: r.error ?? { code: "NO_EXTENSION", message: "The kill switch did not answer" } };
+  }
+
+  private passkeyFailed(purpose: string, v: VerifyFail, credentialId: unknown): ApproveResult {
+    this.audit("approval.passkey", { purpose, outcome: v.reason, ...(typeof credentialId === "string" ? { credentialId: credentialId.slice(0, 8) } : {}) });
+    if (v.outcome === "expired") return { ok: false, outcome: "expired", error: { code: "PROMPT_TIMEOUT", message: "Too late: the approval expired; nothing was applied" } };
+    if (v.outcome === "spent" && v.answered) return { ok: false, outcome: "already_answered", error: { code: "BAD_REQUEST", message: "Already answered" } };
+    return presenceFailed("The passkey approval was not valid");
+  }
+
+  /** D10: one best-effort post per new prompt, while a phone is paired. No capability in it. */
+  private notifyNew(ids: string[]) {
+    const cfg = this.paired.config();
+    if (!cfg.notify || !cfg.publicName || !cfg.phones.length) return;
+    const now = this.now();
+    for (const [id, at] of this.notified) if (now - at > NOTIFIED_KEEP_MS) this.notified.delete(id);
+    for (const id of ids) {
+      const p = this.prompts.get(id);
+      if (!p || this.notified.has(id)) continue;
+      this.notified.set(id, now);
+      const body = notifyPayload(notifyText(p, { machineLabel: cfg.machineLabel, publicName: cfg.publicName, now }));
+      (this.o.postNotify ?? realPostNotify)(cfg.notify, body).then(
+        () => this.audit("approval.notify", { promptId: id, outcome: "ok" }),
+        (e) => this.audit("approval.notify", { promptId: id, outcome: "failed", error: String((e as Error)?.message ?? e).replace(/https?:\/\/\S+/g, "<url>").slice(0, 120) }),
+      );
+    }
   }
 
   // -------------------------------------------------------------------------

@@ -10,6 +10,7 @@ import { renderCli } from "./format";
 import { gmailConfigCommand } from "./gmail";
 import { liveConfigCommand } from "./liveConfig";
 import { handoffTimeoutMs, validateWebhookUrl, writeHandoffConfig } from "./handoff/config";
+import { readApprovalsConfig, tailscaleServeCommand, validateNotifyUrl, validatePublicName, writeApprovalsConfig } from "./approvals/phones";
 import { s3ConfigCommand } from "./recordings/s3-cli";
 import { installSkill, skillTargets, uninstallSkill } from "./skill";
 import { createToken, parseSites, revokeToken, setAutoCaptcha } from "./tokens";
@@ -351,7 +352,45 @@ export function handoffConfigCommand(key: string, value: string | undefined): Ou
   return fail(HANDOFF_USAGE);
 }
 
+const APPROVALS_USAGE = "Usage: tabagent config approvals.publicName <machine>.<tailnet>.ts.net|off | approvals.notify <https webhook>|off | approvals.machineLabel <label>|default";
+
+/** Stage 0a: `tabagent config approvals.*`. Phones are not a config key: pair and revoke with `tabagent approve`. */
+export function approvalsConfigCommand(key: string, value: string | undefined): Out {
+  loadConfig(); // creates config.json with its defaults when missing
+  try {
+    if (key === "approvals.publicName") {
+      if (!value) return fail(APPROVALS_USAGE);
+      const name = value === "off" ? null : validatePublicName(value);
+      const a = writeApprovalsConfig((c) => ({ ...c, publicName: name }));
+      if (!name) return ok(["Approvals page name cleared: the paired-phone page is off."]);
+      const stale = a.phones.filter((p) => p.rpId !== name).map((p) => p.name);
+      return ok([
+        `Approvals page: https://${name}/approve (passkey RP ID ${name}).`,
+        `Publish it on your tailnet (once; it survives reboots): ${tailscaleServeCommand()}`,
+        "The bridge listens on 127.0.0.1:47617 while a phone is paired or a pairing link is live. Pair one with `tabagent approve --pair-phone --name <phone>`.",
+        ...(stale.length ? [`These phones were paired under another name and must pair again: ${stale.join(", ")}.`] : []),
+      ]);
+    }
+    if (key === "approvals.notify") {
+      if (!value) return fail(APPROVALS_USAGE);
+      const url = value === "off" ? null : validateNotifyUrl(value);
+      writeApprovalsConfig((c) => ({ ...c, notify: url }));
+      return ok([url ? "Prompt notifications on: one post per new prompt (tool, site, time left and the approvals page address; never a link that approves anything)." : "Prompt notifications off."]);
+    }
+    if (key === "approvals.machineLabel") {
+      if (!value) return fail(APPROVALS_USAGE);
+      const label = value === "default" ? null : value.trim().slice(0, 60) || null;
+      const a = writeApprovalsConfig((c) => ({ ...c, machineLabel: label }));
+      return ok([`Notifications name this machine “${a.machineLabel}”.`]);
+    }
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+  return fail(APPROVALS_USAGE);
+}
+
 export function configCommand(rest: string[]): Out {
+  if (rest[0]?.startsWith("approvals.")) return approvalsConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("handoff.")) return handoffConfigCommand(rest[0], rest[1]);
   if (rest[0] === "replay.s3" || rest[0]?.startsWith("replay.s3.")) return s3ConfigCommand(rest[0], rest[1]);
   if (rest[0]?.startsWith("replay.")) return replayConfigCommand(rest[0], rest[1]);
@@ -361,7 +400,10 @@ export function configCommand(rest: string[]): Out {
   const [sub, a, b] = rest;
   if (sub === "show" || !sub) {
     const { secret, tokens, ...safe } = cfg;
-    return ok([JSON.stringify({ ...safe, secret: secret ? "(set)" : null, tokens: tokens.map((t) => t.name), path: configPath() }, null, 2)]);
+    // Stage 0a: the webhook URL lets anyone post to the channel; phones show by name only.
+    const ap = (safe as { approvals?: unknown }).approvals ? readApprovalsConfig() : null;
+    const approvals = ap ? { publicName: ap.publicName, notify: ap.notify ? "(set)" : null, machineLabel: ap.machineLabel, phones: ap.phones.map((p) => p.name) } : undefined;
+    return ok([JSON.stringify({ ...safe, ...(approvals ? { approvals } : {}), secret: secret ? "(set)" : null, tokens: tokens.map((t) => t.name), path: configPath() }, null, 2)]);
   }
   if (sub === "add-upload-dir" && a) {
     cfg.uploadDirs = [...new Set([...cfg.uploadDirs, resolve(a)])];
@@ -519,6 +561,9 @@ Usage:
   tabagent kill                        Stop every agent now (resume only from the side panel)
   tabagent approve [<n> once|always|deny]   List or answer pending prompts with Touch ID (macOS)
   tabagent approve --phone [--ttl 60]  One-time phone page for prompts (Touch ID first; needs handoff.remote)
+  tabagent approve --pair-phone --name <phone>   Pair a phone: it approves prompts with its passkey (Face ID)
+                                       from https://<approvals.publicName>/approve (Touch ID first; macOS)
+  tabagent approve --list-phones | --revoke-phone <name>   Paired phones
   tabagent setup claude [--scope user|project|local] [--profile P] [--channels] [--dry-run] [--local]
                                        Point Claude Code's tabagent MCP server at the latest TabAgent
   tabagent setup codex [--profile P] [--dry-run] [--local]   The same for Codex
@@ -531,6 +576,10 @@ Usage:
   tabagent config handoff.remote on|off        Phone page for auth.handoff on the Tailscale address
   tabagent config handoff.webhook <url>|off    POST a notice with the link when a handoff starts
   tabagent config handoff.timeoutMin <n>|default   Handoff wait (default 5 min; 30 with remote on)
+  tabagent config approvals.publicName <name>|off  This machine's Tailscale HTTPS name for the paired-phone page;
+                                       then: tailscale serve --bg --https=443 http://127.0.0.1:47617
+  tabagent config approvals.notify <https url>|off   Discord webhook: one post per new prompt (no approve link)
+  tabagent config approvals.machineLabel <label>|default   The machine's name in those posts (default: hostname)
   tabagent config gmail.allow on|off   Let agents use Gmail: read, write, reply (default off; every send still asks)
   tabagent config live.enabled on|off  Live view of agent tabs outside the browser, GET /v1/live (default off)
   tabagent config live.fps <1-5>|default   Live frames per second (default 2); live.allowGmail on|off (default off)
@@ -574,6 +623,45 @@ const CLI_ORDER: PromptAnswer[] = ["once", "always", "deny"];
 const answersOf = (p: MirroredPrompt) => CLI_ORDER.filter((a) => p.answers.includes(a));
 const NOT_MAC =
   "tabagent approve needs macOS: it confirms it is you with Touch ID or your login password (LocalAuthentication). On this system, answer in the TabAgent side panel, or open a one-time phone approval link from the side panel (Settings → Phone link for approvals; needs `tabagent config handoff.remote on`).";
+const NO_PAIR =
+  "tabagent approve --pair-phone needs a presence check at this machine (Touch ID or the login password, macOS only). This system has none. Pairing from a “Pair a phone” button in the side panel (stage 0b) is not built yet; until then, answer in the TabAgent side panel or open a phone approval link from it.";
+const BY_TEXT: Record<string, string> = { panel: "in the side panel", phone: "on the phone page", passkey: "on the paired phone", "cli-presence": "with tabagent approve" };
+
+/** Stage 0a: --pair-phone, --list-phones, --revoke-phone. Listing and revoking work on any platform. */
+async function phonesCommand(f: Flags, d: ApproveDeps): Promise<Out> {
+  if (f["list-phones"]) {
+    const r = await d.api("/v1/approvals/phones");
+    if (!r?.ok) return fail(`Could not list phones: ${r?.error?.message ?? "the bridge did not answer"}`);
+    const phones = (r.phones ?? []) as { name: string; backupEligible: boolean; createdAt: string; lastUsedAt?: string; credentialId: string; current?: boolean }[];
+    if (!phones.length) return ok(["No paired phones. Pair one with `tabagent approve --pair-phone --name <phone>` (needs `tabagent config approvals.publicName`)."]);
+    return ok([
+      ...(r.publicName ? [`Approvals page: https://${r.publicName}/approve`] : ["Approvals page: no approvals.publicName set"]),
+      ...phones.map(
+        (p) =>
+          `  ${p.name}  ${p.backupEligible ? "synced passkey" : "device-bound passkey"}  paired ${p.createdAt.slice(0, 10)}${p.lastUsedAt ? `, last used ${p.lastUsedAt.slice(0, 16).replace("T", " ")}` : ""}${p.current === false ? "  (paired under another name: pair again)" : ""}`,
+      ),
+    ]);
+  }
+  if (f["revoke-phone"] !== undefined) {
+    const name = typeof f["revoke-phone"] === "string" ? f["revoke-phone"] : "";
+    if (!name) return fail("Usage: tabagent approve --revoke-phone <name>");
+    const r = await d.api("/v1/approvals/phones/revoke", "POST", { name });
+    if (!r?.ok) return fail(r?.error?.message ?? "The bridge refused");
+    return ok([`Revoked “${r.removed}”. Its passkey can no longer approve anything here, and its page session ended.`]);
+  }
+  // --pair-phone
+  if (d.platform !== "darwin") return fail(NO_PAIR);
+  const name = typeof f.name === "string" ? f.name : "";
+  if (!name) return fail("Usage: tabagent approve --pair-phone --name <phone>");
+  const r = await d.api("/v1/approvals/phones/pair", "POST", { name });
+  if (!r?.ok) return fail(`Not paired: ${r?.error?.message ?? "the bridge refused"}${r?.error?.hint ? `\n${r.error.hint}` : ""}`);
+  return ok([
+    r.url,
+    `Open it on the phone within 10 minutes (until ${new Date(r.expiresAt).toLocaleTimeString()}) and create the passkey. One-time: it works for one pairing attempt.`,
+    "Anyone who opens this URL first can pair their device: do not paste it anywhere an agent can read.",
+  ]);
+}
+
 const OUTCOME_TEXT: Record<string, string> = {
   expired: "The prompt expired before the answer arrived; nothing was applied.",
   not_found: "That prompt is no longer pending.",
@@ -599,6 +687,7 @@ function promptLines(p: MirroredPrompt, n: number, now: number): string[] {
  * before it relays the answer; this command sends only {promptId, answer}, so no flag can skip it.
  */
 export async function approveCommand(pos: string[], f: Flags, d: ApproveDeps): Promise<Out> {
+  if (f["pair-phone"] || f["list-phones"] || f["revoke-phone"] !== undefined) return phonesCommand(f, d);
   if (d.platform !== "darwin") return fail(NOT_MAC);
   const now = (d.now ?? Date.now)();
   if (f.phone) {
@@ -629,7 +718,7 @@ export async function approveCommand(pos: string[], f: Flags, d: ApproveDeps): P
   if (!p.answers.includes(answer as PromptAnswer)) return fail(`This prompt offers ${answersOf(p).join(" | ")}.`);
   const r = await d.api("/v1/approvals/answer", "POST", { promptId: p.promptId, answer });
   if (r?.ok) return ok([`${answerLabel(answer as PromptAnswer, p.alwaysLabel)}: ${p.title}`, "Confirmed with Touch ID or your password."]);
-  if (r?.outcome === "already_answered") return fail(`Already answered${r.by ? ` (${r.by === "panel" ? "in the side panel" : r.by === "phone" ? "on the phone page" : "with tabagent approve"})` : ""}; nothing changed.`);
+  if (r?.outcome === "already_answered") return fail(`Already answered${r.by ? ` (${BY_TEXT[r.by] ?? "elsewhere"})` : ""}; nothing changed.`);
   return fail(r?.error?.message ?? OUTCOME_TEXT[r?.outcome] ?? "The answer was not applied.");
 }
 
