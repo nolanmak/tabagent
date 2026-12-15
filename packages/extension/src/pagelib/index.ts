@@ -12,6 +12,7 @@ import { recordMaskRects } from "./recordMask";
 import { createMotionRecorder, type MotionRecorder } from "./motion";
 import { captchaApi } from "./captcha";
 import { dropApi } from "./drop";
+import { workflowTarget } from "./workflowTarget";
 import { NEEDS_ELEMENT, NO_ELEMENT, isNoElement } from "./noElement";
 
 export type El = Element;
@@ -1155,6 +1156,7 @@ const api = {
   // queries
   find,
   info,
+  workflowTarget, // #68 capture locator evidence (agent and manual)
   rectOf,
   describeEl: (el: El) => describeEl(el),
   // action prep

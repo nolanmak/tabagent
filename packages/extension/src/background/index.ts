@@ -49,7 +49,7 @@ import { siteClearGuard } from "../pure/siteclear";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
-import { captureAgentStep, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
+import { captureAgentStep, classifyWorkflowStep, deleteWorkflow, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, manualPageReady, onWorkflowCapture, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
 /** #224: set at build time in version_name; `tabagent extension version` shows it. */
@@ -150,6 +150,11 @@ function flushQueuedEvents() {
 }
 // #107: each applied draft edit (agent or side panel) is one audit event.
 onWorkflowEdit((e) => sendEvent("workflow.edit", e));
+// Capture start/stop/discard and recipe deletion are audited (#68); an open side panel re-reads its list.
+onWorkflowCapture((e) => {
+  sendEvent("workflow.capture", e);
+  broadcast({ type: "workflows" });
+});
 
 // #224: `tabagent extension reload` (the local owner's CLI only; never a tool). Ack, then reload from disk.
 const onExtensionReload = createExtensionReload({ send: (m) => bridge.send(m), reload: () => chrome.runtime.reload(), setTimeout: (fn, ms) => setTimeout(fn, ms) });
@@ -870,6 +875,12 @@ chrome.commands.onCommand.addListener((c) => {
 chrome.tabs.onRemoved.addListener((tabId) => void discardCapture(tabId));
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === "loading" && change.url) recordManualNavigation(tabId, change.url);
+  // #68: a new document has no capture listener yet; re-arm it so steps after a navigation are kept.
+  if (change.status === "complete") void manualPageReady(tabId);
+});
+// A reload keeps the URL, so onUpdated reports no change.url; record it as navigation explicitly.
+chrome.webNavigation.onCommitted.addListener((d) => {
+  if (d.frameId === 0 && d.transitionType === "reload") recordManualNavigation(d.tabId, d.url);
 });
 
 // ---------------------------------------------------------------------------
@@ -1104,6 +1115,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       }
       case "ui.workflow.remove_step":
         return { workflow: await removeWorkflowStep(String(msg.id), Number(msg.index)) };
+      case "ui.workflow.classify_step":
+        return { workflow: await classifyWorkflowStep(String(msg.id), Number(msg.index), String(msg.as) as "fixed" | "parameter" | "secret" | "omit") };
+      case "ui.workflow.delete":
+        return deleteWorkflow(String(msg.id));
       case "ui.workflow.parameterize_step":
         return { workflow: await parameterizeWorkflowStep(String(msg.id), Number(msg.index)) };
       case "ui.workflow.manual_start": {
@@ -1111,14 +1126,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const tab = Number.isInteger(tabId) ? await chrome.tabs.get(tabId).catch(() => undefined) : undefined;
         if (!tab?.id || !/^https?:/i.test(tab.pendingUrl || tab.url || "")) throw new Error("Select a normal web tab before starting manual capture");
         await startCapture(tab.id, "manual", "Manual browser task");
-        sendEvent("workflow.capture", { action: "started", source: "manual", tabId: tab.id });
         return { capture: { tabId: tab.id, source: "manual" } };
       }
       case "ui.workflow.manual_stop": {
         const capture = listActiveCaptures().find((entry) => entry.source === "manual");
         if (!capture) throw new Error("No manual capture is active");
         const recipe = await stopCapture(capture.tabId);
-        sendEvent("workflow.capture", { action: "stopped", source: "manual", tabId: capture.tabId, recipeId: recipe.id, steps: recipe.steps.length });
         return { recipe };
       }
     }

@@ -15,7 +15,7 @@ import { nextOpen, sectionSummaries, type SectionId } from "../pure/panelSection
 import { filterSites } from "../pure/siteFilter";
 import { liveDurationText, tasksHtml, tasksSummary } from "../pure/tasksView";
 import { deleteRefusalText, recordingsHtml, recordingsSummary } from "../pure/recordingsView";
-import { canParameterizeStep, isReadOnlyNavigationRecipe, workflowStepDetail } from "../pure/workflow";
+import { canParameterizeStep, isReadOnlyNavigationRecipe, isSensitiveStep, workflowStepDetail } from "../pure/workflow";
 import { alwaysLabel, authAutoActive, hasCodesAlways, revokeAlways, setAuthAuto, setCodesAlways, setSignIn } from "../pure/siteAuth";
 import { AUTH_AUTO_WARNING, applyLevel, authBlockedReason } from "../pure/siteLevel";
 import { promptView } from "../pure/promptView";
@@ -756,12 +756,26 @@ async function sendToSelectedAgent(forceSpawn = false) {
   renderComposer();
 }
 
+const VALUE_CLASSES: [string, string][] = [["fixed", "Fixed value"], ["parameter", "Input parameter"], ["secret", "Secret reference"], ["omit", "Omit"]];
+/** #68 review: each typed value is classified. Sensitive fields offer only secret reference or omit. */
+function classifyControl(id: string, step: any, index: number) {
+  if (step.kind !== "input") return "";
+  const current = step.value?.kind === "secret-ref" ? "secret" : (step.value?.kind ?? "omit");
+  const allowed = VALUE_CLASSES.filter(([value]) => (isSensitiveStep(step) ? value === "secret" || value === "omit" : value !== "fixed" || current === "fixed"));
+  const options = allowed.map(([value, label]) => `<option value="${value}"${value === current ? " selected" : ""}>${label}</option>`).join("");
+  return ` <select data-classify-workflow-step="${esc(id)}" data-step-index="${index}" aria-label="Value of step ${index + 1}">${options}</select>`;
+}
+
 function renderWorkflows() {
   const list: any[] = state.workflows ?? [];
-  const manual = (state.activeCaptures ?? []).find((capture: any) => capture.source === "manual");
+  const captures: any[] = state.activeCaptures ?? [];
+  const manual = captures.find((capture: any) => capture.source === "manual");
   $("manualCaptureStart").hidden = !!manual;
   $("manualCaptureStop").hidden = !manual;
-  $("manualCaptureState").textContent = manual ? `Recording tab ${manual.tabId}` : "";
+  // Every armed tab is visible here, agent captures included (#68).
+  $("manualCaptureState").textContent = [...(manual ? [manual] : []), ...captures.filter((c: any) => c.source !== "manual")]
+    .map((c: any) => `Recording tab ${Number(c.tabId)}${c.source === "manual" ? "" : ` (${c.source})`}`)
+    .join(" · ");
   const tabSelect = $("manualCaptureTab") as HTMLSelectElement;
   tabSelect.disabled = !!manual;
   const previous = tabSelect.value;
@@ -773,11 +787,11 @@ function renderWorkflows() {
       const steps = (w.steps ?? []).map((step: any, index: number) => {
         const detail = workflowStepDetail(step);
         const parameter = w.status === "draft" && canParameterizeStep(step) && (step.kind !== "navigate" || readOnlyNavigation) ? ` <button class="ghost" data-parameterize-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Make step ${index + 1} a parameter">Make parameter</button>` : "";
-        const placeholder = step.value?.kind === "parameter" ? ` (${step.value.placeholder})` : "";
-        return `<li><span class="step-text">${esc(step.kind)}: ${esc(detail)}${esc(placeholder)}</span>${w.status === "draft" ? `<button class="ghost" data-delete-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Remove step ${index + 1}">Remove</button>${parameter}` : ""}</li>`;
+        const placeholder = step.value?.kind === "parameter" || step.value?.kind === "secret-ref" ? ` (${step.value.placeholder})` : step.value?.kind === "omit" ? " (omitted)" : "";
+        return `<li><span class="step-text">${esc(step.kind)}: ${esc(detail)}${esc(placeholder)}</span>${w.status === "draft" ? `<button class="ghost" data-delete-workflow-step="${esc(w.id)}" data-step-index="${index}" aria-label="Remove step ${index + 1}">Remove</button>${parameter}${classifyControl(w.id, step, index)}` : ""}</li>`;
       }).join("");
       const tag = w.status === "draft" ? "warn" : w.status === "reviewed" ? "ok" : "";
-      return `<li class="recipe"><div class="recipe-head"><b>${esc(w.name)}</b> <span class="tag ${tag}">${esc(w.status)}</span></div><div class="recipe-meta">${Number(w.steps?.length ?? 0)} steps · ${esc(w.source)}</div><div class="recipe-rules">${esc((w.stopRules ?? []).join("; "))}</div>${w.dedupeKey ? `<div class="recipe-rules">Duplicate key: ${esc(w.dedupeKey)}</div>` : ""}<ol class="workflow-steps">${steps}</ol>${w.status === "draft" ? `<div class="recipe-review"><input data-dedupe-key="${esc(w.id)}" maxlength="200" placeholder="Optional duplicate key" aria-label="Duplicate key for ${esc(w.name)}"/><input data-url-assertion="${esc(w.id)}" maxlength="500" placeholder="Optional final URL must contain" aria-label="Expected final URL for ${esc(w.name)}"/><button class="primary" data-review-workflow="${esc(w.id)}">Review & approve</button></div>` : ""}</li>`;
+      return `<li class="recipe"><div class="recipe-head"><b>${esc(w.name)}</b> <span class="tag ${tag}">${esc(w.status)}</span></div><div class="recipe-meta">${Number(w.steps?.length ?? 0)} steps · ${esc(w.source)}</div><div class="recipe-rules">${esc((w.stopRules ?? []).join("; "))}</div>${w.dedupeKey ? `<div class="recipe-rules">Duplicate key: ${esc(w.dedupeKey)}</div>` : ""}<ol class="workflow-steps">${steps}</ol>${w.status === "draft" ? `<div class="recipe-review"><input data-dedupe-key="${esc(w.id)}" maxlength="200" placeholder="Optional duplicate key" aria-label="Duplicate key for ${esc(w.name)}"/><input data-url-assertion="${esc(w.id)}" maxlength="500" placeholder="Optional final URL must contain" aria-label="Expected final URL for ${esc(w.name)}"/><button class="primary" data-review-workflow="${esc(w.id)}">Review & approve</button></div>` : ""}<div class="recipe-actions"><button class="ghost" data-delete-workflow="${esc(w.id)}" aria-label="${w.status === "draft" ? "Discard" : "Delete"} ${esc(w.name)}">${w.status === "draft" ? "Discard" : "Delete"}</button></div></li>`;
     })
     .join("") || `<li class="empty">No captured recipes yet.</li>`;
   renderSections();
@@ -1007,6 +1021,7 @@ chrome.runtime.onMessage.addListener((m: any) => {
     case "status":
     case "paused":
     case "settings":
+    case "workflows":
       refresh();
       break;
   }
@@ -1190,6 +1205,10 @@ $("workflows").addEventListener("click", (e) => {
     send({ type: "ui.workflow.remove_step", id: b.dataset.deleteWorkflowStep, index: Number(b.dataset.stepIndex) }).then(refresh);
     return;
   }
+  if (b?.dataset.deleteWorkflow) {
+    send({ type: "ui.workflow.delete", id: b.dataset.deleteWorkflow }).then(refresh);
+    return;
+  }
   if (b?.dataset.parameterizeWorkflowStep) {
     send({ type: "ui.workflow.parameterize_step", id: b.dataset.parameterizeWorkflowStep, index: Number(b.dataset.stepIndex) }).then(refresh);
     return;
@@ -1198,8 +1217,19 @@ $("workflows").addEventListener("click", (e) => {
     const id = b.dataset.reviewWorkflow;
     const key = document.querySelector<HTMLInputElement>(`input[data-dedupe-key="${CSS.escape(id)}"]`)?.value;
     const urlIncludes = document.querySelector<HTMLInputElement>(`input[data-url-assertion="${CSS.escape(id)}"]`)?.value;
-    send({ type: "ui.workflow.review", id, approve: true, dedupeKey: key, urlIncludes }).then(refresh);
+    send({ type: "ui.workflow.review", id, approve: true, dedupeKey: key, urlIncludes }).then((r) => {
+      $("workflowError").textContent = r?.error ?? "";
+      return refresh();
+    });
   }
+});
+$("workflows").addEventListener("change", (e) => {
+  const select = (e.target as HTMLElement).closest("select");
+  if (!select?.dataset.classifyWorkflowStep) return;
+  send({ type: "ui.workflow.classify_step", id: select.dataset.classifyWorkflowStep, index: Number(select.dataset.stepIndex), as: select.value }).then((r) => {
+    $("workflowError").textContent = r?.error ?? "";
+    return refresh();
+  });
 });
 $("manualCaptureStart").addEventListener("click", () => send({ type: "ui.workflow.manual_start", tabId: Number(($("manualCaptureTab") as HTMLSelectElement).value) }).then(refresh));
 $("manualCaptureStop").addEventListener("click", () => send({ type: "ui.workflow.manual_stop" }).then(refresh));

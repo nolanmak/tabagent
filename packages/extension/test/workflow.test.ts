@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate, type CaptureEvent, type WorkflowStep, completeAgentEvent, validateRecipe, recipeInputs } from "../src/pure/workflow";
+import { agentCaptureEvent, applyDraftEdits, draftSummary, panelParameterName, workflowStepDetail, type DraftEditOp, type WorkflowRecipe, exactNameMatch, assertionsPass, classifyInput, chooseLocatorCandidate, normalizeCaptureEvent, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, isReadOnlyNavigationRecipe, shouldSkipDuplicate, type LocatorCandidate, type CaptureEvent, type WorkflowStep, completeAgentEvent, validateRecipe, recipeInputs, appendManualEvent } from "../src/pure/workflow";
 
 describe("workflow capture (#68, #69)", () => {
   it("redacts secrets and retains a semantic locator instead of a raw DOM snapshot", () => {
@@ -465,5 +465,30 @@ describe("#68 classifying each typed value during review", () => {
 
   it("only classifies input steps", () => {
     expect(() => applyDraftEdits(draft(), [{ op: "classify", index: 2, as: "omit" }])).toThrow(/input/i);
+  });
+});
+
+describe("#68 manual capture event stream", () => {
+  const url = "https://portal.example/reports";
+  const report = { role: "combobox", name: "Report", selector: "#report" };
+  it("keeps only the last of consecutive changes to the same control (keyboard selection steps through options)", () => {
+    let events: CaptureEvent[] = [];
+    events = appendManualEvent(events, { kind: "select", url, target: report, values: ["q3"] });
+    events = appendManualEvent(events, { kind: "select", url, target: report, values: ["q4"] });
+    expect(events).toEqual([{ kind: "select", url, target: report, values: ["q4"] }]);
+    events = appendManualEvent(events, { kind: "input", url, target: { role: "searchbox", name: "Search", selector: "#q", value: "w" } });
+    events = appendManualEvent(events, { kind: "input", url, target: { role: "searchbox", name: "Search", selector: "#q", value: "widgets" } });
+    events = appendManualEvent(events, { kind: "select", url, target: report, values: ["q3"] });
+    expect(events.map((e) => e.kind)).toEqual(["select", "input", "select"]);
+    expect(events[1].target?.value).toBe("widgets");
+  });
+
+  it("does not merge clicks or changes to different controls", () => {
+    let events: CaptureEvent[] = [];
+    const go = { kind: "click" as const, url, target: { role: "button", name: "Go", selector: "#go" } };
+    events = appendManualEvent(appendManualEvent(events, go), go);
+    events = appendManualEvent(events, { kind: "select", url, target: { ...report, selector: "#other", name: "Other" }, values: ["a"] });
+    events = appendManualEvent(events, { kind: "select", url, target: report, values: ["b"] });
+    expect(events).toHaveLength(4);
   });
 });

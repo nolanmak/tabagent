@@ -319,7 +319,12 @@ test("#68 agent and manual capture of the portal task produce the same redacted 
     const page = h.ctx.pages().filter((p) => p.url().includes("/workflow-portal.html")).at(-1)!;
     await page.locator("#q").fill("widgets");
     await page.locator("#q").press("Tab");
-    await page.locator("#report").selectOption("q4");
+    // A script-dispatched change (Playwright's selectOption) is not a user event and is not recorded;
+    // the user's keyboard selection is. Typeahead steps through Q3 to Q4; only the last change is kept.
+    await page.locator("#report").selectOption("q3");
+    await page.locator("#report").selectOption("");
+    await page.locator("#report").focus();
+    await page.keyboard.type("Q4");
     await page.locator("#otp").fill("424242");
     await page.locator("#otp").press("Tab");
     await page.reload();
