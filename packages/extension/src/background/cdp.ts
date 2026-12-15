@@ -3,6 +3,7 @@
 import { TabAgentError } from "@tabagent/protocol";
 import { onCdpEvent, setDialogSender, tabState } from "./capture";
 import { taErr } from "./errors";
+import { foreignFrameError, isForeignExtensionFrameError } from "./foreignFrame";
 import { isNoElement } from "../pagelib/noElement";
 
 declare const PAGELIB_SRC: string;
@@ -194,6 +195,8 @@ export class CdpTab {
         // Possibly a stale attachment from a previous service-worker life.
         await chrome.debugger.detach(target).catch(() => {});
         await chrome.debugger.attach(target, "1.3");
+      } else if (isForeignExtensionFrameError(msg)) {
+        throw await foreignFrameError(this.tabId, msg);
       } else if (/Cannot access|Cannot attach/i.test(msg)) {
         throw new TabAgentError("PERMISSION_DENIED", `Cannot debug this tab: ${msg}`, "Restricted pages (chrome://, Web Store) are off-limits.");
       } else throw e;
