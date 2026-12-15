@@ -353,3 +353,12 @@ describe("workflow.edit_draft params (#107)", () => {
     expect(tool().sensitive).toBeUndefined();
   });
 });
+
+describe("nav.goto result: fresh-tab recovery (FOREIGN_EXTENSION_FRAME)", () => {
+  const shape = () => (getTool("nav.goto")!.result as any).shape;
+  it("declares recovered, tabId and replacedTabId", () => {
+    expect(Object.keys(shape())).toEqual(expect.arrayContaining(["recovered", "tabId", "replacedTabId"]));
+    expect(getTool("nav.goto")!.result.safeParse({ url: "https://a.test/", title: "A", recovered: "fresh-tab", tabId: 5, replacedTabId: 4 }).success).toBe(true);
+    expect(getTool("nav.goto")!.result.safeParse({ url: "https://a.test/", title: "A", recovered: "retry" }).success).toBe(false);
+  });
+});

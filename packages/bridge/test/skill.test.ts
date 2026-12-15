@@ -92,7 +92,7 @@ describe("SKILL.md lint (#29)", () => {
     for (const s of ["accounts.google.com", "`auth.login {account}`", "`auth.code {source}`", "handoff_required", "tabs {action: \"select\"}"]) expect(text).toContain(s);
   });
   it("covers the troubleshooting codes and D19 guidance", () => {
-    for (const c of ["NO_EXTENSION", "TAB_BUSY", "PERMISSION_DENIED", "PROMPT_TIMEOUT", "KILLED", "DIALOG_OPEN", "REF_STALE"]) expect(text).toContain("`" + c + "`");
+    for (const c of ["NO_EXTENSION", "TAB_BUSY", "PERMISSION_DENIED", "PROMPT_TIMEOUT", "KILLED", "DIALOG_OPEN", "REF_STALE", "FOREIGN_EXTENSION_FRAME"]) expect(text).toContain("`" + c + "`");
     expect(text).toMatch(/side panel/);
     expect(text).toMatch(/--json/);
   });

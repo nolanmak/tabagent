@@ -18,6 +18,7 @@ export type Code =
   | "KILLED"
   | "UNSUPPORTED"
   | "DEBUGGER_DETACHED"
+  | "FOREIGN_EXTENSION_FRAME"
   | "DIALOG_OPEN"
   | "TOO_LARGE"
   | "INTERNAL";
