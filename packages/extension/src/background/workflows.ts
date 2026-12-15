@@ -3,12 +3,15 @@
 // #68: a draft lives only in chrome.storage.session (memory, gone with the browser session) until a
 // person reviews it; only the reviewed, validated recipe is written to chrome.storage.local.
 import { TabAgentError } from "@tabagent/protocol";
+import { liveTargetBlock, needsArtifactKey, repairVerifiable, withArtifactKey, type WorkflowStep } from "../pure/workflow";
 import { agentCaptureEvent, appendManualEvent, completeAgentEvent, recipeInputs, validateRecipe, type ValueClass, applyDraftEdits, draftSummary, panelParameterName, type AppliedDraftEdit, type DraftEditOp, exactNameMatch, assertionsPass, hasParameterizedNavigation, isReadOnlyNavigationRecipe, buildRecipe, chooseLocatorCandidate, repairCanPersist, replayBlockCode, replayBlockReason, resolveDedupeKey, resolveReplayInput, resolveReplayUrl, shouldSkipDuplicate, type CaptureEvent, type Locator, type RunState, type WorkflowRecipe, type WorkflowRunReason } from "../pure/workflow";
 import { driverFor } from "./driver";
 import { setCheckState } from "./handlers/check";
 import { downloadAfter, downloadsFromTabSince } from "./downloads";
 import { requireSite } from "./permissions";
-import { cronMatches, parseCron } from "../pure/cron";
+import { cronMatches, localMinuteKey, parseCron } from "../pure/cron";
+import { hashWorkflowDownload } from "./workflowBridge";
+import { getSettings } from "./settings";
 import { getSession, resolveTab } from "./sessions";
 import { pollUntil, urlMatcher } from "./wait";
 
@@ -16,9 +19,11 @@ type CaptureSource = "agent" | "manual";
 type ActiveCapture = { captureId: string; source: CaptureSource; name: string; events: CaptureEvent[]; startedAt: number; sessionId?: string };
 const active = new Map<number, ActiveCapture>();
 let recipes: WorkflowRecipe[] | null = null;
-export type WorkflowRun = { id: string; recipeId: string; startedAt: number; endedAt?: number; state: RunState; step?: number; reason?: string; reasonCode?: WorkflowRunReason; dedupeKey?: string; repairs: { id: string; step: number; from: Locator; to: Locator; decision?: "accept" | "reject" }[] };
+/** Run manifest entry for a download: metadata and digest only, never a filename, URL or content. */
+export type WorkflowArtifact = { step: number; downloadId?: number; sha256?: string; mime?: string; extension?: string; bytes?: number };
+export type WorkflowRun = { id: string; recipeId: string; scheduleId?: string; artifacts?: WorkflowArtifact[]; startedAt: number; endedAt?: number; state: RunState; step?: number; reason?: string; reasonCode?: WorkflowRunReason; dedupeKey?: string; repairs: { id: string; step: number; from: Locator; to: Locator; decision?: "accept" | "reject" }[] };
 let runs: WorkflowRun[] | null = null;
-export type WorkflowSchedule = { id: string; recipeId: string; tabId: number; meta: any; inputs: Record<string, string>; cron: string; timeZone: string; enabled: boolean; lastMinute?: number };
+export type WorkflowSchedule = { id: string; recipeId: string; tabId: number; meta: any; inputs: Record<string, string>; cron: string; timeZone: string; enabled: boolean; lastMinute?: number; /** Wall-clock minute (in timeZone) of the last run. */ lastLocal?: string };
 let schedules: WorkflowSchedule[] | null = null;
 // Chrome alarms and test/manual ticks may arrive together. Loading storage is async, so the
 // lastMinute guard alone is not a mutex; serialize a tick to prevent duplicate cron runs.
@@ -267,14 +272,29 @@ export async function parameterizeWorkflowStep(id: string, index: number) {
 }
 
 export async function listWorkflowRuns(recipeId?: string) {
-  return (await loadRuns()).filter((r) => !recipeId || r.recipeId === recipeId).map((r) => ({ ...r, repairs: [...r.repairs] }));
+  return (await loadRuns()).filter((r) => !recipeId || r.recipeId === recipeId).map((r) => ({ ...r, repairs: [...r.repairs], ...(r.artifacts ? { artifacts: [...r.artifacts] } : {}) }));
 }
+
+/** Run transitions for the audit trail and history: running, then exactly one final state. */
+export type WorkflowRunEvent = { runId: string; recipeId: string; state: RunState; reasonCode?: WorkflowRunReason; reason?: string; dedupeKey?: string; scheduleId?: string; repairs?: number; artifacts?: number };
+const runListeners = new Set<(e: WorkflowRunEvent) => void>();
+export function onWorkflowRun(fn: (e: WorkflowRunEvent) => void) {
+  runListeners.add(fn);
+  return () => runListeners.delete(fn);
+}
+function emitRun(run: WorkflowRun) {
+  const e: WorkflowRunEvent = { runId: run.id, recipeId: run.recipeId, state: run.state, ...(run.reasonCode ? { reasonCode: run.reasonCode } : {}), ...(run.reason ? { reason: run.reason } : {}), ...(run.dedupeKey ? { dedupeKey: run.dedupeKey } : {}), ...(run.scheduleId ? { scheduleId: run.scheduleId } : {}), ...(run.repairs.length ? { repairs: run.repairs.length } : {}), ...(run.artifacts?.length ? { artifacts: run.artifacts.length } : {}) };
+  for (const fn of runListeners) fn(e);
+}
+
 export async function reviewRepair(recipeId: string, repairId: string, decision: "accept" | "reject") {
   const run = (await loadRuns()).find((r) => r.recipeId === recipeId && r.repairs.some((x) => x.id === repairId));
   const repair = run?.repairs.find((x) => x.id === repairId);
   const recipe = (await load()).find((r) => r.id === recipeId);
   if (!run || !repair || !recipe) throw new Error("Repair proposal not found");
   if (decision === "accept" && !repairCanPersist(run.state)) throw new Error("Only repairs from a successful, postcondition-verified run can be accepted");
+  // An accepted repair is now the trusted locator; undoing it means capturing the task again.
+  if (repair.decision === "accept") throw new Error("This repair was already accepted");
   repair.decision = decision;
   if (decision === "accept" && recipe.steps[repair.step]) recipe.steps[repair.step].locator = repair.to;
   await save();
@@ -294,19 +314,31 @@ export async function scheduleWorkflow(recipeId: string, tabId: number, meta: an
   return schedule;
 }
 export async function unscheduleWorkflow(id: string) { schedules = (await loadSchedules()).filter((s) => s.id !== id); await saveSchedules(); }
-/** Invoked from the extension alarm. A missed minute is never replayed (no catch-up). */
-async function recordScheduledBlock(recipeId: string, reasonCode: WorkflowRunReason, reason: string) {
-  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, startedAt: Date.now(), endedAt: Date.now(), state: "blocked", reasonCode, reason, repairs: [] };
+
+/** Local runner only (#69): with no paired bridge the due run is recorded blocked, not executed or retried. */
+async function recordScheduledBlock(schedule: WorkflowSchedule, reasonCode: WorkflowRunReason, reason: string) {
+  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId: schedule.recipeId, scheduleId: schedule.id, startedAt: Date.now(), endedAt: Date.now(), state: "blocked", reasonCode, reason, repairs: [] };
   runs = [...(await loadRuns()).slice(-99), run];
   await saveRuns();
+  emitRun(run);
   return run;
 }
 
+/**
+ * Invoked from the extension alarm (and e2e with a fake clock). A schedule runs at most once per
+ * wall-clock minute in its zone, so overlapping ticks and a repeated fall-back hour run once. A
+ * minute with no tick (browser closed) is never replayed later: no backfill.
+ */
 async function runDueSchedulesOnce(now: Date, extensionConnected: boolean) {
   const minute = Math.floor(now.getTime() / 60_000); const due: WorkflowRun[] = [];
-  for (const s of await loadSchedules()) if (s.enabled && s.lastMinute !== minute && cronMatches(s.cron, now, s.timeZone)) {
+  for (const s of await loadSchedules()) {
+    if (!s.enabled || s.lastMinute === minute || !cronMatches(s.cron, now, s.timeZone)) continue;
+    const local = localMinuteKey(now, s.timeZone);
+    if (s.lastLocal === local) continue;
     s.lastMinute = minute;
-    due.push(extensionConnected ? await runWorkflow(s.recipeId, s.tabId, s.meta, s.inputs) : await recordScheduledBlock(s.recipeId, "NO_EXTENSION", "the paired extension bridge is offline"));
+    s.lastLocal = local;
+    await saveSchedules();
+    due.push(extensionConnected ? await runWorkflow(s.recipeId, s.tabId, s.meta, s.inputs, s.id) : await recordScheduledBlock(s, "NO_EXTENSION", "the paired extension bridge is offline"));
   }
   await saveSchedules(); return due;
 }
@@ -317,76 +349,128 @@ export function runDueSchedules(now = new Date(), extensionConnected = true) {
   return scheduleTick;
 }
 
-async function findRef(tabId: number, url: string, locator: Locator): Promise<{ ref: string; repair?: Locator } | null> {
-  const drv = await driverFor(tabId, url);
+type Driver = Awaited<ReturnType<typeof driverFor>>;
+type Found = { ref: string; repair?: Locator; live: Locator | null } | { blocked: WorkflowRunReason; reason: string };
+const evidence = (drv: Driver, ref: string) => drv.call("workflowTarget", [], { ref }).catch(() => null) as Promise<Locator | null>;
+const MAX_CANDIDATES = 30;
+
+/**
+ * Resolve a step's target (#69). An exact semantic match is used as is. Otherwise candidates of the
+ * same role are ranked on role/name, context, text and action fit; a repair is used only above the
+ * threshold, with a clear margin, and when a later postcondition can verify it. Ties and weak
+ * matches return AMBIGUOUS_TARGET without acting.
+ */
+async function findRef(drv: Driver, recipe: WorkflowRecipe, index: number): Promise<Found> {
+  const step = recipe.steps[index];
+  const locator = step.locator!;
   const by = locator.role ? "role" : locator.label ? "label" : locator.text ? "text" : locator.selector ? "css" : "text";
   const value = locator.role ?? locator.label ?? locator.text ?? locator.selector ?? locator.name ?? "";
   let matches = await drv.find({ by, value, ...(locator.role && locator.name ? { name: locator.name } : {}) } as any);
-  if (matches.matches.length === 1) return { ref: matches.matches[0].ref };
-  // find() matches names by substring ("new" also hits "Hacker News"); one exact name is not a repair.
+  // find() matches names by substring ("new" also hits "Hacker News"), so even a single match must
+  // have the exact name to skip repair scoring.
   const exact = exactNameMatch(locator, matches.matches as { ref: string; name?: string; role?: string }[]);
-  if (exact) return { ref: exact.ref };
-  // Exact role/name lookup failed or is ambiguous. Search only within the original role
-  // before scoring a repair; never broaden to arbitrary controls on the page.
+  if (exact) return { ref: exact.ref, live: await evidence(drv, exact.ref) };
+  if (!locator.name && !locator.label && !locator.text && matches.matches.length === 1) return { ref: matches.matches[0].ref, live: await evidence(drv, matches.matches[0].ref) };
+  // Search only within the original role before scoring a repair; never broaden to arbitrary controls.
   if (locator.role) matches = await drv.find({ by: "role", value: locator.role } as any);
-  const candidates = matches.matches.map((m: any) => ({ role: m.role ?? locator.role ?? "", name: m.name ?? "", selector: m.selector ?? "" }));
-  const repaired = chooseLocatorCandidate(locator, candidates);
-  if (!repaired) return null;
-  const hit = matches.matches.find((m: any) => m.name === repaired.name && (m.role ?? "") === repaired.role);
-  return hit ? { ref: hit.ref, repair: repaired } : null;
+  const pool = matches.matches.slice(0, MAX_CANDIDATES) as { ref: string; role?: string; name?: string; selector?: string }[];
+  const candidates = await Promise.all(pool.map(async (m) => ({ m, live: await evidence(drv, m.ref) })));
+  const scored = candidates.map(({ m, live }) => ({ ref: m.ref, live, role: live?.role ?? m.role ?? locator.role ?? "", name: live?.name ?? m.name ?? "", selector: live?.selector ?? m.selector ?? "", context: live?.context, text: live?.text }));
+  const best = chooseLocatorCandidate(locator, scored, { kind: step.kind });
+  if (!best) return { blocked: "AMBIGUOUS_TARGET", reason: "target was missing or ambiguous" };
+  if (!repairVerifiable(recipe, index)) return { blocked: "AMBIGUOUS_TARGET", reason: "target changed, and no later postcondition could verify a repair" };
+  const hit = scored.find((c) => c.ref === (best as { ref?: string }).ref) ?? scored.find((c) => c.name === best.name && c.role === best.role)!;
+  const repair: Locator = Object.fromEntries(Object.entries({ role: hit.role, name: hit.name, context: hit.context, text: hit.text, selector: hit.selector }).filter(([, v]) => v)) as Locator;
+  return { ref: hit.ref, repair, live: hit.live };
 }
 
+const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const INTERACTIVE = new Set<WorkflowStep["kind"]>(["click", "input", "select", "check", "press", "scroll", "upload"]);
+
 /** Execute a reviewed, low-risk recipe in an already-owned tab. Every navigated origin is re-authorized. */
-export async function runWorkflow(recipeId: string, tabId: number, meta: any, inputs: Record<string, string> = {}): Promise<WorkflowRun> {
+export async function runWorkflow(recipeId: string, tabId: number, meta: any, inputs: Record<string, string> = {}, scheduleId?: string): Promise<WorkflowRun> {
   const recipe = (await load()).find((r) => r.id === recipeId);
   if (!recipe) throw new Error(`No workflow recipe "${recipeId}"`);
   const privateNavigation = hasParameterizedNavigation(recipe.steps);
   const key = resolveDedupeKey(recipe.dedupeKey, inputs);
   // Parameterized destinations can contain personal identifiers. Retain only a digest
   // for duplicate detection in run history.
-  const resolvedDedupeKey = privateNavigation && typeof key === "string"
-    ? `sha256:${Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key))), (byte) => byte.toString(16).padStart(2, "0")).join("")}`
-    : key;
+  const digest = async (value: string) => `sha256:${hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))}`;
+  const resolvedDedupeKey = privateNavigation && typeof key === "string" && !needsArtifactKey(key) ? await digest(key) : key;
   const priorRuns = await loadRuns();
-  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, startedAt: Date.now(), state: "queued", ...(typeof resolvedDedupeKey === "string" ? { dedupeKey: resolvedDedupeKey } : {}), repairs: [] };
+  const run: WorkflowRun = { id: crypto.randomUUID(), recipeId, ...(scheduleId ? { scheduleId } : {}), startedAt: Date.now(), state: "queued", ...(typeof resolvedDedupeKey === "string" && !needsArtifactKey(resolvedDedupeKey) ? { dedupeKey: resolvedDedupeKey } : {}), repairs: [] };
   runs = [...priorRuns.slice(-99), run];
-  const finish = async <T extends Partial<WorkflowRun>>(patch: T) => { Object.assign(run, patch); await saveRuns(); return run; };
+  // Repairs are tentative until the whole run, postconditions included, succeeds; otherwise rolled back.
+  const tentative: WorkflowRun["repairs"] = [];
+  const finish = async <T extends Partial<WorkflowRun>>(patch: T) => {
+    Object.assign(run, patch);
+    run.repairs = run.state === "succeeded" ? tentative : [];
+    await saveRuns();
+    emitRun(run);
+    return run;
+  };
+  const block = (reasonCode: WorkflowRunReason, reason: string) => finish({ state: "blocked" as const, endedAt: Date.now(), reason, reasonCode });
   if (recipe.status !== "reviewed") return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "recipe has not been reviewed in the extension" });
-  if (privateNavigation && !isReadOnlyNavigationRecipe(recipe.steps)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "parameterized navigation requires a read-only recipe", reasonCode: "SENSITIVE_ACTION" });
-  if (resolvedDedupeKey === null) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "a required dedupe-key input was not provided", reasonCode: "ASSERTION_FAILED" });
-  if (shouldSkipDuplicate(resolvedDedupeKey, priorRuns.filter((candidate) => candidate.recipeId === recipeId))) return finish({ state: "skipped" as const, endedAt: Date.now(), reason: "a completed run already has this recipe's dedupe key" });
+  if (privateNavigation && !isReadOnlyNavigationRecipe(recipe.steps)) return block("SENSITIVE_ACTION", "parameterized navigation requires a read-only recipe");
+  if (resolvedDedupeKey === null) return block("ASSERTION_FAILED", "a required dedupe-key input was not provided");
+  const sameRecipe = priorRuns.filter((candidate) => candidate.recipeId === recipeId);
+  if (shouldSkipDuplicate(run.dedupeKey, sameRecipe)) return finish({ state: "skipped" as const, endedAt: Date.now(), reason: "a completed run already has this recipe's dedupe key" });
+  // Every prohibited step is refused before the run touches the page at all.
+  for (let i = 0; i < recipe.steps.length; i++) {
+    const blocked = replayBlockReason(recipe.steps[i]);
+    if (blocked) return finish({ state: "blocked" as const, endedAt: Date.now(), step: i, reason: `step ${i + 1}: ${blocked}`, reasonCode: replayBlockCode(recipe.steps[i]) ?? "SENSITIVE_ACTION" });
+  }
   run.state = "running";
+  emitRun(run);
   try {
     // A scheduled recipe never gains access merely because it remembers a tab id.
     // The original session must still exist and still own that tab.
     await resolveTab(await getSession(meta), tabId);
     for (let i = 0; i < recipe.steps.length; i++) {
       run.step = i;
+      // The kill switch ends a run between steps; nothing after it is executed.
+      if ((await getSettings()).paused) return finish({ state: "cancelled" as const, endedAt: Date.now(), reason: `stopped by the kill switch before step ${i + 1}` });
       const step = recipe.steps[i];
-      const blocked = replayBlockReason(step);
-      if (blocked) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: ${blocked}`, reasonCode: replayBlockCode(step) ?? "SENSITIVE_ACTION" });
       const tab = await chrome.tabs.get(tabId);
       const url = tab.pendingUrl || tab.url || "";
       if (step.kind === "navigate") {
         const destination = resolveReplayUrl(step, inputs);
-        if (!destination) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: navigation requires a valid HTTP(S) URL parameter`, reasonCode: "ASSERTION_FAILED" });
+        if (!destination) return block("ASSERTION_FAILED", `step ${i + 1}: navigation requires a valid HTTP(S) URL parameter`);
         await requireSite(meta, destination, "act", "workflow.run", privateNavigation ? "replay workflow navigation" : `replay workflow navigation to ${destination}`);
         await (await driverFor(tabId, destination)).navigate(destination, "load", 30_000);
         continue;
       }
       await requireSite(meta, url, "act", "workflow.run", `replay workflow step ${i + 1}`);
+      const drv = await driverFor(tabId, url);
+      // A workflow never signs in or answers MFA: stop on such a page before acting on it.
+      if (INTERACTIVE.has(step.kind)) {
+        const wall = await drv.call("authWall", []).catch(() => null);
+        if (wall) return block("AUTH_REQUIRED", `step ${i + 1}: the page asks to ${wall === "login" ? "sign in" : wall === "mfa" ? "enter a verification code" : "use a passkey"}`);
+      }
       if (step.kind === "download") {
         const timeout = Math.min(Math.max(1, step.timeoutMs ?? 30_000), 120_000);
         const output = await downloadAfter(meta.id, run.startedAt, timeout);
         const filename = typeof output?.filename === "string" ? output.filename : "";
         const extension = filename.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toLowerCase();
         const expected = step.download!;
-        if (!output || (expected.extension && extension !== expected.extension) || (expected.mime && output.mime !== expected.mime)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: expected download artifact did not arrive`, reasonCode: "ASSERTION_FAILED" });
+        if (!output || (expected.extension && extension !== expected.extension) || (expected.mime && output.mime !== expected.mime)) return block("ASSERTION_FAILED", `step ${i + 1}: expected download artifact did not arrive`);
+        const sha256 = filename ? await hashWorkflowDownload(filename, typeof output.bytes === "number" ? output.bytes : undefined) : null;
+        const artifact = { step: i, downloadId: output.id, ...(sha256 ? { sha256 } : {}), ...(output.mime ? { mime: output.mime } : {}), ...(extension ? { extension } : {}), ...(typeof output.bytes === "number" ? { bytes: output.bytes } : {}) };
+        run.artifacts = [...(run.artifacts ?? []), artifact];
+        if (typeof resolvedDedupeKey === "string" && needsArtifactKey(resolvedDedupeKey)) {
+          if (!sha256) return block("ASSERTION_FAILED", `step ${i + 1}: the downloaded artifact could not be hashed for its dedupe key`);
+          run.dedupeKey = withArtifactKey(resolvedDedupeKey, sha256);
+          if (shouldSkipDuplicate(run.dedupeKey, sameRecipe)) {
+            // The same artifact as a completed run: drop this copy rather than keep a duplicate.
+            await chrome.downloads.removeFile(output.id).catch(() => {});
+            await chrome.downloads.erase({ id: output.id }).catch(() => {});
+            return finish({ state: "skipped" as const, endedAt: Date.now(), reason: "the downloaded artifact matches a completed run; the duplicate was removed" });
+          }
+        }
         continue;
       }
       if (step.kind === "wait") {
         const timeout = Math.min(Math.max(1, step.timeoutMs ?? 30_000), 120_000);
-        const drv = await driverFor(tabId, url);
         const clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
         let ok = false;
         if (step.waitFor === "load") ok = await drv.waitLoad(timeout);
@@ -394,30 +478,33 @@ export async function runWorkflow(recipeId: string, tabId: number, meta: any, in
         else if (step.waitFor === "selector") ok = await pollUntil(async () => !!(await drv.call("waitSelector", [step.waitValue])), timeout, clock);
         else if (step.waitFor === "text") ok = await pollUntil(async () => !!(await drv.call("waitText", [step.waitValue])), timeout, clock);
         else if (step.waitFor === "url") ok = await pollUntil(async () => urlMatcher(step.waitValue ?? "")(await drv.currentUrl()), timeout, clock);
-        if (!ok) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: wait condition did not complete`, reasonCode: "ASSERTION_FAILED" });
+        if (!ok) return block("ASSERTION_FAILED", `step ${i + 1}: wait condition did not complete`);
         continue;
       }
-      const found = step.locator ? await findRef(tabId, url, step.locator) : null;
-      if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check" || (step.kind === "press" && step.locator)) && !found) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: target was missing or ambiguous`, reasonCode: "AMBIGUOUS_TARGET" });
-      if (found?.repair && step.locator) run.repairs.push({ id: crypto.randomUUID(), step: i, from: step.locator, to: found.repair });
-      const drv = await driverFor(tabId, url);
-      if (step.kind === "click") await drv.click(found!.ref);
+      const found = step.locator ? await findRef(drv, recipe, i) : null;
+      if (found && "blocked" in found) return block(found.blocked, `step ${i + 1}: ${found.reason}`);
+      if ((step.kind === "click" || step.kind === "input" || step.kind === "select" || step.kind === "check" || (step.kind === "press" && step.locator)) && !found) return block("AMBIGUOUS_TARGET", `step ${i + 1}: target was missing or ambiguous`);
+      const live = found && "ref" in found ? found : null;
+      const unsafe = live ? liveTargetBlock(step, live.live) : null;
+      if (unsafe) return block("SENSITIVE_ACTION", `step ${i + 1}: ${unsafe}`);
+      if (live?.repair && step.locator) tentative.push({ id: crypto.randomUUID(), step: i, from: step.locator, to: live.repair });
+      if (step.kind === "click") await drv.click(live!.ref);
       else if (step.kind === "input") {
         const value = resolveReplayInput(step.value!, inputs);
-        if (value == null) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: `step ${i + 1}: required input parameter was not provided`, reasonCode: "ASSERTION_FAILED" });
-        await drv.fill(found!.ref, value);
+        if (value == null) return block("ASSERTION_FAILED", `step ${i + 1}: required input parameter was not provided`);
+        await drv.fill(live!.ref, value);
       }
-      else if (step.kind === "select") await drv.call("selectOptions", [step.options!], { ref: found!.ref });
-      else if (step.kind === "check") await setCheckState(drv, found!.ref, step.checked !== false);
+      else if (step.kind === "select") await drv.call("selectOptions", [step.options!], { ref: live!.ref });
+      else if (step.kind === "check") await setCheckState(drv, live!.ref, step.checked !== false);
       else if (step.kind === "press") {
-        if (found) await drv.focus(found.ref, true);
+        if (live) await drv.focus(live.ref, true);
         await drv.press(step.key ?? "");
       }
-      else if (step.kind === "scroll") await drv.scroll(found?.ref, step.dx ?? 0, step.dy ?? 0);
+      else if (step.kind === "scroll") await drv.scroll(live?.ref, step.dx ?? 0, step.dy ?? 0);
     }
     const finalTab = await chrome.tabs.get(tabId);
     const finalUrl = finalTab.pendingUrl || finalTab.url || "";
-    if (!assertionsPass(recipe.assertions, finalUrl)) return finish({ state: "blocked" as const, endedAt: Date.now(), reason: "one or more reviewed postconditions did not pass", reasonCode: "ASSERTION_FAILED" });
+    if (!assertionsPass(recipe.assertions, finalUrl)) return block("ASSERTION_FAILED", "one or more reviewed postconditions did not pass");
     return finish({ state: "succeeded" as const, endedAt: Date.now() });
   } catch (e) {
     const reason = String((e as Error).message ?? e).slice(0, 300);

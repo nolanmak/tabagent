@@ -57,6 +57,6 @@ describe("workflow.hash over the extension socket", () => {
     ext = await pairedExt(d, undefined, [WORKFLOW_HASH_FEATURE]);
     ext.send({ type: "workflow.hash", id: "22222222-2222-4222-8222-222222222222", filename: join(dir, "missing.csv") });
     const reply = await ext.next("workflow.hashed", (m: any) => m.id === "22222222-2222-4222-8222-222222222222", 5000);
-    expect(reply).toEqual({ type: "workflow.hashed", id: "22222222-2222-4222-8222-222222222222" });
+    expect(WorkflowHashedSchema.parse(reply)).toEqual({ type: "workflow.hashed", id: "22222222-2222-4222-8222-222222222222" });
   });
 });

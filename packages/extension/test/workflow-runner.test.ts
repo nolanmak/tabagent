@@ -161,6 +161,18 @@ describe("#69 replay", () => {
     }
   });
 
+  it("is cancelled, without acting further, when the kill switch is pressed mid-run", async () => {
+    const r = await setup({ steps: [nav, clickStatement, csv] });
+    drv.navigate.mockImplementationOnce(async (url: string) => {
+      page.actions.push(`navigate ${url}`);
+      await (await import("../src/background/settings")).updateSettings({ paused: true });
+      return { url };
+    });
+    const run = await w.runWorkflow(r.id, TAB, META);
+    expect(run).toMatchObject({ state: "cancelled" });
+    expect(page.actions).toEqual(["navigate https://bank.example/statements"]);
+  });
+
   it("blocks every prohibited step before executing anything", async () => {
     const prohibited: WorkflowStep[] = [
       { kind: "upload", locator: { role: "button", name: "Attach", file: true } },

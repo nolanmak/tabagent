@@ -6,6 +6,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { WebSocketServer, type WebSocket } from "ws";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
+  WORKFLOW_HASH_FEATURE,
+  WorkflowHashSchema,
   AGENTS_FEATURE,
   APPROVALS_FEATURE,
   EXTENSION_RELOAD_FEATURE,
@@ -92,7 +94,7 @@ import { awsRunner, uploadRecording } from "./recordings/s3";
 import { findRecordingDir } from "./recordings/s3-cli";
 import { readS3Config } from "./recordings/s3-config";
 import { auditPath, configPath, home, saveConfig, taskIdleMs, type Config } from "./config";
-import { readDownload, resolveUploads, SessionDownloads } from "./files";
+import { hashDownload, readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
 import { buildMcpServer } from "./mcp";
 import { Pairing } from "./pairing";
@@ -209,7 +211,7 @@ export interface DaemonOpts {
 }
 
 /** Optional capabilities the bridge advertises in welcome (AD16). */
-export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE];
+export const BRIDGE_FEATURES = [AGENTS_FEATURE, APPROVALS_FEATURE, TASKS_FEATURE, RECORDING_FEATURE, RECORDING_READ_FEATURE, RECORDING_UPLOAD_FEATURE, SESSION_NAMES_FEATURE, GMAIL_FEATURE, MOTION_FEATURE, BROWSERS_FEATURE, LIVE_FEATURE, WORKFLOW_HASH_FEATURE];
 
 /**
  * Commands that only read, so re-running one is harmless. When a newer socket from the same extension
@@ -1393,7 +1395,20 @@ export class Daemon {
         return;
       case "files.resolve":
         return this.onFilesResolve(ws, msg);
+      case "workflow.hash":
+        return this.onWorkflowHash(ws, msg);
     }
+  }
+
+  /** #69: digest of a completed workflow download for the run manifest; never its path or bytes. */
+  private onWorkflowHash(ws: WebSocket, raw: unknown) {
+    const r = WorkflowHashSchema.safeParse(raw);
+    if (!r.success) return;
+    const { id, filename, bytes } = r.data;
+    void hashDownload(filename, bytes).then(
+      (sha256) => this.sendTo(ws, { type: "workflow.hashed", id, sha256 }),
+      () => this.sendTo(ws, { type: "workflow.hashed", id }),
+    );
   }
 
   /** #11: validate upload paths only once the extension (after its gates) asks for them. */

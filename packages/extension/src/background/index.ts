@@ -49,6 +49,8 @@ import { siteClearGuard } from "../pure/siteclear";
 import { getSettings, isPaused, liteForUrl, onYoloExpired, setSettingsClockOffset, updateSettings, type Settings } from "./settings";
 import { migrateSettings, settingsAuditEvents } from "./settingsModel";
 import { handlers } from "./tools";
+import { listWorkflowRuns, onWorkflowRun } from "./workflows";
+import { onWorkflowHashed, setWorkflowHashSender } from "./workflowBridge";
 import { captureAgentStep, classifyWorkflowStep, deleteWorkflow, discardAllCaptures, discardCapture, listActiveCaptures, listWorkflows, manualPageReady, onWorkflowCapture, onWorkflowEdit, parameterizeWorkflowStep, recordAgent, recordManual, recordManualNavigation, removeWorkflowStep, reviewWorkflow, runDueSchedules, startCapture, stopCapture } from "./workflows";
 
 const VERSION = chrome.runtime.getManifest().version;
@@ -150,9 +152,13 @@ function flushQueuedEvents() {
 }
 // #107: each applied draft edit (agent or side panel) is one audit event.
 onWorkflowEdit((e) => sendEvent("workflow.edit", e));
+// #69: every run transition (manual or scheduled) is audited; a run recorded while the bridge was
+// offline (NO_EXTENSION) is delivered when it reconnects.
+onWorkflowRun((e) => sendEventQueued("workflow.run", e));
+setWorkflowHashSender((m) => bridge.send(m), () => bridge.bridgeFeatures());
 // Capture start/stop/discard and recipe deletion are audited (#68); an open side panel re-reads its list.
 onWorkflowCapture((e) => {
-  sendEvent("workflow.capture", e);
+  sendEventQueued("workflow.capture", e);
   broadcast({ type: "workflows" });
 });
 
@@ -297,6 +303,9 @@ function onBridgeMessage(msg: any) {
     }
     case "files.resolved":
       onFilesResolved(msg);
+      break;
+    case "workflow.hashed":
+      onWorkflowHashed(msg);
       break;
     case "agent.grant": {
       // AD11: the only caller of the grant path. A user-initiated Send is the attach consent (no prompt).
@@ -1255,12 +1264,12 @@ chrome.alarms.create("tabagent-reconnect", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "tabagent-reconnect") bridge.tick();
   if (a.name === YOLO_ALARM) void checkYoloExpiry();
-  if (a.name === "tabagent-workflows") {
-    void runDueSchedules(new Date(), bridge.connected()).then((runs) => {
-      for (const run of runs) sendEvent("workflow.run", { runId: run.id, recipeId: run.recipeId, state: run.state, reason: run.reason ?? "" });
-    });
-  }
+  if (a.name === "tabagent-workflows") void workflowAlarm(new Date());
 });
+/** The schedule tick: runs execute only while the bridge (the paired local runner) is connected. */
+function workflowAlarm(now: Date) {
+  return runDueSchedules(now, bridge.connected());
+}
 // #92: "Send to agent ▸" context menu (AD14: it only writes an intent and opens the panel).
 async function currentAgents(): ReturnType<CurrentAgents> {
   if (!agentsSupported(FEATURES, bridge.bridgeFeatures())) return null;
@@ -1298,6 +1307,9 @@ chrome.runtime.onInstalled.addListener(() => bridge.connect());
   debugTabs: async () => Promise.all(allCdpTabs().map(async (t) => ({ tabId: t.tabId, attached: t.attached, children: [...t.children.entries()], inflight: [...t.inflight.keys()].map((k) => [k, t.network.get(k)?.url, t.network.get(k)?.resourceType]), frames: t.attached ? await t.frames().catch((e) => String(e)) : null }))),
   attachedTabs: () => allCdpTabs().filter((t) => t.attached).map((t) => t.tabId),
   runDueSchedules,
+  /** #69 e2e: the alarm path with a fake clock, and run history readable while the bridge is down. */
+  workflowAlarm: (now: Date) => workflowAlarm(new Date(now)),
+  workflowRuns: (id?: string) => listWorkflowRuns(id),
   rebuildMenus: () => rebuildMenus(currentAgents),
   menuItems: menuItemsBuilt,
   watchedAgents: () => watchedAgentsList(),

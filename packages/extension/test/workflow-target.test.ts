@@ -3,7 +3,7 @@
 // control yields the same locator evidence whichever source recorded it.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authWall, workflowTarget } from "../src/pagelib/workflowTarget";
 
 function load(html: string) {
@@ -72,6 +72,11 @@ describe("workflowTarget locator evidence (#68)", () => {
 });
 
 describe("authWall: replay stops on sign-in, MFA and passkey pages (#69)", () => {
+  // happy-dom has no layout: give every rendered element a box; display:none still hides it.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({ x: 0, y: 0, top: 0, left: 0, right: 100, bottom: 20, width: 100, height: 20, toJSON: () => ({}) }) as DOMRect);
+  });
+  afterEach(() => vi.restoreAllMocks());
   const fixture = (n: string) => readFileSync(join(__dirname, "../../../e2e/fixtures", n), "utf8").replace(/<script[\s\S]*?<\/script>/gi, "");
   it("recognises a password sign-in page", () => {
     load(fixture("auth/login.html"));
