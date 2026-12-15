@@ -20,11 +20,11 @@ const BROWSER = "b-0123456789abcdef";
 describe("tabagent config live.*", () => {
   it("defaults off, 2 fps, no Gmail; on/off/fps/allowGmail write config.json; bad values are usage errors", () => {
     tempHome();
-    expect(liveSettingsOf(loadConfig())).toEqual({ enabled: false, fps: 2, allowGmail: false });
+    expect(liveSettingsOf(loadConfig())).toEqual({ enabled: false, fps: 2, allowGmail: false, unmasked: false });
     expect(configCommand(["live.enabled", "on"]).out[0]).toMatch(/Live view: on/);
     expect(configCommand(["live.fps", "4"]).code).toBe(0);
     expect(configCommand(["live.allowGmail", "on"]).code).toBe(0);
-    expect(liveSettingsOf(loadConfig())).toEqual({ enabled: true, fps: 4, allowGmail: true });
+    expect(liveSettingsOf(loadConfig())).toEqual({ enabled: true, fps: 4, allowGmail: true, unmasked: false });
     expect(configCommand(["live.fps", "default"]).code).toBe(0);
     expect(liveSettingsOf(loadConfig()).fps).toBe(2);
     expect(configCommand(["live.enabled", "off"]).out[0]).toMatch(/Live view: off/);
@@ -36,8 +36,23 @@ describe("tabagent config live.*", () => {
     expect(helpText()).toContain("tabagent config live.enabled on|off");
   });
 
+  // The live view is the owner watching their own agent: sensitive fields need
+  // not be hidden from them, and a mask failure (payment iframes) blanked the
+  // whole frame. Off by default; recordings are never affected.
+  it("live.unmasked on|off shows sensitive fields in the live view only, and says so", () => {
+    tempHome();
+    const on = configCommand(["live.unmasked", "on"]);
+    expect(on.code).toBe(0);
+    expect(liveSettingsOf(loadConfig()).unmasked).toBe(true);
+    expect(on.out.join("\n")).toMatch(/Sensitive fields: shown live/);
+    expect(on.out.join("\n")).toMatch(/recordings stay masked/i);
+    expect(configCommand(["live.unmasked", "off"]).out.join("\n")).toMatch(/Sensitive fields: masked/);
+    expect(liveConfigCommand("live.unmasked", "yes").code).toBe(1);
+    expect(helpText()).toContain("live.unmasked on|off");
+  });
+
   it("liveSettingsOf ignores values out of range", () => {
-    expect(liveSettingsOf({ live: { enabled: "yes" as never, fps: 9, allowGmail: 1 as never } })).toEqual({ enabled: false, fps: 2, allowGmail: false });
+    expect(liveSettingsOf({ live: { enabled: "yes" as never, fps: 9, allowGmail: 1 as never, unmasked: "on" as never } })).toEqual({ enabled: false, fps: 2, allowGmail: false, unmasked: false });
   });
 });
 
@@ -400,7 +415,7 @@ function hub(over: Partial<LiveHubDeps> = {}) {
   let t = 1_000_000;
   const sent: any[] = [];
   const route: LiveRoute = { state: "ok", browserId: BROWSER, send: (m) => sent.push(m) };
-  const h = new LiveHub({ now: () => t, settings: () => ({ enabled: true, fps: 2, allowGmail: false }), route: () => route, audit: () => {}, ...over });
+  const h = new LiveHub({ now: () => t, settings: () => ({ enabled: true, fps: 2, allowGmail: false, unmasked: false }), route: () => route, audit: () => {}, ...over });
   return { h, sent, advance: (ms: number) => (t += ms), now: () => t };
 }
 

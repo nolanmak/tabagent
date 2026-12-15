@@ -531,6 +531,7 @@ Usage:
   tabagent config gmail.allow on|off   Let agents use Gmail: read, write, reply (default off; every send still asks)
   tabagent config live.enabled on|off  Live view of agent tabs outside the browser, GET /v1/live (default off)
   tabagent config live.fps <1-5>|default   Live frames per second (default 2); live.allowGmail on|off (default off)
+  tabagent config live.unmasked on|off  Show sensitive fields in the live view, unmasked (default off; recordings stay masked)
   tabagent config replay.record off|always     Record every agent session (default off; the panel toggles per session)
   tabagent config replay.motion off|on         Recordings also keep motion, a masked DOM replay (default off)
   tabagent config replay.motionMaxMB <n>       Motion kept per recording (default 50 MB)

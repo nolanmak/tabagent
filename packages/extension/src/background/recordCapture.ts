@@ -63,6 +63,26 @@ export async function captureMaskedFrame(tabId: number, url: string): Promise<Ca
   return { data: await jpeg(r.canvas), masks: r.masks, url: r.url };
 }
 
+/** live.unmasked: the viewport as it is, for the owner's own live view only (recordings always mask). */
+async function plainCanvas(tabId: number, url: string): Promise<{ canvas: OffscreenCanvas; masks: number; url: string }> {
+  const drv = await driverFor(tabId, url);
+  if (!(drv instanceof CdpDriver)) throw new Error("no debugger on this tab");
+  const epoch = drv.navEpoch();
+  const png = await drv.captureViewport();
+  if (drv.navEpoch() !== epoch) throw new Error("the page navigated during the capture");
+  const shownUrl = await drv.currentUrl().catch(() => url);
+  const bmp = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" }));
+  try {
+    const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2d context");
+    ctx.drawImage(bmp, 0, 0);
+    return { canvas, masks: 0, url: shownUrl };
+  } finally {
+    bmp.close();
+  }
+}
+
 /** #218 LV2: encode at most LIVE_LIMITS.maxFrameBytes, lowering JPEG quality, then the width; null if it never fits. */
 async function encodeCapped(src: OffscreenCanvas, format: LiveFormat): Promise<LiveImage | null> {
   let canvas = src;
@@ -82,8 +102,8 @@ async function encodeCapped(src: OffscreenCanvas, format: LiveFormat): Promise<L
 }
 
 /** #218 LV1/LV2: a masked live frame in each requested format (JPEG quality 70, at most 1280 px, at most 1.5 MB). */
-export async function captureLiveFrame(tabId: number, url: string, formats: LiveFormat[]): Promise<LiveCaptureResult> {
-  const r = await maskedCanvas(tabId, url);
+export async function captureLiveFrame(tabId: number, url: string, formats: LiveFormat[], opts: { unmasked?: boolean } = {}): Promise<LiveCaptureResult> {
+  const r = opts.unmasked ? await plainCanvas(tabId, url) : await maskedCanvas(tabId, url);
   if ("notRecorded" in r) return r;
   const frames: Partial<Record<LiveFormat, LiveImage>> = {};
   for (const f of formats) {
