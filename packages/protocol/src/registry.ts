@@ -94,6 +94,17 @@ function def<S extends z.ZodObject>(d: ToolDef<S>): ToolDef<S> {
 }
 
 const NAV_RESULT = loose({ ...urlTitle, status: z.number().optional() });
+/**
+ * Another extension's frame blocked debugging the tab (FOREIGN_EXTENSION_FRAME), so nav.goto opened
+ * the url once in a fresh tab of the session: `tabId` is that tab, `replacedTabId` the one it left.
+ */
+const NAV_GOTO_RESULT = loose({
+  ...urlTitle,
+  status: z.number().optional(),
+  recovered: z.literal("fresh-tab").optional(),
+  tabId: z.number().int().optional(),
+  replacedTabId: z.number().int().optional(),
+});
 /** #64: a submit click that changed nothing returns the form's remaining blockers. */
 const SUBMIT_RESULT = loose({ blockers: page(z.array(z.unknown())).optional(), hint: z.string().optional() });
 
@@ -139,7 +150,7 @@ export const TOOLS = [
       waitUntil: z.enum(["load", "domcontentloaded", "networkidle", "none"]).optional(),
       timeout: navTimeout,
     }),
-    result: NAV_RESULT,
+    result: NAV_GOTO_RESULT,
     level: "act",
     pageContent: ["url", "title"],
     profiles: ["core"],
@@ -472,6 +483,19 @@ export const TOOLS = [
     profiles: ["core"],
     lite: "supported",
     handledBy: "extension",
+  }),
+  def({
+    name: "form.details",
+    group: "form",
+    description: "The user's saved name, email, phone and address for form.fill. Empty: ask them to run `tabagent details setup`.",
+    params: z.object({}),
+    result: loose({ details: z.record(z.string(), z.string()), hint: z.string().optional() }),
+    level: "none",
+    pageContent: [],
+    // Not core (#30 budget); forms and auth (sign-up forms) list it.
+    profiles: ["forms", "auth"],
+    lite: "supported",
+    handledBy: "bridge",
   }),
   def({
     name: "form.blockers",

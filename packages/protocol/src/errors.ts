@@ -15,6 +15,8 @@ export const ERROR_CODES = [
   "KILLED",
   "UNSUPPORTED",
   "DEBUGGER_DETACHED",
+  /** Another extension has a frame in the tab, so Chrome refuses to let TabAgent debug it. */
+  "FOREIGN_EXTENSION_FRAME",
   "DIALOG_OPEN",
   "TOO_LARGE",
   "CAPTCHA_UNSOLVED",

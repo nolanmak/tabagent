@@ -542,7 +542,7 @@ export const AUTH_TOOLS = [
       tabId,
       ref: refParam().optional().describe("Code field ref; default: the detected one-time-code field"),
       source: z.enum(["auto", ...CODE_SOURCES]).optional().describe("Default auto"),
-      from: z.string().max(253).optional().describe("Sender domain filter for email codes"),
+      from: z.string().max(253).optional().describe("Email code sender domain; the site and its sibling senders also match"),
       timeout: z.number().int().positive().max(TIMEOUTS.max).optional().describe("ms to wait for the code, default 60000"),
       submit: z.boolean().optional().describe("Default true"),
     }),

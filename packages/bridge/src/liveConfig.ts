@@ -9,6 +9,8 @@ export interface LiveSettings {
   enabled: boolean;
   fps: number;
   allowGmail: boolean;
+  /** Sensitive fields shown in the live view (never in recordings). */
+  unmasked: boolean;
 }
 
 /** The effective live settings: off, 2 fps and no Gmail unless the user set them. */
@@ -19,6 +21,7 @@ export function liveSettingsOf(cfg: Pick<Config, "live">): LiveSettings {
     enabled: l.enabled === true,
     fps: Number.isInteger(fps) && fps >= LIVE_LIMITS.fpsMin && fps <= LIVE_LIMITS.fpsMax ? fps : LIVE_LIMITS.fpsDefault,
     allowGmail: l.allowGmail === true,
+    unmasked: l.unmasked === true,
   };
 }
 
@@ -30,16 +33,17 @@ export function saveLiveEnabled(enabled: boolean): Config {
   return cfg;
 }
 
-const USAGE = "Usage: tabagent config live.enabled on|off | live.fps <1-5>|default | live.allowGmail on|off";
+const USAGE = "Usage: tabagent config live.enabled on|off | live.fps <1-5>|default | live.allowGmail on|off | live.unmasked on|off";
 
 /** `tabagent config live.*`. The running bridge picks the change up within a few seconds. */
 export function liveConfigCommand(key: string, value: string | undefined): { code: number; out: string[]; err: string[] } {
   const cfg = loadConfig();
   const live = { ...(cfg.live ?? {}) };
-  if (key === "live.enabled" || key === "live.allowGmail") {
+  if (key === "live.enabled" || key === "live.allowGmail" || key === "live.unmasked") {
     if (value !== "on" && value !== "off") return { code: 1, out: [], err: [USAGE] };
     if (key === "live.enabled") live.enabled = value === "on";
-    else live.allowGmail = value === "on";
+    else if (key === "live.allowGmail") live.allowGmail = value === "on";
+    else live.unmasked = value === "on";
   } else if (key === "live.fps") {
     if (value === "default") delete live.fps;
     else {
@@ -58,6 +62,9 @@ export function liveConfigCommand(key: string, value: string | undefined): { cod
         ? `Live view: on. Your CLI token, viewer tokens (tabagent token create <name> --viewer) and each client for its own sessions can watch agent tabs at GET /v1/live, masked like recordings, at most ${s.fps} frame${s.fps === 1 ? "" : "s"} per second.`
         : "Live view: off. GET /v1/live answers 403.",
       s.allowGmail ? "Gmail: shown live when agents are also allowed in Gmail." : "Gmail: never shown live (a placeholder instead).",
+      s.unmasked
+        ? "Sensitive fields: shown live, unmasked (card numbers, addresses, passwords on screen); recordings stay masked."
+        : "Sensitive fields: masked in the live view (a page that cannot be masked shows a placeholder).",
       "The running bridge picks this up within a few seconds.",
     ],
     err: [],

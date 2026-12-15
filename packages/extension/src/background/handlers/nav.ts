@@ -3,11 +3,11 @@ import { originOf, type TabAgentError } from "@tabagent/protocol";
 import { authTaint } from "../authTaint";
 import { driverFor } from "../driver";
 import { noteAction } from "../downloads";
-import { taErr } from "../errors";
+import { isCode, taErr } from "../errors";
 import { requireSite } from "../permissions";
 import { baselines } from "../refstore";
-import { resolveTab } from "../sessions";
-import { assertLiteSupport, assertNoDialog, levelOf, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
+import { newTab, removeTab, resolveTab, type Session } from "../sessions";
+import { assertLiteSupport, assertNoDialog, levelOf, lockOpts, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
 import { describeWait, normalizeWait, pollUntil, urlMatcher } from "../wait";
 
 type Handler = (c: Ctx) => Promise<unknown>;
@@ -19,6 +19,29 @@ async function navResult(tabId: number, r: { url: string; warning?: string }, ki
   return { ...r, title, __side: { navigation: { url: r.url, title, kind } } };
 }
 
+/**
+ * Another extension's frame poisoned the tab for the debugger (Chrome blocks the attach). Opening
+ * a URL only navigates, so it is safe to do once more in a fresh tab of the same session; the
+ * poisoned tab then leaves the session (closed if TabAgent opened it, left open if it is the
+ * user's tab adopted with tabs attach). One try: a second failure returns the honest error.
+ */
+async function gotoInFreshTab<T extends object>(s: Session, poisoned: number, go: (tabId: number) => Promise<T>, taskId?: string) {
+  // #259: the replacement belongs to the running task, so task.end closes it.
+  const fresh = (await newTab(s, "about:blank", taskId)).id!;
+  let r: T;
+  try {
+    r = await go(fresh);
+  } catch (e) {
+    await removeTab(fresh);
+    await chrome.tabs.remove(fresh).catch(() => {});
+    throw e;
+  }
+  const userTab = s.attached.includes(poisoned);
+  await removeTab(poisoned);
+  if (!userTab) await chrome.tabs.remove(poisoned).catch(() => {});
+  return { ...r, tabId: fresh, recovered: "fresh-tab" as const, replacedTabId: poisoned };
+}
+
 export const navHandlers: Record<string, Handler> = {
   async "nav.goto"(c) {
     const { url, waitUntil = "load", timeout = 30000 } = c.p;
@@ -26,16 +49,23 @@ export const navHandlers: Record<string, Handler> = {
     if (!/^[a-z][a-z0-9+.-]*:/i.test(target)) target = "https://" + target;
     noteAction(c.meta.id);
     // D16: the target origin is checked before navigating.
-    await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`);
+    await requireSite(c.meta, target, levelOf(c, "act"), c.tool.name, `open ${target}`, { signal: c.signal });
     const tabId = await resolveTab(c.s, c.p.tabId, true, c.taskId);
-    return withTabLock(tabId, async () => {
-      assertNoDialog(tabId, c.tool.name);
-      const drv = await driverFor(tabId, target);
-      assertLiteSupport(drv, c.tool);
-      baselines.clearTab(tabId);
-      const r = await drv.navigate(target, waitUntil, timeout);
-      return navResult(tabId, r, "navigate");
-    });
+    const go = (id: number) =>
+      withTabLock(id, async () => {
+        assertNoDialog(id, c.tool.name);
+        const drv = await driverFor(id, target);
+        assertLiteSupport(drv, c.tool);
+        baselines.clearTab(id);
+        const r = await drv.navigate(target, waitUntil, timeout);
+        return navResult(id, r, "navigate");
+      }, lockOpts(c));
+    try {
+      return await go(tabId);
+    } catch (e) {
+      if (!isCode(e, "FOREIGN_EXTENSION_FRAME")) throw e;
+      return gotoInFreshTab(c.s, tabId, go, c.taskId);
+    }
   },
 
   async "nav.back"(c) {

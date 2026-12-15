@@ -89,10 +89,9 @@ import { createAuth, type Auth } from "./auth";
 import { createCaptcha, type CaptchaBridge, type CaptchaOpts } from "./captcha";
 import { join } from "node:path";
 import { onRecordingUploadMessage } from "./recordings/ext-op";
-import { uploadRecording } from "./recordings/s3";
+import { awsRunner, uploadRecording } from "./recordings/s3";
 import { findRecordingDir } from "./recordings/s3-cli";
 import { readS3Config } from "./recordings/s3-config";
-import { execRunner } from "./setup";
 import { auditPath, configPath, home, saveConfig, taskIdleMs, type Config } from "./config";
 import { readDownload, resolveUploads, SessionDownloads } from "./files";
 import { HandoffBridge, type HandoffBridgeOpts } from "./handoff";
@@ -105,6 +104,7 @@ import { liveSettingsOf, saveLiveEnabled, type LiveSettings } from "./liveConfig
 import { onRecordingReadMessage } from "./recordingsRead";
 import { onSessionNamesMessage, SessionNameStore } from "./sessionNames";
 import { TaskTracker, taskLogFromFiles, type AuditLine } from "./tasks";
+import { detailsToolResult } from "./details";
 import { authenticate, bearerOf, principalMeta, viewerCapable, type Principal } from "./tokens";
 import { ExtensionReloader } from "./extensionReload";
 import { BRIDGE_VERSION } from "./version";
@@ -533,7 +533,7 @@ export class Daemon {
     if (!cfg.auto || !cfg.bucket) return Promise.resolve();
     const dir = findRecordingDir(recordingId, this.recordings.root);
     if (!dir) return Promise.resolve();
-    const done = uploadRecording(dir, { cfg, caller: "auto" }, { run: execRunner, audit: this.audit, checkedPath: join(home(), "replay-s3-checked.json") })
+    const done = uploadRecording(dir, { cfg, caller: "auto" }, { run: awsRunner, audit: this.audit, checkedPath: join(home(), "replay-s3-checked.json") })
       .then((r) => {
         this.log(`uploaded recording ${r.id} to ${r.s3Uri}`);
         for (const w of r.warnings) this.log(`recording upload: ${w}`);
@@ -652,6 +652,8 @@ export class Daemon {
         return { ok: true, result: this.tasks.start(who, String(params.goal ?? "")) };
       case "task.end":
         return this.endTask(meta, params);
+      case "form.details":
+        return { ok: true, result: detailsToolResult() };
       case "browsers":
         // D2: never binds; `bound` is this session's browser, if it has one yet.
         return { ok: true, result: { browsers: this.browserList(), bound: this.bindings.get(meta.id) ?? null } };
@@ -1581,7 +1583,11 @@ export class Daemon {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         this.handoff.commandEnded(id);
-        resolve({ ok: false, error: { code: "TIMEOUT", message: `${tool} did not finish in ${Math.round(ms / 1000)}s` } });
+        const message = `${tool} did not finish in ${Math.round(ms / 1000)}s`;
+        // The caller has its answer; the extension must stop too, or the command keeps its tab lock
+        // and every later call on that tab queues behind it until it times out as well.
+        this.sendTo(ws, { type: "command.cancel", id, reason: message });
+        resolve({ ok: false, error: { code: "TIMEOUT", message } });
       }, ms);
       this.pending.set(id, { resolve, timer, ws, meta, tool, params, startedAt: this.now(), browserId: conn.browserId });
       this.sendTo(ws, { type: "command", id, session: meta, tool, params, taskId });

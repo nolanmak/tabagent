@@ -28,7 +28,7 @@ vi.mock("../src/background/refstore", async () => {
 const { actHandlers } = await import("../src/background/handlers/act");
 const { pageHandlers } = await import("../src/background/handlers/page");
 const { navHandlers } = await import("../src/background/handlers/nav");
-const { assertLiteSupport, assertNoDialog, levelOf } = await import("../src/background/tabctx");
+const { assertLiteSupport, assertNoDialog, guardDriver, levelOf, onTab } = await import("../src/background/tabctx");
 const { baselines } = await import("../src/background/refstore");
 const { authTaint } = await import("../src/background/authTaint");
 
@@ -427,5 +427,57 @@ describe("nav.wait for=fn (security review H2)", () => {
     await expect(navHandlers["nav.wait"](ctx("nav.wait", { for: "fn", value: "0", timeout: 2000 }))).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     expect(state.drv.evals).toHaveLength(1);
     expect(authTaint.scriptDirty(1)).toBe(true);
+  });
+});
+
+describe("a cancelled command (bridge TIMEOUT) lets go of the tab", () => {
+  it("the next command on the tab runs at once, and the abandoned handler can no longer drive the page", async () => {
+    const ac = new AbortController();
+    let resume!: () => void;
+    const stuck = new Promise<void>((r) => (resume = r));
+    let late: unknown = "not reached";
+    const first = onTab({ ...ctx("act.click", { ref: "e1" }), signal: ac.signal } as any, "act", async (t) => {
+      await stuck; // e.g. a page or CDP call that never answers
+      try {
+        await t.drv.click("e1");
+        late = "clicked";
+      } catch (e) {
+        late = e;
+      }
+    });
+    const firstErr = first.catch((e) => e);
+    let secondRan = false;
+    const second = onTab(ctx("page.snapshot") as any, "read", async () => {
+      secondRan = true;
+      return "snapshot";
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(secondRan).toBe(false);
+    ac.abort(new TabAgentError("TIMEOUT", "act.click did not finish in 140s"));
+    expect(await firstErr).toMatchObject({ code: "TIMEOUT" });
+    await expect(second).resolves.toBe("snapshot");
+    resume();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(late).toMatchObject({ code: "TIMEOUT" });
+    expect(state.drv.log).not.toContain("click:e1");
+  });
+});
+
+describe("guardDriver (also wraps the auth page)", () => {
+  it("passes calls and fields through until the signal aborts, then every call throws the abort reason", async () => {
+    const typed: string[] = [];
+    const page = { kind: "cdp", type: async (ref: string, text: string) => void typed.push(`${ref}=${text}`), self() { return this; } };
+    const ac = new AbortController();
+    const g = guardDriver(page, ac.signal);
+    expect(g.kind).toBe("cdp");
+    await g.type("e1", "123456");
+    expect(g.self()).toBe(page);
+    ac.abort(new TabAgentError("TIMEOUT", "auth.code did not finish in 195s"));
+    expect(() => g.type("e1", "654321")).toThrow(expect.objectContaining({ code: "TIMEOUT" }));
+    expect(typed).toEqual(["e1=123456"]);
+  });
+  it("no signal: the driver itself", () => {
+    const d = { a: 1 };
+    expect(guardDriver(d)).toBe(d);
   });
 });

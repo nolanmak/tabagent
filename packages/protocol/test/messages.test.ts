@@ -98,6 +98,11 @@ describe("envelope round-trips", () => {
     expect(BridgeToExtSchema.parse({ type: "session.closed", sessionId: "s" }).type).toBe("session.closed");
     expect(ExtToBridgeSchema.safeParse({ type: "welcome" }).success).toBe(false);
   });
+  it("command.cancel: the bridge stopped waiting for a command (bridge -> extension)", () => {
+    expect(BridgeToExtSchema.parse({ type: "command.cancel", id: "c1", reason: "page.snapshot did not finish in 140s" }).type).toBe("command.cancel");
+    expect(BridgeToExtSchema.parse({ type: "command.cancel", id: "c1" }).type).toBe("command.cancel");
+    expect(BridgeToExtSchema.safeParse({ type: "command.cancel", id: "" }).success).toBe(false);
+  });
   it("files.resolve / files.resolved", () => {
     expect(FilesResolveSchema.safeParse({ type: "files.resolve", id: "r", commandId: "c", paths: ["/a"] }).success).toBe(true);
     expect(FilesResolveSchema.safeParse({ type: "files.resolve", id: "r", commandId: "c", paths: [] }).success).toBe(false);
@@ -143,6 +148,7 @@ describe("error codes", () => {
         "KILLED",
         "UNSUPPORTED",
         "DEBUGGER_DETACHED",
+        "FOREIGN_EXTENSION_FRAME",
         "DIALOG_OPEN",
         "TOO_LARGE",
         "CAPTCHA_UNSOLVED",

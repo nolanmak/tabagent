@@ -61,6 +61,8 @@ export const LiveConfigSchema = z.object({
   enabled: z.boolean(),
   fps: FpsSchema,
   allowGmail: z.boolean(),
+  /** The owner's own live view shows sensitive fields (recordings stay masked). Absent from older bridges. */
+  unmasked: z.boolean().default(false),
 });
 export type LiveConfig = z.infer<typeof LiveConfigSchema>;
 

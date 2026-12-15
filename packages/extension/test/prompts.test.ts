@@ -104,3 +104,39 @@ describe("PromptQueue", () => {
     expect(n).toBe(0);
   });
 });
+
+describe("PromptQueue: a cancelled command withdraws its prompt", () => {
+  it("abort settles the prompt as expired: removed from the panel, the waiter gets timeout, a late answer is refused", async () => {
+    const q = new PromptQueue(fakeTimers());
+    const removed: unknown[] = [];
+    q.on((ev) => ev.type === "removed" && removed.push(ev.outcome));
+    const ac = new AbortController();
+    const r = q.request(site(), ac.signal);
+    expect(q.size).toBe(1);
+    ac.abort();
+    expect(await r.outcome).toBe("timeout");
+    expect(q.size).toBe(0);
+    expect(removed).toEqual(["timeout"]);
+    expect(q.answerAs(r.promptId, "once", "panel")).toMatchObject({ ok: false, outcome: "expired" });
+  });
+  it("a shared prompt stays while another waiter still wants it", async () => {
+    const q = new PromptQueue(fakeTimers());
+    const ac = new AbortController();
+    const a = q.request(site(), ac.signal);
+    const b = q.request(site());
+    expect(b.shared).toBe(true);
+    ac.abort();
+    expect(await a.outcome).toBe("timeout");
+    expect(q.size).toBe(1);
+    q.answer(b.promptId, "once");
+    expect(await b.outcome).toBe("once");
+  });
+  it("an already-aborted signal never shows a prompt", async () => {
+    const q = new PromptQueue(fakeTimers());
+    const ac = new AbortController();
+    ac.abort();
+    const r = q.request(site(), ac.signal);
+    expect(await r.outcome).toBe("timeout");
+    expect(q.size).toBe(0);
+  });
+});

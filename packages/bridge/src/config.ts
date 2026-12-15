@@ -33,7 +33,7 @@ export interface Config {
   /** #188 "Allow agents in Gmail": `tabagent config gmail.allow on|off` or the panel toggle. Unset = off for a fresh install. */
   gmail?: { allow?: boolean };
   /** #218 live view outside the browser (docs/specs/live-view.md LV4): `tabagent config live.*` or the panel toggle. */
-  live?: { enabled?: boolean; fps?: number; allowGmail?: boolean };
+  live?: { enabled?: boolean; fps?: number; allowGmail?: boolean; unmasked?: boolean };
   /** Multi-profile MP8: Chrome profiles seen, so offline ones can be listed and named (docs/specs/multi-profile.md). */
   browsers?: KnownBrowser[];
   /** Multi-profile MP5: the owner's default browserId for sessions that name no profile. */

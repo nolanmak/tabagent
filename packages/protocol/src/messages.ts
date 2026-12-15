@@ -200,6 +200,18 @@ export const CommandSchema = z.object({
 });
 export type Command<P = unknown> = Omit<z.infer<typeof CommandSchema>, "params"> & { params: P };
 
+/**
+ * Bridge -> extension: the bridge stopped waiting for this command (its TIMEOUT already went to the
+ * caller). The extension ends it, withdraws its approval prompt and releases the tab lock it holds or
+ * waits for, so later calls on that tab are not queued behind it. Older extensions ignore it.
+ */
+export const CommandCancelSchema = z.object({
+  type: z.literal("command.cancel"),
+  id: z.string().min(1),
+  reason: z.string().optional(),
+});
+export type CommandCancel = z.infer<typeof CommandCancelSchema>;
+
 export const SessionClosedSchema = z.object({ type: z.literal("session.closed"), sessionId: z.string() });
 
 // #248: moving a session to another Chrome profile (multi-profile MP3a). Behind BROWSER_SWITCH_FEATURE.
@@ -273,7 +285,7 @@ export const AgentReleaseSchema = z.object({
 export type AgentRelease = z.infer<typeof AgentReleaseSchema>;
 
 export const ExtToBridgeSchema = z.discriminatedUnion("type", [HelloSchema, PingSchema, EventSchema, ResultEnvelopeSchema, FilesResolveSchema, AgentsListSchema, AgentSendSchema, AgentGrantedSchema, AgentHistorySchema, AgentWatchSchema, AgentUnwatchSchema, TasksListSchema, TasksLabelSchema, RecordingStartSchema, RecordingStepSchema, RecordingStopSchema, RecordingListSchema, RecordingGetSchema, RecordingFrameSchema, RecordingDeleteSchema, RecordingUploadSchema, RecordingMotionSchema, RecordingMotionChunkSchema, SessionRenameSchema, GmailSetSchema, BrowserUpdateSchema, BrowsersSetDefaultSchema, LiveSetSchema, LiveFrameSchema, LiveStepSchema, LiveStatusSchema, ExtensionReloadAckSchema, BrowserSwitchAnswerSchema]);
-export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, ExtensionReloadSchema, BrowserSwitchAskSchema, SessionReleaseSchema]);
+export const BridgeToExtSchema = z.discriminatedUnion("type", [WelcomeSchema, PongSchema, CommandSchema, CommandCancelSchema, SessionClosedSchema, BridgeErrorSchema, FilesResolvedSchema, AgentsListedSchema, AgentSentSchema, AgentStatusSchema, AgentGrantSchema, AgentReleaseSchema, AgentHistoryResultSchema, AgentEntriesSchema, TasksListedSchema, TasksLabeledSchema, TasksChangedSchema, RecordingConfigSchema, RecordingCloseSchema, RecordingListedSchema, RecordingGotSchema, RecordingFramedSchema, RecordingDeletedSchema, RecordingUploadedSchema, RecordingMotionCappedSchema, RecordingMotionChunkedSchema, SessionRenamedSchema, SessionNamesSchema, GmailConfigSchema, BrowsersListSchema, BrowsersDefaultSetSchema, LiveConfigSchema, LiveSubscribeSchema, LiveUnsubscribeSchema, ExtensionReloadSchema, BrowserSwitchAskSchema, SessionReleaseSchema]);
 
 export type ToolErrorWire = z.infer<typeof ToolErrorSchema>;
 
@@ -300,6 +312,7 @@ export type BridgeToExt =
   | Welcome
   | z.infer<typeof PongSchema>
   | Command
+  | CommandCancel
   | z.infer<typeof SessionClosedSchema>
   | z.infer<typeof BridgeErrorSchema>
   | FilesResolved

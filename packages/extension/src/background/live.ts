@@ -22,7 +22,7 @@ export interface LiveDeps {
   /** bridge.send; false when the bridge is not connected. */
   send(msg: unknown): boolean;
   /** The bridge's live.config. */
-  config(): { enabled: boolean; fps: number; allowGmail: boolean };
+  config(): { enabled: boolean; fps: number; allowGmail: boolean; unmasked?: boolean };
   /** The extension's own "Allow agents in Gmail". */
   gmailAllowed(): Promise<boolean>;
   /** The tab a session's live view shows now, if it has one. */
@@ -33,7 +33,8 @@ export interface LiveDeps {
   lite(tabId: number, url: string): Promise<boolean>;
   /** A command of the session is running, or a dialog is open on the tab: skip this tick. */
   busy(sessionId: string, tabId: number): boolean;
-  capture(tabId: number, url: string, formats: LiveFormat[]): Promise<LiveCaptureResult>;
+  /** `unmasked`: the owner turned on live.unmasked; no masks, so nothing can fail to mask. */
+  capture(tabId: number, url: string, formats: LiveFormat[], opts?: { unmasked?: boolean }): Promise<LiveCaptureResult>;
   placeholder(reason: NotRecordedReason, format: LiveFormat): Promise<LiveImage>;
   now(): number;
   setInterval(fn: () => void, ms: number): unknown;
@@ -101,7 +102,7 @@ export function createLiveCapture(deps: LiveDeps) {
     captures++;
     const t0 = deps.now();
     try {
-      const shot = await deps.capture(tabId, info.url, formats);
+      const shot = await deps.capture(tabId, info.url, formats, { unmasked: deps.config().unmasked === true });
       times.push(deps.now() - t0);
       if (times.length > SAMPLES) times.shift();
       if ("notRecorded" in shot) return { kind: "status", state: "placeholder", reason: "mask-failed" };

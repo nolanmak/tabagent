@@ -22,6 +22,8 @@ import { authCli } from "./auth/cli-entry";
 import { captchaCli } from "./captcha/cli-entry";
 import { watchCommand } from "./watch/command";
 import { extensionCommand } from "./extensionCli";
+import { detailsCommand } from "./details";
+import { createInterface } from "node:readline/promises";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
@@ -359,6 +361,16 @@ switch (cmd) {
     const cfg = portOf(f);
     if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
     print(await extensionCommand(pos, f, (path, method, body) => api(cfg.port, cfg.secret, path, method, body)));
+    break;
+  }
+  case "details": {
+    // `details setup` asks questions only on a real terminal; piped or scripted runs use `details set`.
+    const rl = process.stdin.isTTY ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
+    try {
+      print(await detailsCommand(pos, f, { ask: rl ? (q) => rl.question(q) : undefined }));
+    } finally {
+      rl?.close();
+    }
     break;
   }
   case "skill":
