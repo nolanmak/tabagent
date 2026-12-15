@@ -32,3 +32,9 @@ export const BADGE: Record<BadgeState, { text: string; color: string; title: str
   yolo: { text: "YOLO", color: "#db2777", title: "TabAgent: YOLO mode is on: agents can use every site without asking (turn it off in the side panel)" },
   paused: { text: "⏸", color: "#dc2626", title: "TabAgent: stopped by the kill switch (Resume in the side panel)" },
 };
+
+/** #123: one pending approval keeps "!" (#14); more than one shows how many are waiting. */
+export function badgeText(st: BadgeState, pendingPrompts: number): string {
+  if (st !== "approval" || pendingPrompts <= 1) return BADGE[st].text;
+  return pendingPrompts > 99 ? "99+" : String(pendingPrompts);
+}

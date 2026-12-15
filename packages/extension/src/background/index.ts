@@ -7,7 +7,7 @@ import { AgentGrantSchema, AgentReleaseSchema, AGENTS_FEATURE, APPROVALS_FEATURE
 import { grantTab, releaseGrantedTab } from "./agentGrant";
 import { authTaint, credentialGuard } from "./authTaint";
 import { authTaintReady } from "./authTaintStore";
-import { badgeState, BADGE } from "./badge";
+import { badgeState, badgeText, BADGE } from "./badge";
 import { createBridgeClient, type Status, type WsLike } from "./bridgeClient";
 import { createExtensionReload } from "./extensionReload";
 import { createBrowserIdentity } from "./browserIdentity";
@@ -663,11 +663,15 @@ let lastBadge = "";
 async function refreshBadge() {
   const yolo = await getSettings().then((s) => !!s.yolo, () => false);
   const recording = listSessions().some((s) => recordingFor(s.id).on);
-  const st = badgeState({ connected: bridge.connected(), paused: await isPaused().catch(() => false), pendingPrompts: prompts.size, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
-  if (st === lastBadge) return;
-  lastBadge = st;
+  const paused = await isPaused().catch(() => false);
+  const pendingPrompts = prompts.size;
+  const st = badgeState({ connected: bridge.connected(), paused, pendingPrompts, inflight: router?.inflightCount?.() ?? 0, yolo, recording });
   const b = BADGE[st];
-  chrome.action.setBadgeText({ text: b.text }).catch(() => {});
+  const text = badgeText(st, pendingPrompts);
+  const key = `${st}:${text}`;
+  if (key === lastBadge) return;
+  lastBadge = key;
+  chrome.action.setBadgeText({ text }).catch(() => {});
   chrome.action.setBadgeBackgroundColor({ color: b.color }).catch(() => {});
   chrome.action.setTitle({ title: b.title }).catch(() => {});
 }
