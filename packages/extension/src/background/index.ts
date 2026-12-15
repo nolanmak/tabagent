@@ -195,7 +195,7 @@ function onBridgeMessage(msg: any) {
       // #218 LV4: the bridge's live.* (only the user sets them).
       const r = LiveConfigSchema.safeParse(msg);
       if (r.success) {
-        liveConfig = { enabled: r.data.enabled, fps: r.data.fps, allowGmail: r.data.allowGmail };
+        liveConfig = { enabled: r.data.enabled, fps: r.data.fps, allowGmail: r.data.allowGmail, unmasked: r.data.unmasked };
         liveCapture.configChanged();
         broadcast({ type: "settings" });
       }
@@ -564,7 +564,7 @@ onSessionEnd((id) => {
 // sends frames, steps and status back over the paired socket. Off unless the user turned it on in the bridge
 // config or the panel; with no viewer nothing is captured.
 // ---------------------------------------------------------------------------
-let liveConfig: { enabled: boolean; fps: number; allowGmail: boolean } = { enabled: false, fps: LIVE_LIMITS.fpsDefault, allowGmail: false };
+let liveConfig: { enabled: boolean; fps: number; allowGmail: boolean; unmasked: boolean } = { enabled: false, fps: LIVE_LIMITS.fpsDefault, allowGmail: false, unmasked: false };
 /** The tab each session last acted on (its live view shows that one). */
 const liveLastTab = new Map<string, number>();
 /** Commands running per session (live capture waits for them). */

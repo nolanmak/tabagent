@@ -14,8 +14,8 @@ function setup(over: Partial<LiveDeps> = {}, page: { url: string; title: string 
   const sent: any[] = [];
   const intervals: { fn: () => void; ms: number; cleared: boolean }[] = [];
   let shot: () => Promise<LiveCaptureResult> = async () => ({ frames: { jpeg: { data: "MASKED", w: 4, h: 3 } }, masks: 2, url: page.url });
-  const captures: { tabId: number; url: string; formats: LiveFormat[] }[] = [];
-  let cfg = { enabled: true, fps: 2, allowGmail: false };
+  const captures: { tabId: number; url: string; formats: LiveFormat[]; opts?: { unmasked?: boolean } }[] = [];
+  let cfg = { enabled: true, fps: 2, allowGmail: false, unmasked: false };
   let gmail = false;
   let busy = false;
   let tab: number | undefined = 7;
@@ -29,8 +29,8 @@ function setup(over: Partial<LiveDeps> = {}, page: { url: string; title: string 
     denylist: async () => ["bank.test"],
     lite: async () => false,
     busy: () => busy,
-    capture: async (tabId, url, formats) => {
-      captures.push({ tabId, url, formats });
+    capture: async (tabId, url, formats, opts) => {
+      captures.push({ tabId, url, formats, opts });
       return shot();
     },
     placeholder: async (reason: NotRecordedReason, format: LiveFormat) => ({ data: `PH-${reason}-${format}`, w: 640, h: 400 }),
@@ -78,7 +78,7 @@ describe("live capture loop", () => {
     await flush();
     await flush();
     expect(s.intervals[0].ms).toBe(500);
-    expect(s.captures).toEqual([{ tabId: 7, url: s.page.url, formats: ["jpeg"] }]);
+    expect(s.captures).toEqual([{ tabId: 7, url: s.page.url, formats: ["jpeg"], opts: { unmasked: false } }]);
     expect(s.sent.map((m) => m.type)).toEqual(["live.status", "live.frame"]);
     expect(s.sent[0]).toEqual({ type: "live.status", sessionId: SID, state: "live" });
     expect(s.sent[1]).toMatchObject({ type: "live.frame", sessionId: SID, tabId: 7, origin: "https://shop.test", path: "/orders/…", title: "Your orders", format: "jpeg", data: "MASKED", w: 4, h: 3 });
@@ -142,6 +142,17 @@ describe("live capture loop", () => {
       await flush();
       await flush();
       expect(s.live.stats().captures).toBe(shown ? 1 : 0);
+    }
+  });
+
+  it("live.unmasked asks capture for an unmasked frame; off (the default) asks for a masked one", async () => {
+    for (const unmasked of [false, true]) {
+      const s = setup();
+      s.setCfg({ unmasked });
+      s.live.subscribe(sub());
+      await flush();
+      await flush();
+      expect(s.captures[0].opts?.unmasked === true).toBe(unmasked);
     }
   });
 
