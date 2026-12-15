@@ -344,13 +344,22 @@ switch (cmd) {
     break;
   case "approve": {
     // #108: the bridge runs Touch ID itself; refuse up front off macOS, before talking to the bridge.
-    if (process.platform !== "darwin") {
+    // Stage 0a: listing and revoking paired phones need no presence and work everywhere.
+    if (process.platform !== "darwin" && !f["list-phones"] && f["revoke-phone"] === undefined) {
       print(await approveCommand(pos, f, { platform: process.platform, api: async () => ({}) }));
       break;
     }
     const cfg = portOf(f);
     if (!(await health(cfg.port))) die("Bridge is not running. Start it with `tabagent serve`.");
-    print(await approveCommand(pos, f, { platform: process.platform, api: (path, method, body) => api(cfg.port, cfg.secret, path, method, body) }));
+    print(
+      await approveCommand(pos, f, {
+        platform: process.platform,
+        api: (path, method, body) => api(cfg.port, cfg.secret, path, method, body),
+        say: (l) => console.log(l),
+        // Stage 0a: the pairing is confirmed by typing at this terminal; a pipe cannot answer.
+        ask: process.stdin.isTTY ? askLine : undefined,
+      }),
+    );
     break;
   }
   case "watch":
@@ -401,4 +410,15 @@ switch (cmd) {
     break;
   default:
     await cmdTool(cmd, rest);
+}
+
+/** One line from the terminal (stage 0a pairing confirmation). */
+async function askLine(question: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await rl.question(question)).trim();
+  } finally {
+    rl.close();
+  }
 }

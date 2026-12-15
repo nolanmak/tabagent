@@ -26,11 +26,13 @@ describe("#108 approvals wire", () => {
     const m = { type: "prompt.answer", id: "a", promptId: "p1", answer: "once", channel: "phone" };
     expect(PromptAnswerSchema.safeParse(m).success).toBe(true);
     expect(PromptAnswerSchema.safeParse({ ...m, channel: "cli-presence" }).success).toBe(true);
+    expect(PromptAnswerSchema.safeParse({ ...m, channel: "passkey" }).success).toBe(true);
     expect(PromptAnswerSchema.safeParse({ ...m, channel: "panel" }).success).toBe(false);
   });
   it("results carry an outcome", () => {
     expect(PromptAnswerResultSchema.safeParse({ type: "prompt.answer.result", id: "a", ok: false, outcome: "already_answered", by: "panel" }).success).toBe(true);
     expect(PromptAnswerResultSchema.safeParse({ type: "prompt.answer.result", id: "a", ok: false, outcome: "maybe" }).success).toBe(false);
+    expect(PromptAnswerResultSchema.safeParse({ type: "prompt.answer.result", id: "a", ok: false, outcome: "already_answered", by: "passkey" }).success).toBe(true);
   });
   it("labels answers like the panel", () => {
     expect(answerLabel("once")).toBe("Allow once");

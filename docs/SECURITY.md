@@ -117,7 +117,7 @@ is no flag, environment variable, config key or token that skips it.
   answer wins. A second answer from any channel gets "already answered" and changes nothing. An answer
   at or after the 120 s expiry never executes, even if the timeout has not fired yet. An answer the
   prompt does not offer (for example "Always" on a policy change) is refused. The `decision` audit
-  event records the channel: `panel`, `cli-presence` or `phone`.
+  event records the channel: `panel`, `cli-presence`, `phone` or `passkey` (a paired phone, below).
 - **`tabagent approve` (macOS).** The bridge runs the presence check itself, not the CLI. For each
   answer it issues a single-use challenge bound to that prompt id and answer, valid for 90 s, with a
   fresh random 256-bit key. A small Swift helper, compiled once with `swiftc` into `~/.tabagent/bin`,
@@ -163,6 +163,72 @@ The key and MAC only bind a successful evaluation to one challenge inside the br
 - *A dialog you did not start.* If an agent runs `tabagent approve 1 always`, the dialog still shows
   what is being approved. Read it before you touch the sensor.
 - *A leaked phone link.* Anyone on your tailnet with an unclaimed link can answer prompts until it ends.
+
+### Approvals from a paired phone (opt-in, stage 0a)
+
+A paired phone answers prompts with a passkey, so the owner can approve with nobody at the machine (for
+example a headless Mac mini). The rule stays the same as above: **only proof that you are there
+approves**, here a passkey signature made after the phone's own Face ID or passcode.
+
+- **Pairing is gated at the machine.** `tabagent approve --pair-phone --name <phone>` runs the presence
+  check (purpose `pair-phone`: Touch ID or the login password, which also works over remote desktop).
+  Only then does the bridge hand out a one-time `https://<approvals.publicName>/pair/<ticket>` URL: a
+  256-bit ticket, valid 10 minutes. On a machine without a presence provider (Linux) pairing is refused;
+  a side-panel "Pair a phone" button (stage 0b) is not built yet. The passkey must be a platform credential
+  with user verification.
+- **Pairing is confirmed at the machine.** Attestation is `none`, so a script that gets hold of the URL
+  (it often travels to the phone through iMessage or Discord, which agents can read) could register a
+  software key without any phone. So the first device to finish wins the ticket and every later finisher is
+  refused, but nothing is stored yet. The command waits at the machine and shows a 6-digit code derived
+  from the ticket and the new credential id. The phone page shows the same code and "waiting for
+  confirmation at the machine". The phone is stored only after the owner types `y` in that terminal (stdin
+  must be a terminal, not a pipe) within 2 minutes. Anything else, or no answer, stores nothing. If a
+  script finished first, the owner's phone is refused and shows no matching code, so the owner answers no.
+  The command prints whether the stored passkey is synced (`backupEligible`).
+- **Serving.** The page has its own listener on `127.0.0.1:47617`, open only while a phone is paired or a
+  pairing URL is live. `tailscale serve` publishes it over HTTPS on the machine's tailnet name, which is
+  also the passkey RP ID; requests with any other `Host` get 403. API routes need `x-tabagent-approve: 1`,
+  and POSTs need `Origin: https://<name>`. The listener serves no `/v1`, `/mcp`, `/ext` or phone-link
+  route and takes no bearer token. If the tailnet name changes, the stored passkeys no longer match and
+  each phone must pair again.
+- **Login challenges cost nothing to ask for.** `POST /approve/login/options` needs no session, so its
+  challenge is stateless: an HMAC (key in bridge memory) over the purpose, the expiry and random bytes.
+  Only a login that verified is remembered, until its 60-second challenge expires, so the assertion cannot
+  be replayed. Answer and stop nonces need a session and live in their own pools, which login traffic never
+  touches. Every challenge carries its own expiry under the MAC, so expired ones are dropped at once.
+- **Each answer is its own signature.** A login assertion gives a 5-minute `HttpOnly; Secure;
+  SameSite=Strict` session that can only list prompts and ask for nonces. To answer, the page asks for a
+  nonce bound to `(promptId, answer)`, valid `min(60 s, time left on the prompt)`, and the phone signs it
+  with user verification. `submit()` uses the nonce up first and then checks the signature against the
+  stored key, the UV flag, the RP ID hash, the origin and the sign count, so one nonce is worth one attempt
+  and cannot approve another prompt or another answer. The answer goes to the extension on channel
+  `passkey`, through the same first-answer-wins queue. A late answer gets `expired`, a repeat gets
+  `already answered`.
+- **Sign count.** A counter that goes up is stored; a counter at or below the stored value is refused as a
+  possible cloned key. Apple passkeys always report 0, and 0 after 0 is accepted (WebAuthn §6.1.1): for
+  those keys the single-use nonce is what stops a replay.
+- **Stop TabAgent.** The page's Stop button runs the kill switch (every connected browser), behind its own
+  nonce and assertion. A page session alone cannot stop or answer anything.
+- **Revoke.** `tabagent approve --revoke-phone <name>` removes the phone from config.json. Phones are
+  re-read on every check, so its outstanding nonces fail and its sessions end at once. A long-lived copy of
+  the config in the running bridge never writes an old phone list back.
+- **Notifications.** With `approvals.notify` (an https Discord webhook) the bridge posts once per new
+  prompt while a phone is paired: `TabAgent on <machineLabel>: <tool> on <origin>. <N>s left.
+  https://<name>/approve`, with mentions off. The URL is the same for every prompt and approves nothing.
+  The post never carries a token, cookie, nonce, pairing URL or phone link, so an agent that points the
+  webhook at itself learns only what is pending. A failed post is written to the audit log.
+- **Audit.** `approval.phone.pair` / `.paired` / `.revoke`, `approval.passkey` (login and failed checks,
+  with the reason), `approval.answer` (channel `passkey`, the phone's name and the first 8 characters of
+  its credential id), `approval.stop`, `approval.notify` and `approval.page`. None records a ticket, nonce,
+  cookie, signature or the webhook URL.
+
+**Synced passkeys are accepted.** A passkey in iCloud Keychain can approve from any of the owner's Apple
+devices that holds it, after that device's own biometric or passcode. `backupEligible` is recorded for
+each phone (`--list-phones` shows it) so this can be tightened later.
+
+**What it does not protect against.** `approvals.phones` lives in `config.json`. A local process running as
+you can add its own public key there, the same class of risk as the bridge secret in that file (D3). An
+agent that only holds a REST token, or that reaches the machine only through `tabagent config`, cannot.
 
 ### Session recording (opt-in, #171)
 
