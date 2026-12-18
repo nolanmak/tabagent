@@ -100,23 +100,31 @@ Off by default. Turn it on in the bridge, then give your agent the `auth` profil
 tabagent captcha enable                    # CapSolver, the default; asks for the API key
 tabagent captcha enable 2captcha           # or 2Captcha
 tabagent captcha enable vision --base-url https://api.openai.com/v1 --model <vision model>
-tabagent captcha enable capsolver --fallback vision   # try CapSolver, then the vision model
+tabagent captcha enable capsolver --fallback vision   # CapSolver, then vision (set vision up first)
 tabagent captcha status --check            # order, key sources and balances
-tabagent captcha disable                   # off again; removes the saved keys
+tabagent captcha disable                   # removes the saved order and keys
 ```
 
-`captcha.solve` works on hCaptcha, reCAPTCHA and Turnstile. TabAgent clicks the checkbox itself, and
-only when the widget still wants a challenge does it call a solver, in the order you set:
+`disable` removes `~/.tabagent/captcha.json`. A `CAPSOLVER_API_KEY` or `TABAGENT_CAPTCHA_KEY` in the
+bridge's environment still turns CapSolver on by itself, so unset it too; `tabagent captcha status`
+shows whether solving is on.
 
-- **CapSolver / 2Captcha** get the widget's site key and the page URL (no cookies, no page content)
-  and return a response token, which TabAgent puts into the page.
+`captcha.solve` works on hCaptcha, reCAPTCHA and Turnstile. Where the widget has a checkbox, TabAgent
+clicks it first and calls a solver only if a challenge remains; an invisible widget has none, so it
+goes straight to a solver. Solvers are tried in the order you set:
+
+- **CapSolver / 2Captcha** get the widget's site key, the page URL and the widget's own settings
+  (its `action` and, for Turnstile, `cdata` values), with no cookies and no page content. They
+  return a response token, which TabAgent puts into the page.
 - **vision** sends a screenshot of the challenge and its instruction to the model endpoint you
   configured (a local one works); TabAgent taps the tiles the model picks.
 
 The API key is read from a hidden prompt, stdin or the environment (`CAPSOLVER_API_KEY`,
 `TWOCAPTCHA_API_KEY`, `TABAGENT_VISION_KEY`), never from a flag. Saved keys live in
 `~/.tabagent/captcha.json` (mode 0600) and never reach the agent or the extension, and the tool
-never returns the token. Solves are capped at 30 an hour (`tabagent captcha enable --max-per-hour N`).
+never returns the token. Solver calls (token requests and vision rounds, failed ones included) are
+limited to 30 an hour (`tabagent captcha enable --max-per-hour N`). The count is kept in memory and
+starts again when the bridge restarts, so it is a brake, not a spending cap.
 
 By default an agent has to call `captcha.solve`. With `tabagent token auto-captcha <name> on`, that
 token's `act.click` and `form.submit` solve a CAPTCHA that blocks them. If a solve fails the agent
