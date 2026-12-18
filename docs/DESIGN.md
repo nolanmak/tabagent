@@ -30,7 +30,8 @@ their current state.
 
 - Headless/cloud browsers (use Playwright for that). Firefox/Safari.
 - A built-in LLM. TabAgent has no model and interprets nothing (D21).
-- CAPTCHA solving or bot-detection evasion.
+- Bot-detection evasion. CAPTCHA solving was a v1 non-goal too; it shipped later as the opt-in
+  `captcha.solve` ([#63](https://github.com/nolanmak/tabagent/pull/63)).
 - Native Messaging transport and an extension-started daemon. *Trigger: a user
   whose machine blocks loopback WebSocket.*
 - Offscreen-document keepalive. *Trigger: the heartbeat e2e test goes red on a

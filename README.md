@@ -6,8 +6,8 @@
 **Let any AI agent drive your real Chrome.** TabAgent is an open-source Chrome extension plus a
 small local bridge that exposes your browser to Claude Code, Codex, Cursor, and any MCP or HTTP
 client. Agents can navigate, read pages, pull structured data, fill forms, upload and download
-files, inspect network and console activity, and get through sign-in and 2FA. They do it with
-your existing sign-ins, under permissions you control.
+files, inspect network and console activity, and get through sign-in, 2FA and CAPTCHAs. They do it
+with your existing sign-ins, under permissions you control.
 
 > Status: **pre-alpha**, not yet published. See [docs/DESIGN.md](docs/DESIGN.md) and the
 > [roadmap](https://github.com/nolanmak/tabagent/issues).
@@ -18,8 +18,13 @@ your existing sign-ins, under permissions you control.
 - **Your real browser**: works in your everyday profile, where you are already logged in.
 - **Sign-in and 2FA**: agents can log in with your password manager (1Password, Bitwarden, or
   Chrome's own autofill) and enter one-time codes from an authenticator, Gmail or SMS on macOS.
-  Passwords and codes go straight into the page and never reach the agent; passkeys, CAPTCHAs and
+  Passwords and codes go straight into the page and never reach the agent; passkeys, ID checks and
   phone approvals are handed to you. See the `auth` tools in [docs/tools.md](docs/tools.md).
+- **CAPTCHA solving**: `captcha.solve` gets an agent past hCaptcha, reCAPTCHA and Turnstile. It
+  clicks the checkbox first, and asks a solver only if a challenge remains: CapSolver or 2Captcha
+  (paid per solve), or a vision model at any OpenAI-compatible endpoint. It is off until you run
+  `tabagent captcha enable`; keys stay in the bridge and the agent never sees the token. See
+  [CAPTCHA solving](#captcha-solving).
 - **Files both ways**: `act.upload` attaches local files; `downloads.start` saves a link, or the
   document a tab shows (such as a PDF open in Chrome's viewer), with your sign-in. Each start asks
   you first unless YOLO mode is on; the URL check, denylist, site policies and audit log apply either way.
@@ -86,6 +91,38 @@ before this get a one-time "Name this profile by its Google account email?" prom
 The default `core` profile keeps the tool list small (17 tools, file upload included). Add more with
 `npx -y @nolmak/tabagent mcp --profile forms,data` (`forms`, `data`, `dev`, `full`, `auth`). Sign-in tools live in `auth`. Shell-only agents can
 use `tabagent <tool> --json '{…}'`.
+
+### CAPTCHA solving
+
+Off by default. Turn it on in the bridge, then give your agent the `auth` profile:
+
+```bash
+tabagent captcha enable                    # CapSolver, the default; asks for the API key
+tabagent captcha enable 2captcha           # or 2Captcha
+tabagent captcha enable vision --base-url https://api.openai.com/v1 --model <vision model>
+tabagent captcha enable capsolver --fallback vision   # try CapSolver, then the vision model
+tabagent captcha status --check            # order, key sources and balances
+tabagent captcha disable                   # off again; removes the saved keys
+```
+
+`captcha.solve` works on hCaptcha, reCAPTCHA and Turnstile. TabAgent clicks the checkbox itself, and
+only when the widget still wants a challenge does it call a solver, in the order you set:
+
+- **CapSolver / 2Captcha** get the widget's site key and the page URL (no cookies, no page content)
+  and return a response token, which TabAgent puts into the page.
+- **vision** sends a screenshot of the challenge and its instruction to the model endpoint you
+  configured (a local one works); TabAgent taps the tiles the model picks.
+
+The API key is read from a hidden prompt, stdin or the environment (`CAPSOLVER_API_KEY`,
+`TWOCAPTCHA_API_KEY`, `TABAGENT_VISION_KEY`), never from a flag. Saved keys live in
+`~/.tabagent/captcha.json` (mode 0600) and never reach the agent or the extension, and the tool
+never returns the token. Solves are capped at 30 an hour (`tabagent captcha enable --max-per-hour N`).
+
+By default an agent has to call `captcha.solve`. With `tabagent token auto-captcha <name> on`, that
+token's `act.click` and `form.submit` solve a CAPTCHA that blocks them. If a solve fails the agent
+gets `CAPTCHA_UNSOLVED` with a reason and hands the tab to you with `auth.handoff`. ID, selfie and
+passkey checks are never automated, and solving needs full (debugger) mode, so it is not available on
+[lite-mode](docs/lite-mode.md) sites.
 
 ### Instant delivery to Claude Code (experimental)
 
