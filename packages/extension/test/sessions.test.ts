@@ -212,3 +212,51 @@ describe("M6 hooks: private auth tabs and handoff", () => {
     expect(S.listHandoffs()).toEqual([]);
   });
 });
+
+describe("tabs a finished task leaves open", () => {
+  const open = (id: number) => fake.tabs.has(id);
+  async function taskWithTabs(n: number) {
+    const s = await S.getSession(meta("a"), "t1");
+    const ids: number[] = [];
+    for (let i = 0; i < n; i++) ids.push((await S.newTab(s, "about:blank", "t1")).id!);
+    return ids;
+  }
+
+  it("closes finished tabs and keeps one with an unsubmitted form", async () => {
+    const [done, form] = await taskWithTabs(2);
+    await S.noteFormInput(form);
+    expect(await S.finishTaskTabs("a", "t1", "finished")).toEqual({ closedTabs: 1, keptTabs: [form] });
+    expect([open(done), open(form)]).toEqual([false, true]);
+  });
+
+  it("closes the tab once the form was submitted or the page navigated", async () => {
+    const [form] = await taskWithTabs(1);
+    await S.noteFormInput(form);
+    await S.clearFormInput(form);
+    expect(await S.finishTaskTabs("a", "t1", "finished")).toEqual({ closedTabs: 1, keptTabs: [] });
+  });
+
+  it("keep leaves every tab of the task open; all closes even an unsubmitted form", async () => {
+    const kept = await taskWithTabs(2);
+    expect(await S.finishTaskTabs("a", "t1", "keep")).toEqual({ closedTabs: 0, keptTabs: kept });
+    const s = await S.getSession(meta("a"), "t2");
+    const form = (await S.newTab(s, "about:blank", "t2")).id!;
+    await S.noteFormInput(form);
+    expect(await S.finishTaskTabs("a", "t2", "all")).toEqual({ closedTabs: 1, keptTabs: [] });
+    expect([...kept.map(open), open(form)]).toEqual([true, true, false]);
+  });
+
+  it("remembers unsubmitted input across a service-worker restart", async () => {
+    const [form] = await taskWithTabs(1);
+    await S.noteFormInput(form);
+    S.__resetForTests();
+    expect(await S.finishTaskTabs("a", "t1", "finished")).toEqual({ closedTabs: 0, keptTabs: [form] });
+  });
+
+  it("ignores input on a tab no session owns", async () => {
+    const u = fake.addUserTab("https://u.example/");
+    await S.noteFormInput(u.id!);
+    await S.clearFormInput(u.id!);
+    expect(await S.finishTaskTabs("a", "t1", "finished")).toEqual({ closedTabs: 0, keptTabs: [] });
+  });
+});

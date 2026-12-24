@@ -7,6 +7,7 @@ import { tracker } from "../downloads";
 import { authorize } from "../permissions";
 import { act, cdp, onTab, type Ctx } from "./ctx";
 import { canonicalUploadPaths, staticGate } from "./gates";
+import { noteFormInput } from "../sessions";
 
 type Handler = (c: Ctx) => Promise<unknown>;
 /** pagelib resolveFileInput after refs are minted (#230). */
@@ -36,6 +37,7 @@ export const fileHandlers: Record<string, Handler> = {
         const timeout = c.p.timeout ?? TIMEOUTS.action;
         // 1) extension gate (category e) before anything touches the disk
         await staticGate(c, t.url, "e", `upload ${paths.length} file(s): ${paths.map((p) => p.split(/[\\/]/).pop()).join(", ")}`, ["Sends local files to the site"]);
+        await noteFormInput(t.tabId);
         // 2) the target (#230): the file input itself, or the one associated with the ref (descendant,
         // label, the drop zone around it, the only one on the page); else a control that opens a chooser;
         // else a drop zone, which gets a real file drop.

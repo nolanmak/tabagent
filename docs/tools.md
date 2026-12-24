@@ -851,7 +851,7 @@ MCP name `task_start` · level none · profiles core · lite supported · handle
 
 ### task.end
 
-End the task and close tabs it opened. Set keepTabs to leave them open.
+End the task. Success closes its tabs except unsubmitted forms. keepTabs: true keeps all, false closes all.
 
 MCP name `task_end` · level none · profiles core · lite supported · handled by bridge
 
