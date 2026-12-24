@@ -27,23 +27,23 @@ export interface CapturePlan {
 export type Target = "viewport" | "full" | "ref";
 
 /** `box` is the element's box in top-level viewport coordinates (target=ref). */
-export function planCapture(target: Target, m: Metrics, box?: Box): CapturePlan {
+export function planCapture(target: Target, m: Metrics, box?: Box, maxHeight = MAX_CAPTURE_HEIGHT): CapturePlan {
   if (target === "ref") {
     if (!box) throw new Error("planCapture(ref) needs a box");
     const w = Math.max(1, Math.round(box.w));
     let h = Math.max(1, Math.round(box.h));
     let note: string | undefined;
-    if (h > MAX_CAPTURE_HEIGHT) {
-      note = `Element is ${h}px tall; the image is capped at ${MAX_CAPTURE_HEIGHT}px.`;
-      h = MAX_CAPTURE_HEIGHT;
+    if (h > maxHeight) {
+      note = `Element is ${h}px tall; the image is capped at ${maxHeight}px.`;
+      h = maxHeight;
     }
     return { clip: { x: box.x + m.viewport.pageX, y: box.y + m.viewport.pageY, width: w, height: h, scale: 1 }, captureBeyondViewport: true, width: w, height: h, ...(note ? { note } : {}) };
   }
   if (target === "full") {
     const w = Math.max(1, Math.ceil(m.content.w));
     const full = Math.max(1, Math.ceil(m.content.h));
-    const h = Math.min(full, MAX_CAPTURE_HEIGHT);
-    const note = full > MAX_CAPTURE_HEIGHT ? `Page is ${full}px tall; the image is capped at ${MAX_CAPTURE_HEIGHT}px. Scroll and take viewport screenshots for the rest.` : undefined;
+    const h = Math.min(full, maxHeight);
+    const note = full > maxHeight ? `Page is ${full}px tall; the image is capped at ${maxHeight}px. Scroll and take viewport screenshots for the rest.` : undefined;
     return { clip: { x: 0, y: 0, width: w, height: h, scale: 1 }, captureBeyondViewport: true, width: w, height: h, ...(note ? { note } : {}) };
   }
   return { captureBeyondViewport: false, width: Math.round(m.viewport.w), height: Math.round(m.viewport.h) };

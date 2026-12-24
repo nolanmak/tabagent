@@ -5,6 +5,12 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### `@nolmak/tabagent-core`
+
+- The code that reads and drives tabs is now a package of its own (`packages/core`), for other extensions to embed
+  under their own policy. Every action asks a required `guard`, and the page is held to what the guard saw.
+  TabAgent uses the same code; nothing about its tools changed.
+
 ### Approve prompts from a paired phone
 
 - `tabagent approve --pair-phone --name <phone>` (Touch ID or the login password first, macOS) prints a one-time

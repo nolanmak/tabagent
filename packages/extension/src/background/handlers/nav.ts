@@ -3,12 +3,12 @@ import { originOf, type TabAgentError } from "@tabagent/protocol";
 import { authTaint } from "../authTaint";
 import { driverFor } from "../driver";
 import { noteAction } from "../downloads";
-import { isCode, taErr } from "../errors";
+import { isCode, taErr } from "@nolmak/tabagent-core/taErr";
 import { requireSite } from "../permissions";
 import { baselines } from "../refstore";
 import { newTab, removeTab, resolveTab, type Session } from "../sessions";
 import { assertLiteSupport, assertNoDialog, levelOf, lockOpts, onTab, titleOf, withTabLock, type Ctx } from "../tabctx";
-import { describeWait, normalizeWait, pollUntil, urlMatcher } from "../wait";
+import { describeWait, normalizeWait, pollUntil, urlMatcher } from "@nolmak/tabagent-core/wait";
 
 type Handler = (c: Ctx) => Promise<unknown>;
 

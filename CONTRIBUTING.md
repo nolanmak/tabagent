@@ -4,7 +4,7 @@ TabAgent uses **npm workspaces and esbuild** (OT3). Node 20+ (CI uses 22).
 
 ```bash
 npm install
-npm run build          # packages/extension/dist, then packages/bridge/dist
+npm run build          # packages/core/dist, packages/extension/dist, then packages/bridge/dist
 ```
 
 Load `packages/extension/dist` as an unpacked extension (`chrome://extensions` → Developer mode →
@@ -19,7 +19,7 @@ build has a fixed extension ID; the Web Store build (`TABAGENT_STORE_BUILD=1`) d
 | `npm run typecheck` | `tsc --noEmit` over packages, tests and e2e | typecheck |
 | `npm test` | Vitest unit tests (`packages/*/test`, `bench/test`, `scripts/test`) | |
 | `npm run test:coverage` | unit tests with coverage floors | unit |
-| `npm run build` | extension then bridge | build |
+| `npm run build` | core, extension, then bridge | build |
 | `npm run test:release` | tests against the build: `--version`, MV3 manifest, permission justifications, example configs, `npm pack` install | build |
 | `npm run e2e` | Playwright with the real extension, bridge and an MCP client | e2e |
 | `npm run security` | phishing and prompt-injection fixtures against the real extension ([security/](security/README.md)) | security-suite |
@@ -60,6 +60,13 @@ category, `pageContent`, profiles, `lite`, `handledBy`), an extension handler, a
 a fixture page, and `npm run docs:gen`. The registry drives the MCP list, REST routes and CLI. If it
 pushes the `core` or `full` profile over budget, `npm run tool-budget` fails. A new Chrome
 permission must be justified in [docs/store/permissions.md](docs/store/permissions.md).
+
+## Changing the core package
+
+`packages/core` is shared: TabAgent bundles it from source, and other extensions install it. Keep TabAgent's
+settings, permissions and tool names out of it, and pass in what it needs. A new method on `createBrowser()`
+must be added to the list in `packages/core/test/browser.test.ts`, which then checks that it asks the guard
+before it touches a page. `e2e/core-package.spec.ts` runs the built package in an extension of its own.
 
 ## Trying an extension change in your own Chrome
 

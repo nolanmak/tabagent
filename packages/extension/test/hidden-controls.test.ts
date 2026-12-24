@@ -4,8 +4,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { submitInfo } from "../src/pagelib/forms";
-import { findNodes, hiddenReason } from "../src/pagelib/index";
+import { submitInfo } from "@nolmak/tabagent-core/page/forms";
+import { findNodes, hiddenReason } from "@nolmak/tabagent-core/page/index";
 
 const FIX = join(__dirname, "../../../e2e/fixtures");
 /** happy-dom has no UA stylesheet: give [hidden] its display:none like Chrome does. */

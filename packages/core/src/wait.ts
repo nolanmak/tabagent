@@ -1,5 +1,5 @@
 // #26 nav.wait + page.find helpers (pure).
-import { taErr } from "./errors";
+import { taErr } from "./taErr";
 
 export const NAV_WAIT_DEFAULT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 120_000;
@@ -114,6 +114,8 @@ export interface FindSpec {
   value: string;
   name?: string;
   root?: string;
+  /** Most matches returned (default FIND_LIMIT). */
+  limit?: number;
 }
 
 /** Accepts the D-spec shape `{by, value, name?, root?}` and the spike's `{text|role|label|css|xpath, name}`. */

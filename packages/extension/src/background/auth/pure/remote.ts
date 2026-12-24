@@ -11,7 +11,7 @@
 //   - agent commands on the tab still get TAB_BUSY (sessions.ts), and the session is detached when the
 //     handoff ends, so the agent's next command attaches fresh.
 import { HandoffInputSchema, TabAgentError, type HandoffInput } from "@tabagent/protocol";
-import { keyDef } from "../../keys";
+import { keyDef } from "@nolmak/tabagent-core/keys";
 
 export const REMOTE_CDP_METHODS: ReadonlySet<string> = new Set([
   "Input.dispatchMouseEvent",

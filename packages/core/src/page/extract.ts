@@ -1,6 +1,6 @@
 // pagelib extraction (#10, D33): tables, links, schema, markdown, text, next
-// control, web storage. Runs in the page's isolated world; unit-tested with happy-dom.
-import { deepQueryAll, isDisabled, isVisible, lc, matchText, nameOf, norm, textOf, type El, type Ret } from "./index";
+// control. Runs in the page's isolated world; unit-tested with happy-dom.
+import { deepQueryAll, isDisabled, lc, matchText, nameOf, norm, textOf, type El, type Ret } from "./index";
 
 export const MAX_TEXT = 20000;
 export const TABLE_ROW_CAP = 1000;
@@ -95,8 +95,8 @@ function tablesIn(root: El | Document): El[] {
   return deepQueryAll(root as ParentNode, sel).filter((t) => !t.parentElement?.closest(sel));
 }
 
-export function extractTable(root: El | null, index?: number | null, cap?: number | null) {
-  cap ??= TABLE_ROW_CAP;
+/** The table at `index`, else the biggest one (first on a tie). */
+function pickTable(root: El | null, index?: number | null): { error: string } | { rows: Cell[][]; headRows: number; index: number; total: number } {
   const tables = tablesIn(root ?? document);
   if (!tables.length) return { error: "No tables found" };
   let pickIndex = 0;
@@ -113,7 +113,20 @@ export function extractTable(root: El | null, index?: number | null, cap?: numbe
       }
     });
   }
-  const g = grid(tables[pickIndex]);
+  return { ...grid(tables[pickIndex]), index: pickIndex, total: tables.length };
+}
+
+/** Every row of a table as plain cells, headings first, without empty rows. */
+export function tableRows(root: El | null): { rows: string[][] } | { error: string } {
+  const g = pickTable(root);
+  if ("error" in g) return g;
+  return { rows: g.rows.map((r) => Array.from(r, (c) => c?.text ?? "")).filter((r) => r.some(Boolean)) };
+}
+
+export function extractTable(root: El | null, index?: number | null, cap?: number | null) {
+  cap ??= TABLE_ROW_CAP;
+  const g = pickTable(root, index);
+  if ("error" in g) return g;
   let headerRow: Cell[] | null = null;
   let body = g.rows;
   if (g.headRows > 0) {
@@ -139,7 +152,7 @@ export function extractTable(root: El | null, index?: number | null, cap?: numbe
     headers.forEach((h, i) => (o[h] = r[i]?.text ?? ""));
     return o;
   });
-  return { headers, rows, count: rows.length, ...(truncated ? { truncated: true, totalRows: nonEmpty.length } : {}), tableIndex: pickIndex, totalTables: tables.length };
+  return { headers, rows, count: rows.length, ...(truncated ? { truncated: true, totalRows: nonEmpty.length } : {}), tableIndex: g.index, totalTables: g.total };
 }
 
 // ---------------------------------------------------------------------------
@@ -693,18 +706,4 @@ export function text(el: El | null, maxChars?: number | null) {
   const out = tidy(render(root, { depth: 0, plain: true, root }));
   const truncated = out.length > maxChars;
   return { text: truncated ? out.slice(0, maxChars) : out, ...(truncated ? { truncated: true, totalChars: out.length } : {}) };
-}
-
-// ---------------------------------------------------------------------------
-// Web storage (storage.get)
-// ---------------------------------------------------------------------------
-export function storage(_self: unknown, kind: "local" | "session") {
-  const s = kind === "session" ? sessionStorage : localStorage;
-  const entries: Record<string, string> = {};
-  for (let i = 0; i < s.length; i++) {
-    const k = s.key(i)!;
-    const v = s.getItem(k) ?? "";
-    entries[k] = v.length > 5000 ? v.slice(0, 5000) + "…" : v;
-  }
-  return { origin: location.origin, kind, entries, count: s.length };
 }

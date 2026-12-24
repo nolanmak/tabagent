@@ -1,7 +1,8 @@
 // Agent sessions (#5, D8-D10). Each session owns a labelled, coloured tab group.
-// A tab belongs to at most one session (D9); that map is the only tab lock.
+// A tab belongs to at most one session (D9); the core package keeps that map and the groups.
 // State is persisted in chrome.storage.session and restored after a worker restart (D11).
 import { TabAgentError, type SessionMeta } from "@tabagent/protocol";
+import { OwnedTabs, TabQueue, type GroupColor, type TabSession } from "@nolmak/tabagent-core/tabs";
 import { detachTab } from "./cdp";
 import { disposeDrivers } from "./driver";
 import { broadcast } from "./feed";
@@ -9,19 +10,11 @@ import { clearGrants, prompts } from "./permissions";
 import { getSettings } from "./settings";
 import { focusRefusal, sessionView, type SessionView } from "../pure/sessionsView";
 
-type GroupColor = "grey" | "blue" | "red" | "yellow" | "green" | "pink" | "purple" | "cyan" | "orange";
-
-export interface Session {
+export interface Session extends TabSession {
   meta: SessionMeta;
-  tabIds: number[];
-  /** Tabs adopted with tabs attach: ungrouped and left open on session end. */
-  attached: number[];
   /** Task that opened each agent-created tab, and the running task for newly adopted popups. */
   tabTasks?: Record<number, string>;
   activeTask?: string;
-  active?: number;
-  groupId?: number;
-  color: GroupColor;
   index: number;
   created: number;
   lastUsed: number;
@@ -29,10 +22,8 @@ export interface Session {
 
 export const COLORS: GroupColor[] = ["purple", "blue", "cyan", "green", "orange", "pink", "red", "yellow", "grey"];
 
-const sessions = new Map<string, Session>();
-const owner = new Map<number, string>();
-/** Tabs we are grouping right now: their groupId change is ours, not a user drag. */
-const grouping = new Set<number>();
+const tabs = new OwnedTabs<Session>({ idOf: (s) => s.meta.id, labelOf: (s) => s.meta.label, groupTitle: (s) => groupTitle(s.meta.label) });
+const { sessions, owner } = tabs;
 let nextIndex = 0;
 let restored: Promise<void> | null = null;
 
@@ -46,21 +37,8 @@ export function restoreSessions(): Promise<void> {
     }
     nextIndex = raw.nextIndex ?? 0;
     for (const s of raw.sessions ?? []) {
-      const live: number[] = [];
-      for (const id of s.tabIds) {
-        try {
-          await chrome.tabs.get(id);
-          live.push(id);
-        } catch {
-          /* closed while the worker was asleep */
-        }
-      }
-      s.tabIds = live;
-      s.attached = (s.attached ?? []).filter((t) => live.includes(t));
-      if (s.tabTasks) s.tabTasks = Object.fromEntries(Object.entries(s.tabTasks).filter(([id]) => live.includes(Number(id))));
-      if (s.active != null && !live.includes(s.active)) s.active = live[live.length - 1];
-      sessions.set(s.meta.id, s);
-      for (const id of live) owner.set(id, s.meta.id);
+      await tabs.restore(s);
+      if (s.tabTasks) s.tabTasks = Object.fromEntries(Object.entries(s.tabTasks).filter(([id]) => s.tabIds.includes(Number(id))));
     }
   })();
   return restored;
@@ -68,10 +46,8 @@ export function restoreSessions(): Promise<void> {
 
 /** Test hook: forget in-memory state (simulates a service-worker restart). */
 export function __resetForTests() {
-  sessions.clear();
-  owner.clear();
-  grouping.clear();
-  locks.clear();
+  tabs.clear();
+  queue.clear();
   privateTabs.clear();
   handoffs.clear();
   nextIndex = 0;
@@ -219,63 +195,16 @@ export function groupTitle(label: string) {
   return `🤖 ${label}`;
 }
 
-async function groupTab(s: Session, tabId: number) {
-  grouping.add(tabId);
-  try {
-    if (s.groupId != null) {
-      try {
-        await chrome.tabGroups.get(s.groupId);
-        await chrome.tabs.group({ groupId: s.groupId, tabIds: [tabId] });
-        return;
-      } catch {
-        s.groupId = undefined;
-      }
-    }
-    // Without windowId the group lands in the *focused* window, which fails when that is a popup
-    // (our prompt window) or DevTools.
-    const { windowId } = await chrome.tabs.get(tabId);
-    s.groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
-    await chrome.tabGroups.update(s.groupId, { title: groupTitle(s.meta.label), color: s.color, collapsed: false });
-  } catch {
-    /* windows without tab-group support (popups) */
-  } finally {
-    // events for our own grouping carry s.groupId once it is set, so the guard can end here
-    grouping.delete(tabId);
-  }
-}
-
 export async function addTab(s: Session, tabId: number, opts: { attached?: boolean; makeActive?: boolean; taskId?: string } = {}) {
   if (privateTabs.has(tabId)) throw new TabAgentError("PERMISSION_DENIED", `Tab ${tabId} is a private sign-in tab`);
-  const o = owner.get(tabId);
-  if (o && o !== s.meta.id) throw new TabAgentError("TAB_BUSY", `Tab ${tabId} belongs to another agent session (${sessions.get(o)?.meta.label ?? o})`);
-  if (!s.tabIds.includes(tabId)) {
-    s.tabIds.push(tabId);
-    if (opts.taskId && !opts.attached) (s.tabTasks ??= {})[tabId] = opts.taskId;
-  }
-  if (opts.attached && !s.attached.includes(tabId)) s.attached.push(tabId);
-  owner.set(tabId, s.meta.id);
-  if (opts.makeActive !== false) s.active = tabId;
-  await groupTab(s, tabId);
+  const added = tabs.claim(s, tabId, opts);
+  if (added && opts.taskId && !opts.attached) (s.tabTasks ??= {})[tabId] = opts.taskId;
+  await tabs.group(s, tabId);
   await persist();
 }
 
 export async function newTab(s: Session, url = "about:blank", taskId?: string): Promise<chrome.tabs.Tab> {
-  let windowId: number | undefined;
-  const ref = s.tabIds[s.tabIds.length - 1];
-  if (ref != null) {
-    try {
-      windowId = (await chrome.tabs.get(ref)).windowId;
-    } catch {
-      /* gone */
-    }
-  }
-  if (windowId == null) {
-    const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
-    windowId = (wins.find((w) => w.focused) ?? wins[0])?.id;
-    if (windowId == null) windowId = (await chrome.windows.create({ url: "about:blank", focused: false }))?.id;
-  }
-  // D10: never bring a tab or window to the front.
-  const tab = await chrome.tabs.create({ url, active: false, windowId });
+  const tab = await tabs.create(s, url);
   await addTab(s, tab.id!, { taskId });
   return tab;
 }
@@ -298,17 +227,10 @@ const handoffs = new Map<number, { info: HandoffInfo; resolve: (r: "done" | "can
 export async function markPrivateTab(tabId: number) {
   privateTabs.add(tabId);
   // never owned: drop it from any session without detaching (the auth flow may be driving it)
-  const sid = owner.get(tabId);
-  if (sid) {
-    owner.delete(tabId);
-    const s = sessions.get(sid);
-    if (s) {
-      s.tabIds = s.tabIds.filter((t) => t !== tabId);
-      s.attached = s.attached.filter((t) => t !== tabId);
-      if (s.tabTasks) delete s.tabTasks[tabId];
-      if (s.active === tabId) s.active = s.tabIds[s.tabIds.length - 1];
-      await persist();
-    }
+  const s = tabs.drop(tabId);
+  if (s) {
+    if (s.tabTasks) delete s.tabTasks[tabId];
+    await persist();
   }
 }
 export function unmarkPrivateTab(tabId: number) {
@@ -360,10 +282,8 @@ export async function resolveTab(s: Session, tabId?: number, create = false, tas
   await restoreSessions();
   if (tabId != null) {
     refusePrivateOrHandoff(tabId);
-    const o = owner.get(tabId);
-    if (o === s.meta.id) return tabId;
-    if (o) throw new TabAgentError("TAB_BUSY", `Tab ${tabId} belongs to another agent session (${sessions.get(o)?.meta.label ?? o})`);
-    throw new TabAgentError("NOT_FOUND", `Tab ${tabId} is not in this session`, "Use tabs action=attach to adopt a user tab (asks the user), or tabs action=new.");
+    tabs.assertOwned(s, tabId, "Use tabs action=attach to adopt a user tab (asks the user), or tabs action=new.");
+    return tabId;
   }
   if (s.active != null && s.tabIds.includes(s.active)) {
     refusePrivateOrHandoff(s.active);
@@ -393,17 +313,11 @@ export async function userActiveTab(): Promise<chrome.tabs.Tab | undefined> {
 }
 
 export async function removeTab(tabId: number) {
-  const o = owner.get(tabId);
-  owner.delete(tabId);
+  const s = tabs.drop(tabId);
   disposeDrivers(tabId);
   await detachTab(tabId);
-  if (!o) return;
-  const s = sessions.get(o);
   if (!s) return;
-  s.tabIds = s.tabIds.filter((t) => t !== tabId);
-  s.attached = s.attached.filter((t) => t !== tabId);
   if (s.tabTasks) delete s.tabTasks[tabId];
-  if (s.active === tabId) s.active = s.tabIds[s.tabIds.length - 1];
   await persist();
 }
 
@@ -490,20 +404,9 @@ export async function endAllSessions() {
 // ---------------------------------------------------------------------------
 // Serial queue: commands from one session to one tab run in arrival order (D9).
 // ---------------------------------------------------------------------------
-const locks = new Map<number, Promise<unknown>>();
-export async function serialize<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(tabId) ?? Promise.resolve();
-  let release!: () => void;
-  const mine = new Promise<void>((r) => (release = r));
-  const chain = prev.then(() => mine);
-  locks.set(tabId, chain);
-  await prev.catch(() => {});
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (locks.get(tabId) === chain) locks.delete(tabId);
-  }
+const queue = new TabQueue();
+export function serialize<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
+  return queue.run(tabId, fn);
 }
 
 // ---------------------------------------------------------------------------
@@ -514,9 +417,8 @@ export async function serialize<T>(tabId: number, fn: () => Promise<T>): Promise
 export async function adoptOpened(openerTabId: number | undefined, tabId: number | undefined) {
   if (openerTabId == null || tabId == null) return;
   await restoreSessions();
-  const sid = owner.get(openerTabId);
-  if (!sid || owner.has(tabId) || privateTabs.has(tabId) || privateTabs.has(openerTabId)) return;
-  const s = sessions.get(sid);
+  if (privateTabs.has(tabId) || privateTabs.has(openerTabId)) return;
+  const s = tabs.openerSession(openerTabId, tabId);
   if (!s) return;
   await addTab(s, tabId, { makeActive: false, taskId: s.activeTask });
 }
@@ -524,11 +426,7 @@ export async function adoptOpened(openerTabId: number | undefined, tabId: number
 /** The user dragged a tab out of the session's group: it leaves the session (D9). */
 export async function onGroupChanged(tabId: number, groupId: number) {
   await restoreSessions();
-  const sid = owner.get(tabId);
-  if (!sid || grouping.has(tabId)) return;
-  const s = sessions.get(sid);
-  if (!s || s.groupId == null || groupId === s.groupId) return;
-  await removeTab(tabId);
+  if (tabs.draggedOut(tabId, groupId)) await removeTab(tabId);
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
