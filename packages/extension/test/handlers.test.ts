@@ -5,7 +5,7 @@ import { TOOLS, TabAgentError } from "@tabagent/protocol";
 
 const state = vi.hoisted(() => ({ dialog: null as any, drv: null as any, sensitive: [] as any[], site: [] as any[], url: "http://x.test/a" }));
 
-vi.mock("../src/background/sessions", () => ({ resolveTab: async (_s: unknown, id?: number) => id ?? 1 }));
+vi.mock("../src/background/sessions", () => ({ resolveTab: async (_s: unknown, id?: number) => id ?? 1, noteFormInput: async () => {}, clearFormInput: async () => {} }));
 vi.mock("../src/background/permissions", () => ({
   requireSite: async (...a: unknown[]) => {
     state.site.push(a);

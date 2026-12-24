@@ -19,6 +19,8 @@ export interface Session {
   /** Task that opened each agent-created tab, and the running task for newly adopted popups. */
   tabTasks?: Record<number, string>;
   activeTask?: string;
+  /** Tabs where the agent entered text or files and has not submitted or left the page since. */
+  unsubmitted?: number[];
   active?: number;
   groupId?: number;
   color: GroupColor;
@@ -404,6 +406,7 @@ export async function removeTab(tabId: number) {
   s.attached = s.attached.filter((t) => t !== tabId);
   if (s.tabTasks) delete s.tabTasks[tabId];
   if (s.active === tabId) s.active = s.tabIds[s.tabIds.length - 1];
+  s.unsubmitted = s.unsubmitted?.filter((t) => t !== tabId);
   await persist();
 }
 
@@ -420,17 +423,48 @@ export async function releaseAttachedTab(sessionId: string, tabId: number): Prom
   return true;
 }
 
+/** The agent entered form input in this tab: closing it now would lose that work. */
+export async function noteFormInput(tabId: number) {
+  await restoreSessions();
+  const s = sessions.get(owner.get(tabId) ?? "");
+  if (!s || s.unsubmitted?.includes(tabId)) return;
+  (s.unsubmitted ??= []).push(tabId);
+  await persist();
+}
+
+/** The form was submitted, or the page it was on is gone. */
+export async function clearFormInput(tabId: number) {
+  await restoreSessions();
+  const s = sessions.get(owner.get(tabId) ?? "");
+  if (!s?.unsubmitted?.includes(tabId)) return;
+  s.unsubmitted = s.unsubmitted.filter((t) => t !== tabId);
+  await persist();
+}
+
+/**
+ * What task.end closes: `finished` spares tabs with an unsubmitted form, `keep` closes nothing,
+ * `all` closes unsubmitted forms too. Attached and handed-off tabs stay open in every mode.
+ */
+export type TaskTabsMode = "finished" | "keep" | "all";
+export interface TaskTabsResult {
+  closedTabs: number;
+  /** The task's tabs left open, so the agent can tell the user or close them. */
+  keptTabs: number[];
+}
+
 /** Release the task's tabs, closing only those the session still owns. */
-export async function finishTaskTabs(sessionId: string, taskId: string, keepTabs: boolean): Promise<number> {
+export async function finishTaskTabs(sessionId: string, taskId: string, mode: TaskTabsMode): Promise<TaskTabsResult> {
   await restoreSessions();
   const s = sessions.get(sessionId);
-  if (!s) return 0;
+  const keptTabs: number[] = [];
+  if (!s) return { closedTabs: 0, keptTabs };
   if (s.activeTask === taskId) s.activeTask = undefined;
   let closed = 0;
   try {
     for (const tabId of s.tabIds.slice()) {
       if (s.tabTasks?.[tabId] !== taskId) continue;
-      if (!keepTabs && owner.get(tabId) === sessionId && !s.attached.includes(tabId) && !inHandoff(tabId)) {
+      const close = mode === "all" || (mode === "finished" && !s.unsubmitted?.includes(tabId));
+      if (close && owner.get(tabId) === sessionId && !s.attached.includes(tabId) && !inHandoff(tabId)) {
         try {
           await chrome.tabs.remove(tabId);
           closed++;
@@ -439,13 +473,13 @@ export async function finishTaskTabs(sessionId: string, taskId: string, keepTabs
             throw new TabAgentError("INTERNAL", `Could not close tab ${tabId}`, "Retry task.end to close the remaining tabs.");
           }
         }
-      }
+      } else keptTabs.push(tabId);
       delete s.tabTasks[tabId];
     }
   } finally {
     await persist();
   }
-  return closed;
+  return { closedTabs: closed, keptTabs };
 }
 
 /** #171: told about every session that ends, whichever way (panel, session.end, the bridge). */
@@ -546,6 +580,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // while an agent tab is focused, which must never hand the user's tab to the agent.
 chrome.webNavigation?.onCreatedNavigationTarget?.addListener((d) => {
   adoptOpened(d.sourceTabId, d.tabId).catch(() => {});
+});
+
+// A new document in the main frame: whatever was typed into the old one was sent or dropped.
+chrome.webNavigation?.onCommitted?.addListener((d) => {
+  if (d.frameId === 0 && owner.has(d.tabId)) clearFormInput(d.tabId).catch(() => {});
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {

@@ -7,7 +7,8 @@ import { pollUntil } from "../wait";
 import { textSubmits } from "../../pure/sensitive";
 import { setCheckState } from "./check";
 import { autoCaptcha } from "../captcha/hook";
-import { blockersAfterSubmit, disabledSubmitError } from "./blockers";
+import { blockersAfterSubmit, disabledSubmitError, noteSubmitted } from "./blockers";
+import { noteFormInput } from "../sessions";
 
 type Handler = (c: Ctx) => Promise<unknown>;
 
@@ -80,7 +81,9 @@ export const actHandlers: Record<string, Handler> = {
       if (!r.dialog) await autoCaptcha(c, t, "after");
       return r;
     });
-    return submit ? blockersAfterSubmit(c, res, c.p.ref) : res;
+    if (!submit) return res;
+    await noteSubmitted(c, res, c.p.ref);
+    return blockersAfterSubmit(c, res, c.p.ref);
   },
   async "act.dblclick"(c) {
     return act(c, "act", async (t) => {
@@ -102,6 +105,7 @@ export const actHandlers: Record<string, Handler> = {
       }
       // D18(a) by effect (review H3): every newline in text is a real Enter, so gate before typing.
       if (c.p.submit || textSubmits(String(c.p.text ?? ""))) await checkKeyGate(c, t, "Enter", c.p.ref);
+      if (!c.p.submit) await noteFormInput(t.tabId);
       const r = await t.drv.typeText(c.p.text);
       if (r.dialog) return r;
       if (c.p.submit) return t.drv.press("Enter");
@@ -115,6 +119,7 @@ export const actHandlers: Record<string, Handler> = {
         await doSelect(t, c.p.ref, [c.p.value], c.p.timeout);
         return;
       }
+      await noteFormInput(t.tabId);
       await t.drv.fill(c.p.ref, c.p.value, c.p.timeout);
     });
   },

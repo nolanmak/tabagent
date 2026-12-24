@@ -1011,9 +1011,9 @@ export const TOOLS = [
   def({
     name: "task.end",
     group: "task",
-    description: "End the task and close tabs it opened. Set keepTabs to leave them open.",
+    description: "End the task. Success closes its tabs except unsubmitted forms. keepTabs: true keeps all, false closes all.",
     params: z.object({ outcome: z.enum(TASK_END_OUTCOMES), note: z.string().max(TASK_LIMITS.note).optional(), keepTabs: z.boolean().optional() }),
-    result: loose({ taskId: z.string(), durationMs: z.number(), callCount: z.number(), closedTabs: z.number().optional() }),
+    result: loose({ taskId: z.string(), durationMs: z.number(), callCount: z.number(), closedTabs: z.number().optional(), keptTabs: z.array(z.number()).optional() }),
     level: "none",
     pageContent: [],
     profiles: ["core"],

@@ -841,3 +841,26 @@ describe("#171 afterCommand (recording hook)", () => {
     expect((await w2.router.handle(cmd("page.snapshot", { tabId: 1 }))).ok).toBe(true);
   });
 });
+
+describe("task.end tab cleanup", () => {
+  const end = async (params: Record<string, unknown>, paused = false) => {
+    const finishTaskTabs = vi.fn(async () => ({ closedTabs: 1, keptTabs: [7] }));
+    const w = world({ finishTaskTabs, isPaused: () => paused });
+    const r = await w.router.handle({ ...cmd("task.end", params), taskId: "t1" });
+    expect(r).toMatchObject({ ok: true, result: { closedTabs: 1, keptTabs: [7] } });
+    return (finishTaskTabs.mock.calls[0] as unknown[])[2];
+  };
+  it.each([
+    [{ outcome: "success" }, "finished"],
+    [{ outcome: "failed" }, "keep"],
+    [{ outcome: "abandoned" }, "keep"],
+    [{ outcome: "success", keepTabs: true }, "keep"],
+    [{ outcome: "success", keepTabs: false }, "all"],
+    [{ outcome: "failed", keepTabs: false }, "all"],
+  ])("%j -> %s", async (params, mode) => {
+    expect(await end(params)).toBe(mode);
+  });
+  it("a paused browser keeps every tab, even with keepTabs: false", async () => {
+    expect(await end({ outcome: "success", keepTabs: false }, true)).toBe("keep");
+  });
+});

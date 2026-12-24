@@ -5,7 +5,7 @@ import { TOOLS } from "@tabagent/protocol";
 
 const state = vi.hoisted(() => ({ drv: null as any }));
 
-vi.mock("../src/background/sessions", () => ({ resolveTab: async (_s: unknown, id?: number) => id ?? 1 }));
+vi.mock("../src/background/sessions", () => ({ resolveTab: async (_s: unknown, id?: number) => id ?? 1, noteFormInput: async () => {}, clearFormInput: async () => {} }));
 vi.mock("../src/background/permissions", () => ({ requireSite: async () => {}, requireSensitive: async () => {}, effectivePolicy: async () => ({ policy: "full" }) }));
 vi.mock("../src/background/bridgeFiles", () => ({ resolveFiles: async (_id: string, p: string[]) => p }));
 vi.mock("../src/background/downloads", () => ({ noteAction: () => {}, downloadsSince: () => [] }));

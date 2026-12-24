@@ -90,7 +90,7 @@ export interface RouterDeps<S = unknown> {
   validate(tool: ToolLike, params: unknown): Record<string, unknown>;
   isPaused(): boolean | Promise<boolean>;
   getSession(meta: SessionMetaLike, taskId?: string | null): Promise<S>;
-  finishTaskTabs?(sessionId: string, taskId: string, keepTabs: boolean): Promise<number>;
+  finishTaskTabs?(sessionId: string, taskId: string, mode: "finished" | "keep" | "all"): Promise<{ closedTabs: number; keptTabs: number[] }>;
   /** Session tab for this command; throws NOT_FOUND / TAB_BUSY. */
   resolveTab(session: S, tabId: number | undefined): Promise<number>;
   tabUrl(tabId: number): Promise<string>;
@@ -363,8 +363,10 @@ export function createRouter<S>(deps: RouterDeps<S>) {
       }
       const paused = await deps.isPaused();
       if (tool.name === "task.end" && cmd.taskId && deps.finishTaskTabs) {
-        const closedTabs = await deps.finishTaskTabs(cmd.session.id, cmd.taskId, paused || params.keepTabs === true);
-        return await finish(true, { closedTabs });
+        // A task that did not succeed leaves its tabs for the user to look at, unless the agent says otherwise.
+        const keep = paused || (params.keepTabs ?? params.outcome !== "success") === true;
+        const mode = keep ? "keep" : params.keepTabs === false ? "all" : "finished";
+        return await finish(true, await deps.finishTaskTabs(cmd.session.id, cmd.taskId, mode));
       }
       if (paused) throw new RouterError("KILLED", "The user stopped all agents with the TabAgent kill switch", "Ask the user to press Resume in the TabAgent side panel.");
 
