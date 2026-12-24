@@ -16,6 +16,7 @@ export function checkVersions(files, tag) {
     "packages/extension/package.json": JSON.parse(files.extensionPkg).version,
     "packages/extension/manifest.json": JSON.parse(files.manifest).version,
     "packages/protocol/package.json": JSON.parse(files.protocolPkg).version,
+    ...(files.corePkg ? { "packages/core/package.json": JSON.parse(files.corePkg).version } : {}),
   };
   // version.ts may read package.json instead of holding a literal; only check a literal.
   const lit = files.versionTs?.match(/BRIDGE_VERSION\s*=\s*["']([^"']+)["']/);
@@ -39,6 +40,7 @@ export function readFiles(root = ROOT) {
     bridgePkg: r("packages/bridge/package.json"),
     extensionPkg: r("packages/extension/package.json"),
     protocolPkg: r("packages/protocol/package.json"),
+    corePkg: r("packages/core/package.json"),
     manifest: r("packages/extension/manifest.json"),
     // PROTOCOL_VERSION may live in any protocol source file (messages.ts today).
     protocolSrc: readdirSync(join(root, "packages/protocol/src")).filter((f) => f.endsWith(".ts")).map((f) => r(`packages/protocol/src/${f}`)).join("\n"),

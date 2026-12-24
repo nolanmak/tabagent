@@ -214,6 +214,7 @@ tokens are counted on a different basis from Claude Code's.
 ## Layout
 
 ```
+packages/core       reads and drives tabs behind a required guard (npm: @nolmak/tabagent-core)
 packages/protocol   tool registry, envelopes, error codes (zod)
 packages/extension  MV3 extension: service worker, content scripts, side panel
 packages/bridge     Node daemon: MCP server, REST API, CLI (npm: tabagent)
