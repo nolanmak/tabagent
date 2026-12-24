@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { extractLinks, extractSchema, extractTable, markdown, nextControl, storage, text } from "../src/pagelib/extract";
+import { extractLinks, extractSchema, extractTable, markdown, nextControl, text } from "@nolmak/tabagent-core/page/extract";
+import { storage } from "../src/pagelib/storage";
 import { csvCell, toCsv } from "../src/pure/csv";
 
 const FIX = join(__dirname, "../../../e2e/fixtures");

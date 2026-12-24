@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DialogState, actionDialogOutcome, type BeforeUnloadPolicy } from "../src/pure/dialogs";
+import { DialogState, actionDialogOutcome, type BeforeUnloadPolicy } from "@nolmak/tabagent-core/dialogs";
 
 function mk(policy: BeforeUnloadPolicy = "accept") {
   const send = vi.fn(async (_accept: boolean, _text?: string, _sid?: string) => {});

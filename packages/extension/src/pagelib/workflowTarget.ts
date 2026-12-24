@@ -2,9 +2,9 @@
 // driver, by ref) and manual capture (the armed tab's event listener) both call this, so the
 // same control yields the same evidence whichever source recorded it. It never reads a
 // field's value.
-import { fieldSensitivity } from "../pure/sensitive";
+import { fieldSensitivity } from "@nolmak/tabagent-core/sensitive";
 import { authSignals } from "./auth";
-import { isVisible, nameOf, norm, roleOf, textOf, type El } from "./index";
+import { isVisible, nameOf, norm, roleOf, textOf, type El } from "@nolmak/tabagent-core/page/index";
 
 export type WorkflowTarget = { role: string; name: string; context?: string; text?: string; selector?: string; sensitive?: true; file?: true };
 

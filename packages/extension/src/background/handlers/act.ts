@@ -1,10 +1,10 @@
 // act.* (except act.upload) — #7. Every action goes through act(): auto-wait in
 // the driver, then the D14 side-effect report (diff / navigation / dialogs).
-import { taErr } from "../errors";
+import { taErr } from "@nolmak/tabagent-core/taErr";
 import { act, onTab, type Ctx, type TabCtx } from "../tabctx";
 import { checkClickGate, checkKeyGate } from "./gates";
-import { pollUntil } from "../wait";
-import { textSubmits } from "../../pure/sensitive";
+import { pollUntil } from "@nolmak/tabagent-core/wait";
+import { textSubmits } from "@nolmak/tabagent-core/sensitive";
 import { setCheckState } from "./check";
 import { autoCaptcha } from "../captcha/hook";
 import { blockersAfterSubmit, disabledSubmitError } from "./blockers";

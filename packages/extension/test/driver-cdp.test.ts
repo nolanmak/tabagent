@@ -2,8 +2,8 @@
 // dialogs, screenshot planning, denied frames, find.
 import { describe, expect, it, vi } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import type { Observation } from "../src/background/autowait";
-import { memoryStore, RefTable } from "../src/background/refs";
+import type { Observation } from "@nolmak/tabagent-core/autowait";
+import { memoryStore, RefTable } from "@nolmak/tabagent-core/refs";
 import { loadAx } from "./helpers";
 
 const denied = new Set<string>();
@@ -15,7 +15,7 @@ vi.mock("../src/background/permissions", () => ({
 vi.mock("../src/background/settings", () => ({ getSettings: async () => ({ showOverlay: false }), liteForUrl: async () => false }));
 vi.mock("../src/background/refstore", async () => {
   const { Baselines } = await import("../src/background/diff");
-  const { RefTable, memoryStore } = await import("../src/background/refs");
+  const { RefTable, memoryStore } = await import("@nolmak/tabagent-core/refs");
   return { refTable: new RefTable(memoryStore()), baselines: new Baselines(), forgetTab: () => {} };
 });
 vi.mock("../src/background/cdp", () => ({ getCdpTab: () => null, peekCdpTab: () => null, sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)) }));

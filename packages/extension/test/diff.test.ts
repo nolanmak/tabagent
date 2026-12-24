@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Baselines, diff } from "../src/background/diff";
-import { render } from "../src/background/snapshot";
+import { render } from "@nolmak/tabagent-core/snapshot";
 import { ax, list, source } from "./helpers";
 
 describe("diff (D24)", () => {

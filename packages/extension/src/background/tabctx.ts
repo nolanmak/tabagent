@@ -6,7 +6,7 @@ import type { DenylistReview } from "../pure/denylistChange";
 import { peekCdpTab } from "./cdp";
 import { CdpDriver, driverFor, type DialogInfo, type Driver } from "./driver";
 import { downloadsSince, noteAction } from "./downloads";
-import { taErr } from "./errors";
+import { taErr } from "@nolmak/tabagent-core/taErr";
 import { requireSensitive, requireSite } from "./permissions";
 import { baselines } from "./refstore";
 import { resolveTab, type Session } from "./sessions";

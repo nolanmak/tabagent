@@ -5,7 +5,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { captchaChallenge, captchaCheckbox, captchaInject, humanCheck } from "../src/pagelib/captcha";
+import { humanCheck } from "@nolmak/tabagent-core/page/captcha";
+import { captchaChallenge, captchaCheckbox, captchaInject } from "../src/pagelib/captcha";
 import { callbackExpression } from "../src/background/captcha/pure/callback";
 
 const FIX = join(__dirname, "../../../e2e/fixtures");

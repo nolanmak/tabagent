@@ -1,6 +1,6 @@
 // page.snapshot, page.screenshot, page.find (#6, #8, #20, #26).
 import { baselines } from "../refstore";
-import { normalizeFind } from "../wait";
+import { normalizeFind } from "@nolmak/tabagent-core/wait";
 import { onTab, titleOf, type Ctx } from "../tabctx";
 
 type Handler = (c: Ctx) => Promise<unknown>;

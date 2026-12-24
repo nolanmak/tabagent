@@ -6,15 +6,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import type { Observation } from "../src/background/autowait";
-import { memoryStore, RefTable } from "../src/background/refs";
+import type { Observation } from "@nolmak/tabagent-core/autowait";
+import { memoryStore, RefTable } from "@nolmak/tabagent-core/refs";
 import { HTML, loadAx } from "./helpers";
 
 vi.mock("../src/background/permissions", () => ({ effectivePolicy: async () => ({ origin: "http://x", policy: "full" }), requireSite: async () => {}, requireSensitive: async () => {} }));
 vi.mock("../src/background/settings", () => ({ getSettings: async () => ({ showOverlay: false, liteSites: [], forceLite: false }) }));
 vi.mock("../src/background/refstore", async () => {
   const { Baselines } = await import("../src/background/diff");
-  const { RefTable, memoryStore } = await import("../src/background/refs");
+  const { RefTable, memoryStore } = await import("@nolmak/tabagent-core/refs");
   return { refTable: new RefTable(memoryStore()), baselines: new Baselines(), forgetTab: () => {} };
 });
 vi.mock("../src/background/cdp", () => ({ getCdpTab: () => null, peekCdpTab: () => null, sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)) }));
@@ -248,7 +248,7 @@ describe("#186 element-only pagelib calls without an element", () => {
     if (!(globalThis as any).__ta) await import("../src/pagelib/index");
   });
   it("invoke throws the NO_ELEMENT marker instead of a TypeError", async () => {
-    const { NO_ELEMENT } = await import("../src/pagelib/noElement");
+    const { NO_ELEMENT } = await import("@nolmak/tabagent-core/page/noElement");
     const ta = (globalThis as any).__ta;
     await expect(ta.invoke(null, "clickGateInfo", [])).rejects.toThrow(NO_ELEMENT);
     await expect(ta.invoke(null, "info", [])).rejects.toThrow(NO_ELEMENT);

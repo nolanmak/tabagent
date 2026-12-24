@@ -4,8 +4,9 @@
 // `if (ref)` treated it as "no element" and crashed with a TypeError (INTERNAL). Every
 // ref-taking param uses refParam(), so the bridge and the extension reject it as BAD_REQUEST.
 import { z } from "zod";
+import { REF_HINT } from "../../core/src/taErr";
 
-export const REF_HINT = "Take a page.snapshot and pass one of its refs, e.g. e12";
+export { REF_HINT };
 /** The schema's own message carries the hint too: MCP clients see the SDK's validation text, not our hint field. */
 export const EMPTY_REF_MESSAGE = `ref must not be empty. ${REF_HINT}`;
 

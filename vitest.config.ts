@@ -13,7 +13,11 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
-const alias = { "@tabagent/protocol": `${root}packages/protocol/src/index.ts` };
+const alias = [
+  { find: "@tabagent/protocol", replacement: `${root}packages/protocol/src/index.ts` },
+  { find: /^@nolmak\/tabagent-core$/, replacement: `${root}packages/core/src/index.ts` },
+  { find: /^@nolmak\/tabagent-core\/(.*)$/, replacement: `${root}packages/core/src/$1.ts` },
+];
 
 /**
  * Extension modules that take plain data in and return plain data. Files that
@@ -23,9 +27,12 @@ const alias = { "@tabagent/protocol": `${root}packages/protocol/src/index.ts` };
 export const EXTENSION_PURE = [
   "packages/extension/src/**/pure/**/*.ts",
   // DOM extractors unit-tested under happy-dom
-  "packages/extension/src/pagelib/{forms,extract,recordMask,motion}.ts",
-  "packages/extension/src/background/{snapshot,keys,refs,autowait,router,authTaint,bridgeAgents,bridgeTasks,bridgeRecordings,bridgeSessionNames,diff,collapse,frames,screenshot-plan,dialogs,policy,sensitive,redact,wait,find,form,lite,screencast,recorder,motion,live,extensionReload}.ts",
+  "packages/extension/src/pagelib/{recordMask,motion}.ts",
+  "packages/extension/src/background/{router,authTaint,bridgeAgents,bridgeTasks,bridgeRecordings,bridgeSessionNames,diff,collapse,policy,redact,find,form,lite,screencast,recorder,motion,live,extensionReload}.ts",
 ];
+
+/** The core package: all of it but the CDP adapters and the page helpers that need a real layout. */
+export const CORE_PURE = ["packages/core/src/{autowait,dialogs,frames,held,keys,refs,screenshotPlan,sensitive,snapshot,wait,browser,tabs}.ts", "packages/core/src/page/{extract,forms,gate,captcha}.ts"];
 
 export default defineConfig({
   resolve: { alias },
@@ -55,14 +62,14 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text-summary", "text", "json-summary"],
-      include: ["packages/protocol/src/**/*.ts", "packages/bridge/src/**/*.ts", ...EXTENSION_PURE],
+      include: ["packages/protocol/src/**/*.ts", "packages/bridge/src/**/*.ts", ...EXTENSION_PURE, ...CORE_PURE],
       // cli.ts is the process entry point; it is exercised by spawning the built
       // binary (test/release, e2e), which v8 coverage in this process cannot see.
       exclude: ["packages/bridge/src/cli.ts", "**/*.d.ts", "**/test/**"],
       thresholds: {
         "packages/protocol/src/**/*.ts": { lines: 90 },
         "packages/bridge/src/**/*.ts": { lines: 80 },
-        ...Object.fromEntries(EXTENSION_PURE.map((g) => [g, { lines: 80 }])),
+        ...Object.fromEntries([...EXTENSION_PURE, ...CORE_PURE].map((g) => [g, { lines: 80 }])),
       },
     },
   },

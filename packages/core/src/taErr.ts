@@ -1,7 +1,7 @@
 // Error construction that works with both the current and the contract
 // TabAgentError (codes like UNSUPPORTED / DEBUGGER_DETACHED / DIALOG_OPEN and
 // the `pageText` option land with the protocol agent's registry update).
-import { TabAgentError } from "@tabagent/protocol";
+import { TabAgentError } from "./errors";
 
 export type Code =
   | "REF_STALE"
@@ -42,3 +42,5 @@ export const STALE_HINT = "Take a new page.snapshot (or page.find) and use the f
 export function staleRef(ref: string, why: string): TabAgentError {
   return taErr("REF_STALE", `Ref ${ref} is stale: ${why}`, STALE_HINT);
 }
+
+export const REF_HINT = "Take a page.snapshot and pass one of its refs, e.g. e12";

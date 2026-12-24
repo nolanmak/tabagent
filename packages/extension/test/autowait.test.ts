@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { autoWait, judge, notActionable, type Observation } from "../src/background/autowait";
+import { autoWait, judge, notActionable, type Observation } from "@nolmak/tabagent-core/autowait";
 
 const box = { x: 10, y: 10, w: 100, h: 20 };
 const ok: Observation = { attached: true, visible: true, enabled: true, editable: true, box, box2: box, inView: true, point: { x: 60, y: 20 }, hit: { ok: true } };
