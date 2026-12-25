@@ -297,3 +297,11 @@ describe("wire schemas", () => {
     expect(RecordingSummarySchema.parse(sum).motion).toBeUndefined();
   });
 });
+
+it("masks callback links, title text and JWT paths in motion recordings", () => {
+  const url = "https://a.example/eyJabc.fake.sig?code=fake";
+  expect(resourceUrl("#access_token=fake")).not.toContain("fake");
+  expect(motionPageUrl(url)).not.toContain("fake");
+  expect(cleanText(url)).not.toContain("fake");
+  expect(cleanAttrs("a", [["title", url]]).title).not.toContain("fake");
+});

@@ -164,3 +164,7 @@ describe("RD2: settings.change cannot turn recording on", () => {
     }
   });
 });
+
+it("removes JWTs from recording paths before clipping", () => {
+  expect(stripUrl("https://a.example/cb/eyJhbGciOi.fakeBody.fakeSig/end")).not.toContain("fake");
+});

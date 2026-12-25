@@ -841,3 +841,23 @@ describe("#171 afterCommand (recording hook)", () => {
     expect((await w2.router.handle(cmd("page.snapshot", { tabId: 1 }))).ok).toBe(true);
   });
 });
+
+it("masks callback URLs in results, navigation, feed and audit without changing the URL used by nav.wait", async () => {
+  const url = "https://a.example/cb?%63ode=fakeCode&lang=en#/done?ACCESS_TOKEN=fakeToken&state=fakeState";
+  const w = world({ tabUrl: async () => url });
+  const handler = w.handlers["nav.wait"];
+  handler.mockResolvedValue({ tabs: [{ url }], text: `[callback](${url})`, __side: { navigation: { url, title: url, kind: "same" } } });
+  const r = await w.router.handle(cmd("nav.wait", { tabId: 1, for: "url", value: url }));
+  expect(r.ok).toBe(true);
+  expect(handler.mock.calls[0][0]).toMatchObject({ url, p: { value: url } });
+  expect(JSON.stringify([r, vi.mocked(w.deps.feed!).mock.calls])).not.toContain("fake");
+  expect(r.navigation?.url).toMatch(/%63ode=.+&lang=en#\/done\?ACCESS_TOKEN=.+&state=.+/);
+});
+
+it("masks URLs and JWTs in errors", async () => {
+  const w = world();
+  w.handlers["act.click"].mockRejectedValue(new Error("https://a.example/eyJhbGciOi.fakeBody.fakeSig?session=fakeSession"));
+  const r = await w.router.handle(cmd("act.click", { tabId: 1, ref: "e1" }));
+  expect(r.error?.message).toContain("a.example");
+  expect(r.error?.message).not.toContain("fake");
+});
