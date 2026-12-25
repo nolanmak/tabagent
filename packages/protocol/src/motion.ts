@@ -4,7 +4,9 @@
 // standalone replay-player.js) run them again on whatever a recording file says, because a file on disk or
 // in S3 is untrusted.
 //
-// No zod and no other imports: this file is bundled into the page-side recorder and the standalone player.
+// Keep dependencies free of zod: this file is bundled into the page-side recorder and the standalone player.
+
+import { redactUrlSecrets } from "./urlSecrets";
 
 /** Advertised in welcome by a bridge that stores motion (recording.motion messages). */
 export const MOTION_FEATURE = "recording.motion";
@@ -172,7 +174,7 @@ const SCRIPT_URL = /^[\u0000- ]*(javascript|vbscript|livescript)[\u0000- ]*:/i;
 export function motionPageUrl(url: string): string {
   try {
     const u = new URL(url);
-    return u.protocol === "http:" || u.protocol === "https:" ? `${u.origin}${u.pathname}`.slice(0, 2048) : u.protocol;
+    return u.protocol === "http:" || u.protocol === "https:" ? redactUrlSecrets(`${u.origin}${u.pathname}`).slice(0, 2048) : u.protocol;
   } catch {
     return "";
   }
@@ -187,7 +189,7 @@ export function motionPageUrl(url: string): string {
 export function resourceUrl(value: string, base?: string): string | null {
   const v = String(value ?? "").trim();
   if (!v) return null;
-  if (v.startsWith("#")) return v.length <= 256 ? v : null;
+  if (v.startsWith("#")) return v.length <= 256 ? redactUrlSecrets(v) : null;
   if (SCRIPT_URL.test(v)) return null;
   if (/^data:/i.test(v)) return v.length <= MOTION_LIMITS.maxDataUrl && DATA_OK.test(v) ? v : null;
   let u: URL;
@@ -197,7 +199,7 @@ export function resourceUrl(value: string, base?: string): string | null {
     return null;
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-  return `${u.origin}${u.pathname}`.slice(0, 4096);
+  return redactUrlSecrets(`${u.origin}${u.pathname}`).slice(0, 4096);
 }
 
 /** srcset: each candidate URL through resourceUrl; candidates that don't survive are dropped. */
@@ -400,7 +402,7 @@ export function cleanAttrs(tag: string, attrs: Iterable<[string, string]>, base?
     else if (URL_ATTRS.has(n)) v = resourceUrl(value, base);
     else if (SCRIPT_URL.test(value)) v = null;
     if (v == null) continue;
-    out[name] = v;
+    out[name] = redactUrlSecrets(v);
   }
   return out;
 }
@@ -441,7 +443,7 @@ export function cleanText(text: string, o: { masked?: boolean; parentTag?: strin
   const s = String(text ?? "");
   if (o.masked) return /\S/.test(s) ? MOTION_MASK : s;
   if (o.parentTag === "style") return cleanCss(s, o.base);
-  return s.length > MOTION_LIMITS.maxText ? s.slice(0, MOTION_LIMITS.maxText) : s;
+  return redactUrlSecrets(s).slice(0, MOTION_LIMITS.maxText);
 }
 
 /** Parse motion chunk text (JSON lines); lines that don't parse or lack ts/tab/k are skipped. */

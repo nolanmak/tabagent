@@ -7,6 +7,7 @@ import {
   AgentEntriesSchema,
   AgentHistoryResultSchema,
   AgentSendSchema,
+  redactUrlSecrets,
   TabAgentError,
   type Agent,
   type AgentEntries,
@@ -72,6 +73,8 @@ export function agentSendRequest(ui: any, paused: boolean): { ok: true; msg: Age
   if (paused) return { ok: false, reply: failed(requestId, "PAUSED", "TabAgent is paused (kill switch). Resume it to send.") };
   const r = AgentSendSchema.safeParse({ ...ui, type: "agent.send", requestId });
   if (!r.success) return { ok: false, reply: failed(requestId, "BAD_REQUEST", "Malformed send request") };
+  if (r.data.url) r.data.url = redactUrlSecrets(r.data.url);
+  if (r.data.title) r.data.title = redactUrlSecrets(r.data.title);
   return { ok: true, msg: r.data };
 }
 

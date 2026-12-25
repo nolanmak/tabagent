@@ -1,5 +1,5 @@
 /** Browser-independent recipe capture, redaction, and bounded locator healing. */
-import { TabAgentError } from "@tabagent/protocol";
+import { redactUrlSecrets, TabAgentError } from "@tabagent/protocol";
 /**
  * Semantic locator evidence (#68): role/name, surrounding landmark/heading context, visible text,
  * and a selector fingerprint as a fallback. `sensitive` marks a password, MFA or card field and
@@ -119,6 +119,8 @@ export function exactNameMatch<M extends { name?: string; role?: string }>(wante
 }
 
 export function normalizeCaptureEvent(event: CaptureEvent): WorkflowStep {
+  if (event.url) event = { ...event, url: redactUrlSecrets(event.url) };
+  if (event.waitFor === "url" && event.waitValue) event = { ...event, waitValue: redactUrlSecrets(event.waitValue) };
   const target = locator(event.target);
   if (event.kind === "navigate") return { kind: "navigate", url: event.url };
   if (event.kind === "wait") return { kind: "wait", waitFor: event.waitFor, ...(typeof event.waitValue === "string" ? { waitValue: event.waitValue } : {}), timeoutMs: event.timeoutMs };

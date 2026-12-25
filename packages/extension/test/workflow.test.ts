@@ -551,3 +551,9 @@ describe("#69 artifact-hash idempotency keys", () => {
     expect(resolveDedupeKey("{{ARTIFACT_SHA256}}", { "{{ARTIFACT_SHA256}}": "forged" })).toBe("{{ARTIFACT_SHA256}}");
   });
 });
+
+it("keeps callback credentials out of captured navigation and URL waits", () => {
+  const url = "https://a.example/?code=fake#access_token=fake";
+  expect(normalizeCaptureEvent({ kind: "navigate", url }).url).not.toContain("fake");
+  expect(normalizeCaptureEvent({ kind: "wait", waitFor: "url", waitValue: url }).waitValue).not.toContain("fake");
+});
