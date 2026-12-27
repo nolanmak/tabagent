@@ -2,6 +2,7 @@
 // A disabled or ignored submit says which fields block it, so the agent fixes the field
 // instead of giving up.
 import { TabAgentError } from "@tabagent/protocol";
+import { clearFormInput } from "../sessions";
 import { onTab, type Ctx, type TabCtx } from "./ctx";
 
 export interface Blocker {
@@ -53,6 +54,17 @@ export async function disabledSubmitError(t: TabCtx, ref: string, e: unknown): P
   const r = await readBlockers(t, ref);
   if (!r) return e;
   return new TabAgentError("NOT_ACTIONABLE", `${e.message}: submit disabled. ${needsText(r)}`, r.blockers.length ? FIX_HINT : e.hint, { pageText: true });
+}
+
+/**
+ * After a submit: the form's input is no longer unsaved work, unless the form still has blockers
+ * (the page refused it). A page that navigated is handled by the navigation itself.
+ */
+export async function noteSubmitted(c: Ctx, result: unknown, ref?: string): Promise<void> {
+  if ((result as { __side?: { navigation?: unknown } } | undefined)?.__side?.navigation) return;
+  await onTab(c, "read", async (t) => {
+    if (!(await readBlockers(t, ref))?.blockers.length) await clearFormInput(t.tabId);
+  }).catch(() => {});
 }
 
 /**

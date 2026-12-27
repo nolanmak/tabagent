@@ -9,7 +9,8 @@ import { act, onTab, type Ctx, type TabCtx } from "./ctx";
 import { gateDetections } from "./gates";
 import { setCheckState } from "./check";
 import { autoCaptcha } from "../captcha/hook";
-import { blockersAfterSubmit, needsText, readBlockers, type BlockersReport } from "./blockers";
+import { blockersAfterSubmit, noteSubmitted, needsText, readBlockers, type BlockersReport } from "./blockers";
+import { noteFormInput } from "../sessions";
 
 type Handler = (c: Ctx) => Promise<unknown>;
 const CALL_CAP_MS = 120_000;
@@ -191,6 +192,7 @@ export const formHandlers: Record<string, Handler> = {
       c,
       "act",
       async (t) => {
+        await noteFormInput(t.tabId);
         result = await fillFields(c, t, values);
         const d = t.drv.dialog();
         return d ? { dialog: d } : undefined;
@@ -233,6 +235,7 @@ export const formHandlers: Record<string, Handler> = {
       await t.drv.call("requestSubmit", [], { ref: v.ref });
       await autoCaptcha(c, t, "after");
     });
+    await noteSubmitted(c, res, formRef);
     return blockersAfterSubmit(c, res, formRef);
   },
 };
