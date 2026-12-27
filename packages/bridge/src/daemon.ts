@@ -694,14 +694,15 @@ export class Daemon {
       // A command already started in the task can still open a tab before it returns.
       await Promise.allSettled(this.taskCalls.get(taskId) ?? []);
       const conn = this.conns.get(this.bindings.get(meta.id) ?? "");
-      let closedTabs = 0;
+      let tabs: { closedTabs: number; keptTabs?: number[] } = { closedTabs: 0 };
       if (this.live(conn) && conn.features.has(TASK_TAB_CLEANUP_FEATURE)) {
         const cleanup = await this.send(meta, "task.end", params, conn, taskId);
         if (!cleanup.ok) return cleanup;
-        closedTabs = (cleanup.result as { closedTabs: number }).closedTabs;
+        const { closedTabs, keptTabs } = cleanup.result as { closedTabs: number; keptTabs?: number[] };
+        tabs = { closedTabs, ...(keptTabs ? { keptTabs } : {}) };
       }
       const result = this.tasks.end({ caller: meta.label, session: meta.id }, { taskId, outcome: params.outcome as TaskOutcome, note: params.note as string | undefined });
-      return { ok: true, result: { ...result, closedTabs } };
+      return { ok: true, result: { ...result, ...tabs } };
     } finally {
       this.endingTasks.delete(taskId);
     }

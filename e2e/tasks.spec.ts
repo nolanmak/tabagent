@@ -85,12 +85,61 @@ test("task.end closes only the current task's tabs and popups", async ({ h }) =>
   expect(keepResult.json.closedTabs).toBe(0);
   await h.ok(c, "task.start", { goal: "Retry on a temporary tab" });
   const temporary = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
-  await h.ok(c, "task.end", { outcome: "failed" });
-  expect(await isOpen([kept, temporary])).toEqual([true, false]);
+  const failed = await h.ok(c, "task.end", { outcome: "failed" });
+  expect(failed.json).toMatchObject({ closedTabs: 0, keptTabs: [temporary] });
+  await h.ok(c, "task.start", { goal: "Clean up after a failure" });
+  const discarded = (await h.ok(c, "tabs", { action: "new" })).json.tabId;
+  await h.ok(c, "task.end", { outcome: "failed", keepTabs: false });
+  expect(await isOpen([kept, temporary, discarded])).toEqual([true, true, false]);
 
   await c.close();
   await other.close();
   await userTab.close();
+});
+
+test("task.end keeps a tab whose form was filled but not submitted", async ({ h }) => {
+  await h.trustFixtures();
+  const c = await h.mcp({ label: "unsubmitted" });
+  const isOpen = (id: number) => h.sw.evaluate((t) => chrome.tabs.get(t).then(() => true, () => false), id);
+  const openForm = async (html: string) => {
+    const tabId = (await h.ok(c, "tabs", { action: "new", url: `${h.A}/index.html` })).json.tabId as number;
+    await h.sw.evaluate(
+      ([id, body]) => chrome.scripting.executeScript({ target: { tabId: id as number }, func: (b) => void (document.body.innerHTML = b), args: [body as string] }),
+      [tabId, html] as const,
+    );
+    return tabId;
+  };
+  // Submits without leaving the page, like most single-page forms.
+  const spa = '<form onsubmit="return false"><label>City <input name="city" required></label><button>Send</button></form>';
+  const fill = async (tabId: number) => {
+    const snap = await h.ok(c, "page.snapshot", { tabId });
+    await h.ok(c, "act.fill", { tabId, ref: Harness.ref(snap.text, /textbox "City"/), value: "Oslo" });
+    return Harness.ref(snap.text, /button "Send"/);
+  };
+
+  await h.ok(c, "task.start", { goal: "Fill a form for review" });
+  const review = await openForm(spa);
+  await fill(review);
+  expect((await h.ok(c, "task.end", { outcome: "success" })).json).toMatchObject({ closedTabs: 0, keptTabs: [review] });
+  expect(await isOpen(review)).toBe(true);
+
+  await h.ok(c, "task.start", { goal: "Fill and submit" });
+  const sent = await openForm(spa);
+  await h.ok(c, "act.click", { tabId: sent, ref: await fill(sent) });
+  expect((await h.ok(c, "task.end", { outcome: "success" })).json).toMatchObject({ closedTabs: 1, keptTabs: [] });
+  expect(await isOpen(sent)).toBe(false);
+
+  await h.ok(c, "task.start", { goal: "A submit the page refuses" });
+  const refused = await openForm(spa.replace("<button>", '<label>Zip <input name="zip" required></label><button>'));
+  await h.ok(c, "act.click", { tabId: refused, ref: await fill(refused) });
+  expect((await h.ok(c, "task.end", { outcome: "success" })).json).toMatchObject({ closedTabs: 0, keptTabs: [refused] });
+
+  await h.ok(c, "task.start", { goal: "Fill, then leave the page" });
+  const left = await openForm(spa);
+  await fill(left);
+  await h.ok(c, "nav.goto", { tabId: left, url: `${h.A}/article.html` });
+  expect((await h.ok(c, "task.end", { outcome: "success" })).json).toMatchObject({ closedTabs: 1, keptTabs: [] });
+  await c.close();
 });
 
 test("task.end stops the timer in a paused browser and leaves its tabs open", async ({ h }) => {

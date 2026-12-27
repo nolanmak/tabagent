@@ -294,9 +294,9 @@ describe("daemon: timed tasks", () => {
     e.send({ type: "result", id: command.id, ...okEnvelope({ tabId: 17 }, "tabs") });
     const cleanup = await e.next("command");
     expect(cleanup).toMatchObject({ taskId, tool: "task.end" });
-    e.send({ type: "result", id: cleanup.id, ...okEnvelope({ closedTabs: 1 }, "task.end") });
+    e.send({ type: "result", id: cleanup.id, ...okEnvelope({ closedTabs: 1, keptTabs: [18] }, "task.end") });
     expect((await opening).body.result).toEqual({ tabId: 17 });
-    expect(await ending).toMatchObject({ ok: true, result: { taskId, closedTabs: 1, callCount: 1 } });
+    expect(await ending).toMatchObject({ ok: true, result: { taskId, closedTabs: 1, keptTabs: [18], callCount: 1 } });
     expect(lines(join(r.home, "audit.jsonl")).filter((l) => l.tool).map((l) => l.tool)).toEqual(["tabs"]);
     e.close();
   });

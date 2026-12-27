@@ -5,6 +5,15 @@ the same version (see [docs/release.md](docs/release.md)).
 
 ## Unreleased
 
+### Finished tasks keep unfinished work open
+
+- `task.end` closes the task's tabs only when the outcome is `success`. `failed` and `abandoned` leave them open.
+- A tab where the agent typed, filled or uploaded something and has not submitted it stays open too. A submit
+  the page refuses (missing or invalid fields) does not count as submitted.
+- `keepTabs: true` keeps every tab, `keepTabs: false` closes every one. The result lists `keptTabs`.
+- Not tracked: input the user typed by hand, ticks and dropdowns on their own, and a multi-step form after it
+  moves to a new page.
+
 ### `@nolmak/tabagent-core`
 
 - The code that reads and drives tabs is now a package of its own (`packages/core`), for other extensions to embed
