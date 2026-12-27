@@ -14,6 +14,7 @@
 import {
   CAPTCHA_CLICK_POLL_MS,
   captchaUnsolved,
+  redactUrlSecrets,
   TabAgentError,
   type CaptchaProviderName,
   type CaptchaReason,
@@ -175,7 +176,7 @@ export async function solveCaptcha(deps: SolveDeps, o: { ref?: string; widget?: 
       const reply = await deps.requestToken({
         vendor: w.vendor,
         sitekey: w.sitekey ?? "unknown",
-        url,
+        url: redactUrlSecrets(url),
         invisible: w.invisible,
         enterprise: w.enterprise,
         ...(w.version ? { version: w.version } : {}),

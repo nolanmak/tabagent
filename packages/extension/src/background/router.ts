@@ -1,6 +1,7 @@
 // Command router (#3). Every command goes:
 //   validate -> paused check -> resolve tab -> authorize (D17 chokepoint) -> handler -> envelope + audit.
 // Chrome-free: all effects are injected so the router is unit-testable.
+import { redactUrls, redactUrlSecrets } from "@tabagent/protocol";
 import { buildAudit, liftSide, MASK, outcomeFor, redactPolicyReason, type AuditRecord, type RedactOpts } from "./audit";
 import { normalizeNavUrl, requirementsFor, type Requirements, type ToolLike } from "./authorize";
 import { originOf, type Level, type SensitiveCategory } from "./policy";
@@ -170,7 +171,7 @@ function toErrorJson(e: unknown, tool: string): ErrorJson {
 function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: string }, url = ""): string {
   switch (tool) {
     case "nav.goto":
-      return `open ${p.url}`;
+      return `open ${redactUrlSecrets(String(p.url))}`;
     case "js.eval":
       return `run JavaScript: ${String(p.expression ?? "").slice(0, 120)}`;
     case "nav.wait":
@@ -190,7 +191,7 @@ function summaryFor(tool: string, p: Record<string, unknown>, attach?: { title: 
     case "site.clear_data":
       return `clear cookies and site data for ${siteLabel(url)}: you'll be signed out there`;
     case "tabs":
-      if (p.action === "attach") return `take over your tab "${(attach?.title ?? "").slice(0, 60)}"`;
+      if (p.action === "attach") return `take over your tab "${redactUrlSecrets(attach?.title ?? "").slice(0, 60)}"`;
       return `tabs ${p.action}`;
     case "policy.denylist_change":
       return `change denylist: ${(p.changes as DenylistChange[]).map(({ op, glob }) => `${op} ${glob}`).join(", ")}`;
@@ -311,6 +312,9 @@ export function createRouter<S>(deps: RouterDeps<S>) {
         side = {};
         err = { ...WITHHELD };
       }
+      clean = redactUrls(clean);
+      side = redactUrls(side);
+      err = redactUrls(err);
       const ms = now() - started;
       const { params: noteParams, ...noteRest } = note;
       const audited = isDenylistChange ? denylistAuditParams : noteParams ? { ...params, ...noteParams } : params;

@@ -78,3 +78,31 @@ describe("liftSide (contract §3)", () => {
     expect(liftSide({ __side: null, a: 1 })).toEqual({ result: { a: 1 }, side: {} });
   });
 });
+
+it("masks repeated callback parameters before clipping while preserving unrelated URL bytes", () => {
+  const keys = ["access_token", "refresh_token", "id_token", "provider_token", "provider_refresh_token", "token", "code", "client_secret", "password", "session", "sig"];
+  for (const key of keys) {
+    const url = `https://a.example/path?q=a%20b&${key}=fake=1&${key}=fake2#${key}=fake3&lang=en`;
+    const safe = (redactParams({ url }) as { url: string }).url;
+    expect(safe).not.toContain("fake");
+    expect(safe.split(key + "=")).toHaveLength(4);
+    expect(safe).toContain("?q=a%20b&");
+    expect(safe).toMatch(/&lang=en$/);
+  }
+  expect(redactParams("?code=" + "x".repeat(500))).not.toContain("xxx");
+  for (const url of ["https://a.example/jobs?state=CA&q=1", "/issues?state=closed", "/x?state=pennsylvania"]) expect(redactParams(url)).toBe(url);
+  expect(redactParams("/cb?state=a81bc81b&q=1")).toBe("/cb?state=[redacted]&q=1");
+  expect(redactParams("/cb?state=" + "x".repeat(20))).toBe("/cb?state=[redacted]");
+  expect(redactParams("/cb?state=CA?code=abc123")).not.toContain("abc123");
+  expect(redactParams("https://a.example/%zz?q=1&postcode=123#ordinary")).toBe("https://a.example/%zz?q=1&postcode=123#ordinary");
+});
+
+it("preserves dotted hostnames and filenames, and masks tokens inside a nested redirect", () => {
+  const ordinary = "https://documentation.example.com/releases/application.min.js";
+  expect(redactParams(ordinary)).toBe(ordinary);
+  expect(redactParams("https://a.example/?next=/cb?code=fake")).not.toContain("fake");
+});
+
+it("masks JWT-shaped values in unfamiliar parameters and keeps markdown links intact", () => {
+  expect(redactParams("[callback](https://a.example/?other=eyJabc.fake.sig&code=fake)")).toBe("[callback](https://a.example/?other=[redacted]&code=[redacted])");
+});

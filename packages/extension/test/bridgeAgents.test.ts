@@ -132,3 +132,10 @@ describe("#151 chat page: agent.history and agent.watch", () => {
     expect(watchedAgents()).toEqual([]);
   });
 });
+
+it("masks callback credentials when sharing a tab with an agent", () => {
+  const url = "https://a.test/?code=fake";
+  const result = agentSendRequest({ requestId: "q1", agentId: "codex:t", prompt: "hi", includeTab: true, tabId: 3, title: url, url }, false);
+  expect(result.ok).toBe(true);
+  expect(JSON.stringify(result)).not.toContain("fake");
+});

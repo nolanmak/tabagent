@@ -1,6 +1,6 @@
 // Audit record (D20) and the result envelope (D14). Pure; built in the extension
 // because only it knows what is sensitive.
-import type { AuditRecord as WireAuditRecord } from "@tabagent/protocol";
+import { redactUrlSecrets, type AuditRecord as WireAuditRecord } from "@tabagent/protocol";
 
 export const MASK = "••••";
 
@@ -63,7 +63,8 @@ export function redactParams(value: unknown, opts: RedactOpts = {}, path = "", k
   if (value == null) return value;
   if (typeof value === "string") {
     if (forced || sensitiveKey(keyHint) || looksSensitiveValue(value)) return MASK;
-    return value.length > max ? value.slice(0, max) + "…" : value;
+    const safe = redactUrlSecrets(value);
+    return safe.length > max ? safe.slice(0, max) + "…" : safe;
   }
   if (typeof value === "number" || typeof value === "boolean") {
     if (forced || sensitiveKey(keyHint)) return MASK;
@@ -80,7 +81,7 @@ export function redactParams(value: unknown, opts: RedactOpts = {}, path = "", k
         out[k] = MASK;
         continue;
       }
-      out[k] = redactParams(v, opts, p, k);
+      out[redactUrlSecrets(k)] = redactParams(v, opts, p, k);
     }
     return out;
   }

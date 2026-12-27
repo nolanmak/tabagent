@@ -5,7 +5,7 @@
 // The join: an agent's `tabagentSessionId` (from the bridge: its inbox stream's SessionMeta.id, or #237 the plain
 // MCP stdio session whose proxy runs under the agent's pid) is the session id every command from that agent carries, which is the key of the worker's session map (sessions.ts)
 // and of the router's feed events. So agent -> session -> tabIds, and agent -> session -> running commands.
-import { BROWSER_BUSY_WINDOW_MS, type Agent, type AgentBrowser } from "@tabagent/protocol";
+import { BROWSER_BUSY_WINDOW_MS, redactUrlSecrets, type Agent, type AgentBrowser } from "@tabagent/protocol";
 import { esc } from "./html";
 
 // ---------------------------------------------------------------------------
@@ -76,8 +76,8 @@ export function agentBrowser(a: Pick<Agent, "tabagentSessionId" | "tabagentBrows
   const s = ctx.sessions.find((x) => x.id === sid);
   const tabs = (s?.tabIds ?? []).map((tabId) => {
     const t = ctx.tabs[tabId];
-    const url = t?.url ?? "";
-    return { tabId, title: t?.title?.trim() || url || `Tab ${tabId}`, url };
+    const url = redactUrlSecrets(t?.url ?? "");
+    return { tabId, title: redactUrlSecrets(t?.title?.trim() ?? "") || url || `Tab ${tabId}`, url };
   });
   const lastActionAt = ctx.activity.last[sid];
   const busy = (ctx.activity.running[sid]?.length ?? 0) > 0 || (lastActionAt != null && now - lastActionAt < BROWSER_BUSY_WINDOW_MS);

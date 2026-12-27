@@ -239,3 +239,9 @@ describe("createCaptchaChannel", () => {
     await expect(p).rejects.toThrow("KILLED");
   });
 });
+
+it("keeps callback tokens out of solver requests", async () => {
+  const s = stub({ url: "https://shop.test/a#access_token=fake", widgets: [widget({ invisible: true })] }, [{ ok: true, token: TOKEN, provider: "2captcha" }]);
+  await solveCaptcha(s.deps, {});
+  expect(s.requests[0].url).not.toContain("fake");
+});

@@ -2,6 +2,7 @@
 // bridge relays from Touch ID (`tabagent approve`) or the phone page. The bridge has checked presence;
 // the extension still decides: it applies the answer through the same queue as a panel click.
 import {
+  redactUrls,
   MirroredPromptSchema,
   PromptAnswerSchema,
   type AnswerOutcome,
@@ -22,7 +23,7 @@ export interface AnswerAsResult {
 /** Off in the side panel: the bridge learns nothing about prompts. Prompts too large for the wire are not mirrored. */
 export function mirrorMessage(enabled: boolean, prompts: PromptLike[]): PromptsSync {
   if (!enabled) return { type: "prompts.sync", enabled: false, prompts: [] };
-  const views = prompts.map(promptView).filter((v) => MirroredPromptSchema.safeParse(v).success);
+  const views = prompts.map(promptView).map(redactUrls).filter((v) => MirroredPromptSchema.safeParse(v).success);
   return { type: "prompts.sync", enabled: true, prompts: views.slice(0, 50) };
 }
 

@@ -1,6 +1,7 @@
 // #218 Live view outside the browser (docs/specs/live-view.md LV1-LV5): the `live` feature, its wire messages
 // between bridge and extension, the limits both sides share, and the pure rules for what a live frame or step
 // may carry (captions per LV5 S2, steps from a fixed vocabulary per LV3 S3).
+import { redactUrlSecrets } from "./urlSecrets";
 import { z } from "zod";
 import { ERROR_CODES } from "./errors";
 import { NOT_RECORDED_REASONS, originOnly } from "./recording";
@@ -207,14 +208,14 @@ export function livePath(url: string): string {
     } catch {
       /* keep the raw segment */
     }
-    return seg.length > LIVE_LIMITS.segmentMax || highEntropySegment(seg) ? "…" : raw;
+    return seg.length > LIVE_LIMITS.segmentMax || highEntropySegment(seg) ? "…" : redactUrlSecrets(raw);
   });
   return cut(segs.join("/") || "/", LIVE_LIMITS.captionMax);
 }
 
 /** LV5 S2: an already-built caption path checked again (the bridge re-applies the rules to what it relays). */
 export function sanitizeLivePath(path: string): string {
-  const p = String(path ?? "");
+  const p = redactUrlSecrets(String(path ?? ""));
   if (!p.startsWith("/")) return "";
   const segs = p.split("/").map((seg) => (seg === "…" ? seg : seg.length > LIVE_LIMITS.segmentMax || highEntropySegment(seg) ? "…" : seg));
   return cut(segs.join("/").replace(/[?#].*$/, ""), LIVE_LIMITS.captionMax);
@@ -222,7 +223,7 @@ export function sanitizeLivePath(path: string): string {
 
 /** LV5 S2: the caption title, control characters removed and cut to 80 characters. */
 export function liveTitle(title: string): string {
-  return cut(String(title ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(), LIVE_LIMITS.captionMax);
+  return cut(redactUrlSecrets(String(title ?? "")).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(), LIVE_LIMITS.captionMax);
 }
 
 /** LV5 S2: the origin a caption may name (web origins only). */

@@ -146,3 +146,8 @@ describe("LV4: settings.change refuses every live key", () => {
     }
   });
 });
+
+it("masks callback URLs in live titles and short JWTs in paths", () => {
+  expect(liveTitle("https://a.example/#provider_token=fake")).not.toContain("fake");
+  expect(livePath("https://a.example/eyJabc.fake.sig")).not.toContain("fake");
+});

@@ -1,6 +1,7 @@
 // #171 Session recording (docs/specs/session-replay.md RD1-RD5, RD7, RD12): the steps-mode wire messages
 // between the extension and the bridge, the on-disk format version, and the pure rules both sides share
 // (URL stripping, id validation, which tools produce a frame).
+import { redactUrlSecrets } from "./urlSecrets";
 import { z } from "zod";
 
 /** Advertised in hello `features` by the extension and in welcome `features` by the bridge. */
@@ -131,7 +132,7 @@ export function stripUrl(url: string): string {
   if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "file:" || u.protocol === "chrome-extension:") {
     if (u.protocol === "file:") return "file://";
     const origin = u.protocol === "chrome-extension:" ? `chrome-extension://${u.host}` : u.origin;
-    return `${origin}${u.pathname}`.slice(0, RECORDING_LIMITS.url);
+    return redactUrlSecrets(`${origin}${u.pathname}`).slice(0, RECORDING_LIMITS.url);
   }
   return u.protocol;
 }

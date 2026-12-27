@@ -224,7 +224,7 @@ describe("failures", () => {
       return new Promise(() => {});
     });
     const p = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }));
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.waitFor(() => expect(seen).toBeDefined());
     expect(seen?.aborted).toBe(false);
     w.router.abortAll();
     await p;
@@ -234,21 +234,21 @@ describe("failures", () => {
 
 describe("cancel: the bridge stopped waiting for a command", () => {
   it("cancel(id) ends that command with TIMEOUT at once and aborts its signal; others keep running", async () => {
-    const signals: AbortSignal[] = [];
+    const signals = new Map<string, AbortSignal>(); // two commands can reach the handler in either order
     const w = world();
     w.handlers["nav.wait"].mockImplementation((c: any) => {
-      signals.push(c.signal);
+      signals.set(c.p.value, c.signal);
       return new Promise(() => {});
     });
-    const a = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-a"));
-    const b = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-b"));
-    await new Promise((r) => setTimeout(r, 5));
+    const a = w.router.handle(cmd("nav.wait", { for: "text", value: "a", tabId: 1 }, "c-a"));
+    const b = w.router.handle(cmd("nav.wait", { for: "text", value: "b", tabId: 1 }, "c-b"));
+    await vi.waitFor(() => expect(signals.size).toBe(2));
     expect(w.router.inflightCount()).toBe(2);
     expect(w.router.cancel("c-a", "nav.wait did not finish in 140s")).toBe(true);
     const r = await a;
     expect(r).toMatchObject({ ok: false, error: { code: "TIMEOUT", message: expect.stringContaining("nav.wait did not finish in 140s") } });
-    expect(signals[0].aborted).toBe(true);
-    expect(signals[1].aborted).toBe(false);
+    expect(signals.get("a")?.aborted).toBe(true);
+    expect(signals.get("b")?.aborted).toBe(false);
     expect(w.router.inflightCount()).toBe(1);
     expect(w.router.cancel("c-a")).toBe(false);
     expect(w.router.cancel("unknown")).toBe(false);
@@ -840,6 +840,26 @@ describe("#171 afterCommand (recording hook)", () => {
     });
     expect((await w2.router.handle(cmd("page.snapshot", { tabId: 1 }))).ok).toBe(true);
   });
+});
+
+it("masks callback URLs in results, navigation, feed and audit without changing the URL used by nav.wait", async () => {
+  const url = "https://a.example/cb?%63ode=fakeCode&lang=en#/done?ACCESS_TOKEN=fakeToken&state=fakeState1";
+  const w = world({ tabUrl: async () => url });
+  const handler = w.handlers["nav.wait"];
+  handler.mockResolvedValue({ tabs: [{ url }], text: `[callback](${url})`, __side: { navigation: { url, title: url, kind: "same" } } });
+  const r = await w.router.handle(cmd("nav.wait", { tabId: 1, for: "url", value: url }));
+  expect(r.ok).toBe(true);
+  expect(handler.mock.calls[0][0]).toMatchObject({ url, p: { value: url } });
+  expect(JSON.stringify([r, vi.mocked(w.deps.feed!).mock.calls])).not.toContain("fake");
+  expect(r.navigation?.url).toMatch(/%63ode=.+&lang=en#\/done\?ACCESS_TOKEN=.+&state=.+/);
+});
+
+it("masks URLs and JWTs in errors", async () => {
+  const w = world();
+  w.handlers["act.click"].mockRejectedValue(new Error("https://a.example/eyJhbGciOi.fakeBody.fakeSig?session=fakeSession"));
+  const r = await w.router.handle(cmd("act.click", { tabId: 1, ref: "e1" }));
+  expect(r.error?.message).toContain("a.example");
+  expect(r.error?.message).not.toContain("fake");
 });
 
 describe("task.end tab cleanup", () => {

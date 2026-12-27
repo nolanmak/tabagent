@@ -364,3 +364,10 @@ describe("live view strip", () => {
     expect(html).not.toMatch(/<input|contenteditable/);
   });
 });
+
+it("masks callback URLs in live tab lists including the title fallback", () => {
+  const url = "https://a.example/#provider_token=fake";
+  const b = agentBrowser(agent(), { sessions: [{ id: SID, tabIds: [1] }], tabs: { 1: { url } }, activity: initialActivity }, NOW)!;
+  expect(b.tabs[0].title).toContain("provider_token=");
+  expect(JSON.stringify(b)).not.toContain("fake");
+});
