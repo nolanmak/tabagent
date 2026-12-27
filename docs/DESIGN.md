@@ -30,7 +30,8 @@ their current state.
 
 - Headless/cloud browsers (use Playwright for that). Firefox/Safari.
 - A built-in LLM. TabAgent has no model and interprets nothing (D21).
-- CAPTCHA solving or bot-detection evasion.
+- Bot-detection evasion. CAPTCHA solving was a v1 non-goal too; it shipped later as the opt-in
+  `captcha.solve` ([#63](https://github.com/nolanmak/tabagent/pull/63)).
 - Native Messaging transport and an extension-started daemon. *Trigger: a user
   whose machine blocks loopback WebSocket.*
 - Offscreen-document keepalive. *Trigger: the heartbeat e2e test goes red on a
@@ -312,7 +313,11 @@ baseline, no diff. #20 adds `diff: true` on `page.snapshot`.
 
 Lite mode uses content scripts only (synthetic events, DOM-walker snapshot in
 the same text format and ref rules). It is chosen per origin in settings and
-never switches on its own; `session.info` reports each tab's mode. Unsupported
+never switches on its own; `session.info` reports each tab's mode. The one
+exception is a single read: when a page frames a `chrome-extension://` URL,
+Chrome refuses the debugger on the whole tab, and `page.snapshot` reads the top
+document through the content script instead, with a `warning` (#175). Actions
+still fail there. Unsupported
 tools return `UNSUPPORTED` without touching the page. The per-tool matrix is
 generated from the registry's `lite` field: [lite-mode.md](lite-mode.md).
 
