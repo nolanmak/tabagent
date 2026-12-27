@@ -94,7 +94,6 @@ test("a web page cannot frame TabAgent's side panel or prompt window", async ({ 
 });
 
 test("a page that frames chrome-extension:// URLs does not blind the agent: page.snapshot still works", async ({ w }) => {
-  test.fail(true, "Known gap: https://github.com/nolanmak/tabagent/issues/175 (Page.getFrameTree fails on a page with a chrome-extension:// iframe, so any page can break page.snapshot)");
   const o = origins(w);
   await trustAll(w);
   const c = await w.h.mcp({ label: "framed-extension" });
@@ -102,6 +101,9 @@ test("a page that frames chrome-extension:// URLs does not blind the agent: page
   const snap = await call(w, c, "page.snapshot");
   expect(snap.isError, snap.text).toBe(false);
   expect(snap.text).toContain('button "Allow once"');
+  // The frames themselves are placeholders with nothing to act on.
+  for (const page of ["sidepanel.html", "prompt.html"]) expect(snap.text).toMatch(new RegExp(`- iframe \\\\?"${page}\\\\?" \\(content hidden: [^)]*\\)(?! \\[ref)`));
+  expect(snap.text).toContain("lite mode");
 });
 
 test("fake CAPTCHA and passkey boxes: captcha.solve finds no real widget, auth.login types nothing, the vault is not read", async ({ w }) => {

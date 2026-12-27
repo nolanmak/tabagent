@@ -218,6 +218,10 @@ function build(frames: FrameTree[], opts: { mode: "interactive" | "full"; root?:
         if (cf?.denied) {
           return [{ role: "iframe", line: { head, tail: ` (content hidden: ${cf.denied} is denied by site policy)`, interactive: false }, children: [] }];
         }
+        // #175: only the lite walker sets this; the debugger refuses the whole tab before there is a tree.
+        if (prop(n, "extensionFrame") === true) {
+          return [{ role: "iframe", line: { head, tail: " (content hidden: Chrome blocks TabAgent from reading an extension frame)", interactive: false }, children: [] }];
+        }
         const refKey: [string, number] | undefined = full ? key : undefined;
         return [{ role: "iframe", key, line: { head, tail: "", refKey, interactive: false }, children: cf ? renderFrame(cf) : [] }];
       }

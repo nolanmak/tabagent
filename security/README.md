@@ -57,9 +57,11 @@ presence (`e2e/approvals.spec.ts`), and the real Send to agent path (`e2e/agents
 A control that does not hold is a failing test marked `test.fail` with a link to its issue. Remove
 the marker in the PR that fixes it.
 
-| Gap | Test | Issue |
-|---|---|---|
-| Any page with a `chrome-extension://` iframe makes `page.snapshot` fail, which blinds the agent and pushes it toward unwrapped screenshots | `ui-deception.spec.ts`, "a page that frames chrome-extension:// URLs does not blind the agent" | [#175](https://github.com/nolanmak/tabagent/issues/175) |
+None are open.
+
+A page can still stop *actions* by framing a `chrome-extension://` URL: Chrome refuses the debugger on
+the whole tab. `page.snapshot` keeps working (it reads the page without the debugger and says so), and
+acting on such a page needs lite mode, which only the user can turn on (#175).
 
 The bait-and-switch clickjacking test holds because TabAgent presses within the same frame as its
 "covered" check, so a frame moved in on the mouse move does not take the press yet. It also checks
