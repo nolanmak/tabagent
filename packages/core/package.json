@@ -1,0 +1,16 @@
+{
+  "name": "@nolmak/tabagent-core",
+  "version": "0.2.0",
+  "description": "Read and drive browser tabs from a Chrome extension, with your own policy: every action asks your guard first.",
+  "type": "module",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+  },
+  "files": ["dist", "README.md"],
+  "sideEffects": false,
+  "repository": { "type": "git", "url": "git+https://github.com/nolanmak/tabagent.git", "directory": "packages/core" },
+  "scripts": { "build": "node build.mjs", "prepack": "node build.mjs" }
+}

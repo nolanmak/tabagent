@@ -16,6 +16,7 @@ function area() {
       return out;
     },
     set: async (o: Record<string, unknown>) => void (data = { ...data, ...structuredClone(o) }),
+    remove: async (keys: string | string[]) => void (data = Object.fromEntries(Object.entries(data).filter(([k]) => ![keys].flat().includes(k)))),
     setAccessLevel: async () => {},
     _reset: () => void (data = {}),
     _data: () => data,

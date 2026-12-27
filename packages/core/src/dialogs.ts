@@ -1,6 +1,6 @@
 // JavaScript dialog state machine (D28, #27). One per tab. Pure: the CDP call
 // that answers a dialog is injected.
-import { TabAgentError } from "@tabagent/protocol";
+import { TabAgentError } from "./errors";
 
 export type BeforeUnloadPolicy = "accept" | "dismiss" | "ask-agent";
 

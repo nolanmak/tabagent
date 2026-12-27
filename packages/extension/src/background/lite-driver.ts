@@ -3,12 +3,12 @@
 // same text format, and refs come from the same table (`e<N>`), keyed by the
 // content script's element ids and document id. Input is synthetic
 // (isTrusted=false), so hover/drag/dblclick are "degraded".
-import { autoWait, type Observation } from "./autowait";
-import { staleRef, taErr } from "./errors";
+import { autoWait, type Observation } from "@nolmak/tabagent-core/autowait";
+import { staleRef, taErr } from "@nolmak/tabagent-core/taErr";
 import type { ClickOpts, DialogInfo, Driver, FrameCall, Screenshot, ScreenshotOpts, SnapshotOpts } from "./driver";
-import type { RefTable, RefTarget } from "./refs";
-import { render, type AXNode, type RenderResult } from "./snapshot";
-import { capMatches, toMatches, type FindSpec } from "./wait";
+import type { RefTable, RefTarget } from "@nolmak/tabagent-core/refs";
+import { render, type AXNode, type RenderResult } from "@nolmak/tabagent-core/snapshot";
+import { capMatches, toMatches, type FindSpec } from "@nolmak/tabagent-core/wait";
 
 export const LITE_FRAME = "lite|0";
 

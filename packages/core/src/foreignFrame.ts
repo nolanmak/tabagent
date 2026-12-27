@@ -1,7 +1,7 @@
 // Chrome refuses chrome.debugger.attach on a tab that holds another extension's frame
 // (a password manager's inline menu, a shopping extension's sidebar). That is Chrome's
 // security rule, not a restricted page, so it gets its own error code and an honest hint.
-import { TabAgentError } from "@tabagent/protocol";
+import { TabAgentError } from "./errors";
 
 /**
  * Chrome's attach error for a tab with another extension's frame in it. Chrome's text is the

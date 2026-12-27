@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { memoryStore, RefTable } from "../src/background/refs";
+import { memoryStore, RefTable } from "@nolmak/tabagent-core/refs";
 
 const T = (backendNodeId: number, o: Partial<{ tabId: number; frameKey: string; loaderId: string }> = {}) => ({ tabId: 1, frameKey: "|F", loaderId: "L1", backendNodeId, ...o });
 
@@ -15,7 +15,7 @@ function code(f: () => unknown) {
 
 describe("errors helpers", () => {
   it("taErr carries code, hint and pageText; isCode / codeOf", async () => {
-    const { codeOf, isCode, taErr } = await import("../src/background/errors");
+    const { codeOf, isCode, taErr } = await import("@nolmak/tabagent-core/taErr");
     const e = taErr("NOT_ACTIONABLE", "covered by <div>", "close it", { pageText: true });
     expect(e.toJSON()).toEqual({ code: "NOT_ACTIONABLE", message: "covered by <div>", hint: "close it", untrusted: true });
     expect(isCode(e, "NOT_ACTIONABLE")).toBe(true);

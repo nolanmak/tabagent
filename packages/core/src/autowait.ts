@@ -4,8 +4,8 @@
 // After `timeout` the last failing condition is reported as NOT_ACTIONABLE
 // with reason detached|hidden|moving|disabled|covered. `covered` quotes the
 // covering element (page text), so the error is marked pageText.
-import type { TabAgentError } from "@tabagent/protocol";
-import { staleRef, taErr } from "./errors";
+import type { TabAgentError } from "./errors";
+import { staleRef, taErr } from "./taErr";
 
 export interface Box {
   x: number;

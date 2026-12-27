@@ -10,7 +10,7 @@ g.chrome ??= {};
 g.chrome.debugger ??= { onEvent: ev, onDetach: ev };
 g.chrome.runtime ??= { id: "selfext" };
 
-const { isForeignExtensionFrameError, foreignExtensionIds, foreignFrameError } = await import("../src/background/foreignFrame");
+const { isForeignExtensionFrameError, foreignExtensionIds, foreignFrameError } = await import("@nolmak/tabagent-core/foreignFrame");
 const { CdpTab } = await import("../src/background/cdp");
 
 /** Chrome's own text when attaching to a tab that holds another extension's frame. */

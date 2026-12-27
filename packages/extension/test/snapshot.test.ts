@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { TabAgentError } from "@tabagent/protocol";
-import { render, tokensOf, type FrameTree } from "../src/background/snapshot";
+import { render, tokensOf, type FrameTree } from "@nolmak/tabagent-core/snapshot";
 import { ax, GOLDENS, list, loadAx, M1_PAGES, source } from "./helpers";
 
 const UPDATE = !!process.env.UPDATE_GOLDENS;

@@ -30,7 +30,8 @@ their current state.
 
 - Headless/cloud browsers (use Playwright for that). Firefox/Safari.
 - A built-in LLM. TabAgent has no model and interprets nothing (D21).
-- CAPTCHA solving or bot-detection evasion.
+- Bot-detection evasion. CAPTCHA solving was a v1 non-goal too; it shipped later as the opt-in
+  `captcha.solve` ([#63](https://github.com/nolanmak/tabagent/pull/63)).
 - Native Messaging transport and an extension-started daemon. *Trigger: a user
   whose machine blocks loopback WebSocket.*
 - Offscreen-document keepalive. *Trigger: the heartbeat e2e test goes red on a
@@ -586,11 +587,30 @@ codex mcp add tabagent -- npx -y @nolmak/tabagent mcp
 tabagent skill install --claude --codex
 ```
 
+## The core package
+
+`packages/core` is the part of TabAgent that reads and drives tabs: the CDP layer, the driver, refs, snapshots,
+auto-wait, dialogs, tab ownership and the page-side helpers. TabAgent bundles it from source, and it is also
+published as `@nolmak/tabagent-core` for other extensions, which bring their own policy.
+
+- **The core imports nothing of TabAgent's.** What a host decides is passed in: which child frames are denied,
+  what to mask, whether to show the overlay, the `beforeunload` policy, what a session is.
+- **The published API is `createBrowser()` and nothing else.** Every action goes to a required `guard` with the
+  live element's facts and the address, and `page/gate.ts` holds the page to those facts until the input event
+  arrives. The engine (`driver.ts`, `cdp.ts`) is not exported, so another extension has no way round it.
+- **TabAgent builds on the engine, not on `createBrowser()`.** Its router and handler gates (D16, D18) decide
+  before a command reaches the driver, and they prompt, pre-approve and audit in ways one yes/no callback
+  cannot express. The guard is therefore not asked for TabAgent's own actions.
+- **What stays in `packages/extension`:** sign-in, CAPTCHA solving, uploads and downloads, cookies and web storage,
+  `js.eval` and `nav.wait for=fn`, recording, workflows and lite mode. `test/release/core-package.test.ts`
+  checks that none of it is in the published build.
+
 ## Repo layout and tooling
 
 ```
 tabagent/
   packages/
+    core/        # reads and drives tabs behind a required guard (published as `@nolmak/tabagent-core`)
     protocol/    # registry, envelopes, error codes, wrapping, policy helpers (zod)
     extension/   # MV3: service worker, pagelib (content scripts), side panel
     bridge/      # Node daemon + MCP + REST + CLI (published as `tabagent`)

@@ -3,7 +3,7 @@
 // the keyboard on a focused Send button, and from the time choices in the "Schedule send" dialog (the
 // "Tomorrow morning" items carry no send keyword of their own). Pure: plain descriptors in, detections out.
 import { GMAIL_HOST, hostOf } from "../background/policy";
-import { clickSensitivity, type Detection } from "./sensitive";
+import { clickSensitivity, type Detection } from "@nolmak/tabagent-core/sensitive";
 
 const CLICKABLE = new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "gridcell"]);
 const SCHEDULE_DIALOG = /\bschedule(?:d)?\s+send\b/i;

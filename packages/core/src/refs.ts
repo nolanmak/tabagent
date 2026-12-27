@@ -10,8 +10,7 @@
 // - Each entry records the node's backendNodeId plus its CDP session + frame
 //   (`frameKey`) and the document's loaderId. A different loaderId for that
 //   frame (document replaced) or a frame that's gone makes the ref stale.
-import { REF_HINT } from "@tabagent/protocol";
-import { staleRef, taErr } from "./errors";
+import { REF_HINT, staleRef, taErr } from "./taErr";
 
 export interface RefTarget {
   tabId: number;

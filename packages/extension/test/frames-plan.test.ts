@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ancestry, contentOffset, frameKey, splitKey, translate, translateBox } from "../src/background/frames";
-import { marksInView, MAX_CAPTURE_HEIGHT, planCapture } from "../src/background/screenshot-plan";
+import { ancestry, contentOffset, frameKey, splitKey, translate, translateBox } from "@nolmak/tabagent-core/frames";
+import { marksInView, MAX_CAPTURE_HEIGHT, planCapture } from "@nolmak/tabagent-core/screenshotPlan";
 
 describe("frame coordinate translation (#19)", () => {
   it("adds border and padding of the owner iframe", () => {

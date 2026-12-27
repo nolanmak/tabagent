@@ -2,9 +2,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { clickGateInfo, comboOptions, describeFields, keyGateInfo, resolveFileInput, submitInfo } from "../src/pagelib/forms";
+import { clickGateInfo, comboOptions, describeFields, keyGateInfo, submitInfo } from "@nolmak/tabagent-core/page/forms";
+import { resolveFileInput } from "../src/pagelib/fileInput";
 import { matchKeys, type FieldDesc } from "../src/pure/labels";
-import { MASK, keySensitivity, submitConfirmation, submitSensitivity } from "../src/pure/sensitive";
+import { MASK, keySensitivity, submitConfirmation, submitSensitivity } from "@nolmak/tabagent-core/sensitive";
 
 const FIX = join(__dirname, "../../../e2e/fixtures");
 function load(html: string) {

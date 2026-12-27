@@ -3,7 +3,7 @@ import { TabAgentError, TIMEOUTS, type ErrorCode } from "@tabagent/protocol";
 import { planValue, type FillAction, type FillValue } from "../../pure/coerce";
 import { fillResult, type Failed, type Filled } from "../../pure/fill";
 import { isRefKey, matchKey, normLabel, type FieldDesc } from "../../pure/labels";
-import { clickSensitivity, formSensitivity, type Detection } from "../../pure/sensitive";
+import { clickSensitivity, formSensitivity, type Detection } from "@nolmak/tabagent-core/sensitive";
 import { sleep } from "../cdp";
 import { act, onTab, type Ctx, type TabCtx } from "./ctx";
 import { gateDetections } from "./gates";

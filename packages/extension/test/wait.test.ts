@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capMatches, describeWait, InflightCounter, NAV_WAIT_DEFAULT_MS, normalizeFind, normalizeWait, pollUntil, urlMatcher } from "../src/background/wait";
+import { capMatches, describeWait, InflightCounter, NAV_WAIT_DEFAULT_MS, normalizeFind, normalizeWait, pollUntil, urlMatcher } from "@nolmak/tabagent-core/wait";
 
 function fakeClock() {
   let t = 0;

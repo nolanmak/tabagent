@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clickSensitivity, fieldSensitivity, formSensitivity, isSensitiveField, keySensitivity, MASK, maskValue, submitConfirmation, submitSensitivity } from "../src/pure/sensitive";
+import { clickSensitivity, fieldSensitivity, formSensitivity, isSensitiveField, keySensitivity, MASK, maskValue, submitConfirmation, submitSensitivity } from "@nolmak/tabagent-core/sensitive";
 
 describe("sensitive fields (D18a)", () => {
   const pos: [string, Parameters<typeof fieldSensitivity>[0]][] = [
@@ -80,7 +80,7 @@ describe("submit paths", () => {
     for (const k of ["Tab", "Escape", "e", "Shift+e"]) expect(keySensitivity(k, { inForm: true, formFields: login }), k).toEqual([]);
   });
   it("submitsOnKey and textSubmits name the keyboard paths that submit (review H3)", async () => {
-    const { submitsOnKey, textSubmits } = await import("../src/pure/sensitive");
+    const { submitsOnKey, textSubmits } = await import("@nolmak/tabagent-core/sensitive");
     expect(submitsOnKey("Shift+Return")).toBe(true);
     expect(submitsOnKey("ArrowDown")).toBe(false);
     expect(textSubmits("hunter2\n")).toBe(true);

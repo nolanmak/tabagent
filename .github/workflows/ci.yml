@@ -83,6 +83,7 @@ jobs:
           name: dist
           path: |
             packages/bridge/dist/
+            packages/core/dist/
             packages/extension/dist/
           if-no-files-found: error
 

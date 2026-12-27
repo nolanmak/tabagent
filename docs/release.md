@@ -22,6 +22,7 @@ to update (D5), so a bump means users must update **both** the npm package and t
 - [ ] `packages/extension/package.json` `version`
 - [ ] `packages/extension/manifest.json` `version`
 - [ ] `packages/protocol/package.json` `version`
+- [ ] `packages/core/package.json` `version`
 - [ ] `PROTOCOL_VERSION` if step 1 says so
 - [ ] `npm install` to refresh `package-lock.json`
 - [ ] `npm run check-versions -- --tag vX.Y.Z` passes

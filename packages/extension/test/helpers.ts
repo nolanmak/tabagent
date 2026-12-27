@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { memoryStore, RefTable } from "../src/background/refs";
-import type { AXNode, RefSource } from "../src/background/snapshot";
+import { memoryStore, RefTable } from "@nolmak/tabagent-core/refs";
+import type { AXNode, RefSource } from "@nolmak/tabagent-core/snapshot";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const FIXTURES = join(here, "fixtures/ax");

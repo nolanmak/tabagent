@@ -10,7 +10,7 @@
 // lines that are actually shown.
 // D18: password / card values render as `value="••••"`.
 // D16/#19: a frame whose origin is denied renders as a one-line placeholder.
-import { taErr } from "./errors";
+import { taErr } from "./taErr";
 
 export interface AXNode {
   nodeId: string;

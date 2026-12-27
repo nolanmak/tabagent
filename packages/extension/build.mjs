@@ -1,4 +1,4 @@
-// Build the MV3 extension into dist/.
+// Build the MV3 extension into dist/. The core package is bundled from its source (tsconfig "paths").
 import { build } from "esbuild";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

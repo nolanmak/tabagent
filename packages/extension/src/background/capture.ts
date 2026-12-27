@@ -1,8 +1,9 @@
 // Per-tab capture state fed by CDP events: network/console ring buffers (D35),
-// the dialog state machine (D28) and download notes (D31). Thin adapter over ../pure.
+// the tab's dialog state (D28, in the core package) and download notes (D31). Thin adapter over ../pure.
+import { dialogsOf, forgetDialogs, setBeforeUnload } from "@nolmak/tabagent-core/cdp";
+import type { BeforeUnloadPolicy, DialogState } from "@nolmak/tabagent-core/dialogs";
 import { Capture } from "../pure/capture";
 import { authTaint } from "./authTaint";
-import { DialogState, type BeforeUnloadPolicy } from "../pure/dialogs";
 import { tracker } from "./downloads";
 import { getSettings } from "./settings";
 
@@ -12,15 +13,8 @@ interface TabState {
 }
 
 const tabs = new Map<number, TabState>();
-type DialogSender = (tabId: number, accept: boolean, promptText: string | undefined, sessionId: string | undefined) => Promise<void>;
-let sendDialog: DialogSender = async () => {};
-
-/** cdp.ts registers how to answer a dialog (Page.handleJavaScriptDialog). */
-export function setDialogSender(fn: DialogSender) {
-  sendDialog = fn;
-}
-
 let beforeUnload: BeforeUnloadPolicy = "accept";
+setBeforeUnload(() => beforeUnload);
 function readPolicy(s: Record<string, unknown>): BeforeUnloadPolicy {
   const v = s.beforeUnload;
   if (v === "accept" || v === "dismiss" || v === "ask-agent") return v;
@@ -36,10 +30,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 export function tabState(tabId: number): TabState {
   let t = tabs.get(tabId);
   if (!t) {
-    t = {
-      capture: new Capture(),
-      dialogs: new DialogState({ beforeUnload: () => beforeUnload, send: (accept, text, sid) => sendDialog(tabId, accept, text, sid) }),
-    };
+    t = { capture: new Capture(), dialogs: dialogsOf(tabId) };
     tabs.set(tabId, t);
   }
   return t;
@@ -53,12 +44,6 @@ export function peekTabState(tabId: number): TabState | undefined {
 export function onCdpEvent(tabId: number, method: string, p: any, sessionId?: string) {
   const t = tabState(tabId);
   switch (method) {
-    case "Page.javascriptDialogOpening":
-      t.dialogs.onOpening(p, sessionId);
-      return;
-    case "Page.javascriptDialogClosed":
-      t.dialogs.onClosed();
-      return;
     case "Page.downloadWillBegin":
     case "Browser.downloadWillBegin":
       if (p?.url) tracker.noteTabDownload(tabId, p.url);
@@ -74,4 +59,5 @@ export function onCdpEvent(tabId: number, method: string, p: any, sessionId?: st
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabs.get(tabId)?.capture.clear();
   tabs.delete(tabId);
+  forgetDialogs(tabId);
 });

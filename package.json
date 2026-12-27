@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "workspaces": [
+    "packages/core",
     "packages/protocol",
     "packages/bridge",
     "packages/extension"
   ],
   "scripts": {
-    "build": "npm run build -w @tabagent/extension && npm run build -w @nolmak/tabagent",
+    "build": "npm run build -w @nolmak/tabagent-core && npm run build -w @tabagent/extension && npm run build -w @nolmak/tabagent",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint . && node scripts/gen-docs.mjs --check",
     "test": "vitest run --project unit",

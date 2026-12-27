@@ -13,7 +13,7 @@ import { cronMatches, localMinuteKey, parseCron } from "../pure/cron";
 import { hashWorkflowDownload } from "./workflowBridge";
 import { getSettings } from "./settings";
 import { getSession, resolveTab } from "./sessions";
-import { pollUntil, urlMatcher } from "./wait";
+import { pollUntil, urlMatcher } from "@nolmak/tabagent-core/wait";
 
 type CaptureSource = "agent" | "manual";
 type ActiveCapture = { captureId: string; source: CaptureSource; name: string; events: CaptureEvent[]; startedAt: number; sessionId?: string };

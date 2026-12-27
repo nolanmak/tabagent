@@ -1,7 +1,7 @@
 // Dynamic D18 (a)/(b) gates and the integration points with the router (agent B).
 // Every sensitive path in the extension goes through sensitiveGate().
 import type { SessionMeta } from "@tabagent/protocol";
-import { keySensitivity, submitsOnKey, submitConfirmation, submitSensitivity, type Detection, type FieldLike } from "../../pure/sensitive";
+import { keySensitivity, submitsOnKey, submitConfirmation, submitSensitivity, type Detection, type FieldLike } from "@nolmak/tabagent-core/sensitive";
 import { gmailClickSend, gmailKeySend, isGmail } from "../../pure/gmailSend";
 import { resolveFiles } from "../bridgeFiles";
 import { requireSensitive } from "../permissions";
