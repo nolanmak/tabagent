@@ -17,7 +17,7 @@ test("OAuth redirect secrets stay out of tools, audit and recordings", async ({ 
       return result.text;
     };
     await call("nav.goto", { url: `${h.A}/oauth-redirect.html` });
-    const ref = Harness.ref(await call("page.snapshot"), /button "Continue"/);
+    const ref = Harness.ref(await call("page.snapshot"), /button \\?"Continue\\?"/);
     await call("act.click", { ref });
     await call("nav.wait", { for: "url", value: "#access_token=inventedAccess" });
     await call("page.snapshot");
