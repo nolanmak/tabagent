@@ -94,6 +94,16 @@ export async function driverFor(tabId: number, url: string): Promise<Driver> {
   return (d.cdp ??= new CdpDriver(getCdpTab(tabId), refTable));
 }
 
+/**
+ * #175: one read of the page through the content script, for a tab whose frames make Chrome refuse
+ * chrome.debugger. The tab's own driver (and so its mode) does not change.
+ */
+export async function liteSnapshot(tabId: number, o: SnapshotOpts & { hideValues?: boolean }): Promise<RenderResult> {
+  let d = drivers.get(tabId);
+  if (!d) drivers.set(tabId, (d = {}));
+  return (d.lite ??= new LiteDriver(tabId, refTable)).snapshot(o);
+}
+
 export function peekDriver(tabId: number): Driver | undefined {
   const d = drivers.get(tabId);
   return d?.cdp ?? d?.lite;

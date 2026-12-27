@@ -140,7 +140,8 @@ export class LiteDriver implements Driver {
     return [{ frameKey: LITE_FRAME, url: t.url, isMain: true, value: await this.call(fn, args) }];
   }
 
-  async snapshot(o: SnapshotOpts): Promise<RenderResult> {
+  /** `hideValues` masks every field, for when the fields to mask are only known by their debugger ids (#175). */
+  async snapshot(o: SnapshotOpts & { hideValues?: boolean }): Promise<RenderResult> {
     let rootId: number | null = null;
     let doc: string | null = null;
     if (o.root !== undefined) {
@@ -154,7 +155,7 @@ export class LiteDriver implements Driver {
     await this.refs.reserve(v.nodes.length + 1);
     const loaderId = this.docId;
     const { maskedByHook } = await import("./driver");
-    for (const n of v.nodes) if (n.backendDOMNodeId != null && maskedByHook(this.tabId, n.backendDOMNodeId, LITE_FRAME)) v.sensitive.push(n.backendDOMNodeId);
+    for (const n of v.nodes) if (n.backendDOMNodeId != null && (o.hideValues || maskedByHook(this.tabId, n.backendDOMNodeId, LITE_FRAME))) v.sensitive.push(n.backendDOMNodeId);
     return render([{ key: LITE_FRAME, nodes: v.nodes, sensitive: v.sensitive }], {
       mode: o.mode,
       maxTokens: o.maxTokens,

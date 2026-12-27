@@ -320,3 +320,35 @@ describe("lite DOM walker vs CDP goldens (interactive nodes)", () => {
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// #175: Chrome refuses every debugger command on a tab that frames a chrome-extension:// URL.
+// ---------------------------------------------------------------------------
+describe("lite snapshot of a page that frames chrome-extension:// URLs (#175)", () => {
+  const make = () => {
+    document.documentElement.innerHTML = `<body>
+      <button>Allow once</button>
+      <iframe title="Wallet" src="chrome-extension://abcdefghijklmnopabcdefghijklmnop/x.html"></iframe>
+      <iframe title="Help" src="about:blank"></iframe>
+      <label>User <input value="saved-user-name"></label>
+    </body>`;
+    return new LiteDriver(7, new RefTable(memoryStore()), liteEnv() as any);
+  };
+
+  it("renders the extension frame as a one-line placeholder with no ref, in both modes", async () => {
+    for (const mode of ["interactive", "full"] as const) {
+      const r = await make().snapshot({ mode });
+      expect(r.text).toMatch(/button "Allow once" \[ref=e\d+\]/);
+      const line = r.text.split("\n").find((l) => l.includes('iframe "Wallet"'));
+      expect(line?.trim()).toBe('- iframe "Wallet" (content hidden: Chrome blocks TabAgent from reading an extension frame)');
+      expect(r.text).toMatch(/- iframe "Help"(?! \(content hidden)/);
+    }
+  });
+
+  it("hideValues masks every field value (ids of filled fields are unknown without the debugger)", async () => {
+    expect((await make().snapshot({})).text).toContain("saved-user-name");
+    const r = await make().snapshot({ hideValues: true });
+    expect(r.text).not.toContain("saved-user-name");
+    expect(r.text).toContain('value="••••"');
+  });
+});

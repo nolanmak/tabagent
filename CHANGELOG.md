@@ -11,6 +11,11 @@ the same version (see [docs/release.md](docs/release.md)).
   under their own policy. Every action asks a required `guard`, and the page is held to what the guard saw.
   TabAgent uses the same code; nothing about its tools changed.
 
+### Pages that frame an extension URL
+
+- `page.snapshot` works on a page that frames a `chrome-extension://` URL. Chrome blocks debugging such a tab, so the
+  snapshot reads the top document without the debugger, shows the frame as a placeholder and says so in `warning` (#175).
+
 ### Approve prompts from a paired phone
 
 - `tabagent approve --pair-phone --name <phone>` (Touch ID or the login password first, macOS) prints a one-time

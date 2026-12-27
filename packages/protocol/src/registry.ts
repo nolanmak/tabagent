@@ -234,6 +234,8 @@ export const TOOLS = [
       diff: z.boolean().optional(),
       /** true when diff=true was asked but there was no baseline, so `snapshot` is the full tree. */
       full: z.boolean().optional(),
+      /** Chrome refused the debugger on this page (#175): read without it, frames missing. */
+      warning: z.string().optional(),
     }),
     level: "read",
     pageContent: ["snapshot", "title", "url"],
