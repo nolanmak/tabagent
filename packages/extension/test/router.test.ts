@@ -234,21 +234,21 @@ describe("failures", () => {
 
 describe("cancel: the bridge stopped waiting for a command", () => {
   it("cancel(id) ends that command with TIMEOUT at once and aborts its signal; others keep running", async () => {
-    const signals: AbortSignal[] = [];
+    const signals = new Map<string, AbortSignal>(); // two commands can reach the handler in either order
     const w = world();
     w.handlers["nav.wait"].mockImplementation((c: any) => {
-      signals.push(c.signal);
+      signals.set(c.p.value, c.signal);
       return new Promise(() => {});
     });
-    const a = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-a"));
-    const b = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-b"));
-    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    const a = w.router.handle(cmd("nav.wait", { for: "text", value: "a", tabId: 1 }, "c-a"));
+    const b = w.router.handle(cmd("nav.wait", { for: "text", value: "b", tabId: 1 }, "c-b"));
+    await vi.waitFor(() => expect(signals.size).toBe(2));
     expect(w.router.inflightCount()).toBe(2);
     expect(w.router.cancel("c-a", "nav.wait did not finish in 140s")).toBe(true);
     const r = await a;
     expect(r).toMatchObject({ ok: false, error: { code: "TIMEOUT", message: expect.stringContaining("nav.wait did not finish in 140s") } });
-    expect(signals[0].aborted).toBe(true);
-    expect(signals[1].aborted).toBe(false);
+    expect(signals.get("a")?.aborted).toBe(true);
+    expect(signals.get("b")?.aborted).toBe(false);
     expect(w.router.inflightCount()).toBe(1);
     expect(w.router.cancel("c-a")).toBe(false);
     expect(w.router.cancel("unknown")).toBe(false);
