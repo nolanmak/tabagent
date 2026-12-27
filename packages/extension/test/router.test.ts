@@ -224,7 +224,7 @@ describe("failures", () => {
       return new Promise(() => {});
     });
     const p = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }));
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.waitFor(() => expect(seen).toBeDefined());
     expect(seen?.aborted).toBe(false);
     w.router.abortAll();
     await p;
@@ -242,7 +242,7 @@ describe("cancel: the bridge stopped waiting for a command", () => {
     });
     const a = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-a"));
     const b = w.router.handle(cmd("nav.wait", { for: "text", value: "never", tabId: 1 }, "c-b"));
-    await new Promise((r) => setTimeout(r, 5));
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
     expect(w.router.inflightCount()).toBe(2);
     expect(w.router.cancel("c-a", "nav.wait did not finish in 140s")).toBe(true);
     const r = await a;
@@ -843,7 +843,7 @@ describe("#171 afterCommand (recording hook)", () => {
 });
 
 it("masks callback URLs in results, navigation, feed and audit without changing the URL used by nav.wait", async () => {
-  const url = "https://a.example/cb?%63ode=fakeCode&lang=en#/done?ACCESS_TOKEN=fakeToken&state=fakeState";
+  const url = "https://a.example/cb?%63ode=fakeCode&lang=en#/done?ACCESS_TOKEN=fakeToken&state=fakeState1";
   const w = world({ tabUrl: async () => url });
   const handler = w.handlers["nav.wait"];
   handler.mockResolvedValue({ tabs: [{ url }], text: `[callback](${url})`, __side: { navigation: { url, title: url, kind: "same" } } });

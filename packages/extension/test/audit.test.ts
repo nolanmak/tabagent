@@ -80,7 +80,7 @@ describe("liftSide (contract §3)", () => {
 });
 
 it("masks repeated callback parameters before clipping while preserving unrelated URL bytes", () => {
-  const keys = ["access_token", "refresh_token", "id_token", "provider_token", "provider_refresh_token", "token", "code", "state", "client_secret", "password", "session", "sig"];
+  const keys = ["access_token", "refresh_token", "id_token", "provider_token", "provider_refresh_token", "token", "code", "client_secret", "password", "session", "sig"];
   for (const key of keys) {
     const url = `https://a.example/path?q=a%20b&${key}=fake=1&${key}=fake2#${key}=fake3&lang=en`;
     const safe = (redactParams({ url }) as { url: string }).url;
@@ -90,6 +90,10 @@ it("masks repeated callback parameters before clipping while preserving unrelate
     expect(safe).toMatch(/&lang=en$/);
   }
   expect(redactParams("?code=" + "x".repeat(500))).not.toContain("xxx");
+  for (const url of ["https://a.example/jobs?state=CA&q=1", "/issues?state=closed", "/x?state=pennsylvania"]) expect(redactParams(url)).toBe(url);
+  expect(redactParams("/cb?state=a81bc81b&q=1")).toBe("/cb?state=[redacted]&q=1");
+  expect(redactParams("/cb?state=" + "x".repeat(20))).toBe("/cb?state=[redacted]");
+  expect(redactParams("/cb?state=CA?code=abc123")).not.toContain("abc123");
   expect(redactParams("https://a.example/%zz?q=1&postcode=123#ordinary")).toBe("https://a.example/%zz?q=1&postcode=123#ordinary");
 });
 
