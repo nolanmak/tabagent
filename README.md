@@ -177,6 +177,7 @@ to `./tabagent-frame-<time>.png`. Details: [docs/specs/live-view.md](docs/specs/
 ## Docs
 
 - [Tool reference](docs/tools.md) (generated from the registry)
+- [Field notes: driving busy social sites](docs/field-notes-social-sites.md): long virtualized lists, X's composer, LinkedIn mentions, closing tabs
 - [Send to agent](docs/send-to-agent.md): message your Claude Code and Codex sessions from the side panel, and [connect a session](docs/send-to-agent.md#connect-a-session)
 - [Live view outside the browser](docs/live-view.md): `GET /v1/live`, viewer tokens
 - [Security model](docs/SECURITY.md)
